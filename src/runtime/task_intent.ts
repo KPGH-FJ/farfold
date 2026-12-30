@@ -17,6 +17,7 @@ import {
 import { threads, type PromptBlock, type ThreadState } from "./sessions";
 import { ownsQueueContinuation, type QueueContinuation } from "./queue";
 import { SENDING_STRINGS } from "./sending_strings";
+import { PROMPT_ADMISSION } from "./prompt_admission_strings";
 
 export function newDraftIntent() {
   return { id: crypto.randomUUID(), attempt: 1 } as const;
@@ -50,7 +51,9 @@ interface Send {
   cwd: string;
   current: () => boolean;
   signal: AbortSignal;
-  onPhase?: (phase: "preparing" | "waiting" | "confirming") => void;
+  onPhase?: (
+    phase: "preparing" | "waiting" | "confirming" | "unconfirmed",
+  ) => void;
 }
 type Preparation =
   | { kind: "hold"; action: keyof typeof actions }
@@ -92,6 +95,7 @@ async function submit({
   let capturingTarget = false;
   let reference: string | undefined;
   let opened: ThreadState | undefined;
+  let originalConnection: string | undefined;
   let pending: PendingAttempt | undefined;
   let stopObserving: (() => void) | undefined;
   let offered = false;
@@ -189,6 +193,7 @@ async function submit({
       inquirySignal: signal,
       inquiryCurrent: valid,
     });
+    originalConnection = opened.connectionId;
     check();
     if (
       opened.identity !== "draft" ||
@@ -210,7 +215,16 @@ async function submit({
       (parked() || valid()) && configurationCurrent?.() !== false;
     bindPreparedIntent(blocks, reference, true);
     stopObserving = threads.subscribe(() => {
-      if (threads.thread(target.key) !== target) return;
+      if (
+        threads.thread(target.key) !== target ||
+        target.connectionId !== pending?.connectionId ||
+        target.promptSubmission?.blocks !== blocks
+      )
+        return;
+      if (target.promptAdmission?.notice === PROMPT_ADMISSION.unconfirmed) {
+        onPhase?.("unconfirmed");
+        return;
+      }
       switch (target.promptAdmission?.phase) {
         case "waiting":
           onPhase?.("waiting");
@@ -244,6 +258,8 @@ async function submit({
     withdraw();
     if (
       opened &&
+      originalConnection &&
+      opened.connectionId === originalConnection &&
       opened.identity === "draft" &&
       !opened.items.length &&
       !opened.queued.length &&
@@ -251,7 +267,7 @@ async function submit({
       !opened.running &&
       threads.thread(opened.key) === opened
     )
-      await threads.discardDraft(opened.key);
+      await threads.discardDraft(opened.key, false, originalConnection);
     throw error;
   } finally {
     if (reference) clearPreparedIntent(blocks, reference);

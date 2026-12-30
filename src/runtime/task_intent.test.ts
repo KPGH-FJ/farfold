@@ -460,7 +460,10 @@ it.each(["compute_review", "compute_limits", "send_wait_limit"])(
     });
     expect(calls("session_prompt")).toHaveLength(1);
     expect(calls("session_close")).toMatchObject([
-      { sessionId: reply.nativeSessionId },
+      {
+        sessionId: reply.nativeSessionId,
+        reconnectConnectionId: reply.connectionId,
+      },
     ]);
   },
 );

@@ -51,11 +51,29 @@ export interface PromptHooks {
   routeCurrent(s: ThreadState): boolean;
   pendingRouteChange(s: ThreadState): Promise<void> | undefined;
   retireDraft(s: ThreadState): void;
+  discardDraft(s: ThreadState, connectionId: string): void;
   refreshIndex(): Promise<unknown>;
   finishArchive(s: ThreadState): void;
   drain(key: string): Promise<SendAdmission>;
   ownsContinuation?(): boolean;
 }
+
+// A retained editor owns the cancelled input. Wait for its save and the
+// queue update before retiring only the empty draft for the same connection.
+async function discardWithdrawnDraft(
+  s: ThreadState,
+  connectionId: string,
+  hooks: PromptHooks,
+) {
+  await draftPersistence.flush();
+  if (
+    hooks.thread(s.key) === s &&
+    s.connectionId === connectionId &&
+    s.queuePaused === "stopped"
+  )
+    hooks.discardDraft(s, connectionId);
+}
+
 export async function drainPrompt(
   key: string,
   hooks: PromptHooks,
@@ -94,6 +112,8 @@ export async function drainPrompt(
   s.submitting = true;
   s.running = false;
   const firstPrompt = s.identity === "draft";
+  // The one-use preparation expires before an unknown result's late stop.
+  const automatic = firstPrompt && automaticFirstSend(blocks);
   const needsTitle =
     !s.title &&
     (firstPrompt ||
@@ -164,10 +184,7 @@ export async function drainPrompt(
     const notice = promptRejectionItem(result, nextItemId);
     // The unbound editor already reports a definite rejection. Do not
     // make an otherwise empty temporary conversation non-discardable.
-    if (
-      notice &&
-      (returnedToEditor || !firstPrompt || !automaticFirstSend(blocks))
-    ) {
+    if (notice && (returnedToEditor || !automatic)) {
       if (returnedToEditor) notice.message = PROMPT_ADMISSION.cancelledToEditor;
       s.items.push(notice);
     }
@@ -323,18 +340,23 @@ export async function drainPrompt(
           const otherWorkUnknown =
             owner.unconfirmedToolExit || unconfirmedCompactionOutcome(s);
           if (editor && otherWorkUnknown) return;
+          const detached = automatic && editor?.retained();
           withdrawPendingDisplay(
             {
               status: "rejected",
               reason: "send_wait_cancelled",
             },
-            !!editor,
+            !!editor && !detached,
           );
           s.uncertainPrompt = null;
           s.connectionOutcomeUnknown = otherWorkUnknown;
           if (s.queuePaused === "uncertain" && !otherWorkUnknown)
             pauseQueue(s, "stopped");
           editor?.restore();
+          if (detached)
+            void discardWithdrawnDraft(s, submission.connectionId, hooks).catch(
+              () => undefined,
+            );
         };
       } else {
         // Rejected admission proves this prompt never began; no completion
@@ -390,6 +412,8 @@ export async function drainPrompt(
             result.reason === "send_wait_limit" ||
             result.reason === "send_wait_payload" ||
             result.reason === "send_wait_timeout" ||
+            result.reason === "compute_review" ||
+            result.reason === "compute_limits" ||
             result.reason === "unavailable" ||
             attachmentRejectionNotice(result.reason) !== null,
         );

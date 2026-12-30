@@ -11,13 +11,15 @@ import {
   type ComposerDraft,
 } from "../runtime/drafts";
 import type { PromptBlock } from "../runtime/sessions";
+import { PROMPT_ADMISSION } from "../runtime/prompt_admission_strings";
 import { STRINGS } from "../runtime/strings";
 import { ComputeHold, sendAutomaticConversation } from "../runtime/task_intent";
 import { useComputeConsent } from "./useComputeConsent";
 import { AutomaticScopeDialog } from "./AutomaticScopeDialog";
 
 const S = STRINGS.compute;
-type Phase = "preparing" | "waiting" | "confirming" | "withdrawing";
+type Phase =
+  "preparing" | "waiting" | "confirming" | "withdrawing" | "unconfirmed";
 type Attempt = {
   controller: AbortController;
   draft: ComposerDraft;
@@ -40,6 +42,7 @@ export function useAutomaticDraft({
   onStarted,
   onManage,
   edit,
+  getEditor,
 }: {
   active: boolean;
   automatic: boolean;
@@ -53,8 +56,13 @@ export function useAutomaticDraft({
   onStarted: (key: string) => void;
   onManage?: () => void;
   edit: () => void;
+  getEditor: () => HTMLTextAreaElement | null;
 }) {
-  const consent = useComputeConsent(agents);
+  const consent = useComputeConsent(agents, {
+    get current() {
+      return getEditor();
+    },
+  });
   const resumeEditing = useRef<string | null>(null);
   const manage =
     onManage &&
@@ -236,7 +244,7 @@ export function useAutomaticDraft({
             attempt.current !== owner ||
             !mounted.current ||
             owner.phase === "confirming" ||
-            (signal.aborted && next !== "confirming")
+            (signal.aborted && next !== "confirming" && next !== "unconfirmed")
           )
             return;
           if (next === "confirming") consent.cancel();
@@ -331,8 +339,13 @@ export function useAutomaticDraft({
       )}
       {consent.dialog}
       {phase ? (
-        <div className="compute-feedback" role="status">
-          <span>{S[phase]}</span>
+        <div
+          className="compute-feedback"
+          role={phase === "unconfirmed" ? "alert" : "status"}
+        >
+          <span>
+            {phase === "unconfirmed" ? PROMPT_ADMISSION.unconfirmed : S[phase]}
+          </span>
           {(phase === "preparing" || phase === "waiting") && (
             <button type="button" className="btn btn-ghost" onClick={abort}>
               {S.withdraw}

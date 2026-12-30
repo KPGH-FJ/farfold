@@ -585,6 +585,7 @@ export function Composer({
   const {
     send: doSend,
     continueQueue,
+    queueError,
     configChanged,
     consentDialog,
   } = useComposerSend({
@@ -1000,7 +1001,10 @@ export function Composer({
               (thread?.submitting && i === 0);
             return (
               <li key={queuedMessageKey(blocks)} className="queued">
-                <span className="q-tag" aria-label={`待发第 ${position} 条`}>
+                <span
+                  className="q-tag"
+                  aria-label={SEND.queuedPosition(position)}
+                >
                   {position}
                 </span>
                 <QueuedMessagePreview blocks={blocks} />
@@ -1077,6 +1081,9 @@ export function Composer({
           abandonUncertain={abandonUncertain}
           onClose={() => setUncertainReview(null)}
         />
+      )}
+      {count > 0 && !skip && queueError && (
+        <ErrorNotice title={SEND.queuedPosition(1)} message={queueError} />
       )}
       {count > 0 && (
         <div className="auth-note" style={{ marginTop: -4 }}>

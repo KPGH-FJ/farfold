@@ -37,6 +37,7 @@ type Prompt = {
 };
 let prompts: Prompt[];
 let cancel: ((receiptId: number) => Promise<unknown>) | undefined;
+let duringClose: (() => void) | undefined;
 let beforeWrite: (() => Promise<void>) | undefined;
 let db: ReturnType<typeof createDraftSqliteFixture>;
 const calls = (name: string) =>
@@ -56,6 +57,7 @@ beforeEach(async () => {
   if (!draftSqliteAvailable) return;
   prompts = [];
   cancel = undefined;
+  duringClose = undefined;
   beforeWrite = undefined;
   db = createDraftSqliteFixture();
   let id = 0;
@@ -102,6 +104,7 @@ beforeEach(async () => {
       return cancel
         ? cancel(args.receiptId)
         : { receiptId: args.receiptId, outcome: "cancelledBeforeOffer" };
+    if (command === "session_close") duringClose?.();
     if (command === "draft_attachment_check") return null;
     return [];
   });
@@ -123,6 +126,7 @@ afterEach(async () => {
 });
 
 async function send(text: string, automatic: boolean, file?: string) {
+  const phases: string[] = [];
   const attachment = file && {
     kind: "file" as const,
     id: "attached",
@@ -149,6 +153,7 @@ async function send(text: string, automatic: boolean, file?: string) {
     if (automatic) {
       const { sendAutomaticConversation } = await import("./task_intent");
       return sendAutomaticConversation({
+        onPhase: (phase) => phases.push(phase),
         blocks,
         draft,
         cwd,
@@ -189,7 +194,7 @@ async function send(text: string, automatic: boolean, file?: string) {
       receiptId: 11 + index,
       phase: "waiting",
     });
-  return { controller, result, ...prompt, waiting };
+  return { controller, result, phases, ...prompt, waiting };
 }
 
 it.skipIf(!draftSqliteAvailable).each([false, true])(
@@ -659,5 +664,176 @@ it
     assertInput();
     expect(calls("session_prompt")).toHaveLength(1);
     expect(calls("session_prompt_cancel")).toHaveLength(0);
+  },
+);
+
+it.skipIf(!draftSqliteAvailable)(
+  "reports an unconfirmed automatic withdrawal without a second request or a false cancellation",
+  async () => {
+    const original = await send("pending", true);
+    original.waiting();
+    expect(original.phases.at(-1)).toBe("waiting");
+    cancel = async () => {
+      throw new Error("transport");
+    };
+    original.controller.abort();
+    await vi.waitFor(() =>
+      expect(calls("session_prompt_cancel")).toHaveLength(1),
+    );
+    await vi.waitFor(() => expect(original.phases.at(-1)).toBe("unconfirmed"));
+    expect(editor()).toMatchObject({ text: "pending", sendPending: true });
+    original.args.admissionChannel.onmessage({
+      receiptId: 11,
+      phase: "offered",
+    });
+    expect(original.phases.at(-1)).toBe("confirming");
+    original.resolve({ status: "unknown" });
+    await original.result;
+    expect(editor()).toMatchObject({ text: "pending", sendPending: true });
+    expect(calls("session_prompt")).toHaveLength(1);
+    expect(calls("session_close")).toHaveLength(0);
+  },
+);
+
+it
+  .skipIf(!draftSqliteAvailable)
+  .each([
+    "empty",
+    "other notice",
+    "unknown permission",
+    "unknown history",
+    "other pause",
+    "disconnected",
+    "other input",
+    "stale draft",
+    "still busy",
+    "unknown activity",
+    "save failure",
+    "reconnected",
+    "changed during close",
+    "edited during close",
+    "manual",
+  ] as const)(
+  "retires only an exact retained automatic draft after a definitive late withdrawal (%s)",
+  async (mode) => {
+    const original = await send("earlier", mode !== "manual", "first.txt");
+    original.waiting();
+    await runtime.separateDraft(editor(), vi.fn());
+    const [draftKey, held] = saved()[0];
+    let finish!: () => void;
+    cancel = (receiptId) =>
+      new Promise((resolve) => {
+        finish = () => resolve({ receiptId, outcome: "cancelledBeforeOffer" });
+      });
+    const withdrawing = runtime.cancelRetainedSend(held);
+    await vi.waitFor(() => expect(finish).toBeDefined());
+    original.resolve({ status: "unknown" });
+    const result = await original.result;
+    if (!("key" in result)) throw result.error;
+    const target = threads.thread(result.key)!;
+    expect(target.uncertainPrompt).toBe(target.queued[0]);
+    expect(runtime.retainedSend(held)).toBe("unknown");
+    expect(calls("session_close")).toHaveLength(0);
+    const note = {
+      kind: "notice" as const,
+      id: "another",
+      message: "keep this notice",
+      time: 1,
+    };
+    if (mode === "other notice") target.items.push(note);
+    if (mode === "unknown permission") target.permissionState = "unknown";
+    if (mode === "unknown history") target.historicalOutcomeUnknown = true;
+    if (mode === "other pause") target.queuePaused = "work_disabled";
+    if (mode === "unknown activity")
+      target.compactionActivity = {
+        sessionId: target.nativeSessionId,
+        connectionId: target.connectionId!,
+        compactionIds: [],
+        processEnded: true,
+        uncertain: true,
+      };
+    if (mode === "other input")
+      drafts.composerDrafts.update("session:" + target.key, () => ({
+        text: "unfinished",
+        attachments: [],
+      }));
+    if (mode === "disconnected") target.connectionLost = true;
+    if (mode === "still busy") target.configuring = true;
+    if (mode === "stale draft")
+      drafts.composerDrafts.update(draftKey, (input) => ({
+        ...input,
+        pendingConversation: { ...input.pendingConversation! },
+      }));
+    drafts.composerDrafts.update("new", () => ({
+      text: "later",
+      attachments: [],
+    }));
+    await drafts.draftPersistence.flush();
+    if (mode === "reconnected")
+      beforeWrite = async () => {
+        target.connectionId = "replacement";
+      };
+    if (mode === "changed during close")
+      duringClose = () => {
+        target.connectionId = "replacement";
+      };
+    if (mode === "edited during close")
+      duringClose = () => {
+        drafts.composerDrafts.update("session:" + target.key, () => ({
+          text: "preserve this",
+          attachments: [],
+        }));
+      };
+    const release = mode === "save failure" ? db.holdWriteLock() : () => {};
+    try {
+      finish();
+      await withdrawing;
+      if (mode === "save failure")
+        await expect(drafts.draftPersistence.flush()).rejects.toThrow();
+    } finally {
+      release();
+    }
+    await drafts.draftPersistence.flush();
+    if (mode === "reconnected") expect(target.connectionId).toBe("replacement");
+    if (mode === "empty") {
+      expect(calls("session_close")).toMatchObject([
+        { sessionId: original.args.sessionId },
+      ]);
+      expect(calls("session_dismiss")).toMatchObject([
+        { nativeSessionId: original.args.sessionId },
+      ]);
+      expect(threads.thread(result.key)).toBeUndefined();
+    } else if (
+      mode === "changed during close" ||
+      mode === "edited during close"
+    ) {
+      expect(calls("session_close")).toHaveLength(1);
+      expect(threads.thread(result.key)).toBe(target);
+      expect(calls("session_dismiss")).toHaveLength(0);
+      expect(calls("session_close")[0].reconnectConnectionId).toBe(
+        original.args.connectionId,
+      );
+    } else {
+      expect(calls("session_close")).toHaveLength(0);
+      expect(threads.thread(result.key)).toBe(target);
+    }
+    if (mode === "other notice") expect(target.items).toContain(note);
+    if (mode === "manual")
+      expect(target.items.some((item) => item.kind === "notice")).toBe(true);
+    const unresolved =
+      mode === "disconnected" ||
+      mode === "stale draft" ||
+      mode === "unknown activity";
+    expect(Boolean(target.uncertainPrompt)).toBe(unresolved);
+    expect(target.connectionOutcomeUnknown).toBe(unresolved);
+    expect(saved()).toHaveLength(1);
+    expect(saved()[0][1]).toMatchObject({
+      text: "earlier",
+      attachments: [{ name: "first.txt" }],
+      sendPending: unresolved,
+    });
+    expect(editor().text).toBe("later");
+    expect(calls("session_prompt")).toHaveLength(1);
+    expect(calls("session_prompt_cancel")).toHaveLength(1);
   },
 );

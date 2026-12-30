@@ -6,7 +6,8 @@ export const SENDING_STRINGS = {
     material: "尚未发送，请检查所需材料。",
   },
   reviewQueue:
-    "未能确认这条消息的使用权限。请核对账号与服务，确认后再继续发送。",
+    "未能确认这条消息的使用权限。请检查账号与服务，确认后再继续发送。",
+  queuedPosition: (position: number) => `待发第 ${position} 条`,
   checkOriginal: "请先核对原请求的状态。",
   title: "消息发送管理",
   detail: "按位置暂停新消息。进行中的任务和审批不受影响。",

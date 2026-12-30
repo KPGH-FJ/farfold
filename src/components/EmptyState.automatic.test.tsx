@@ -488,3 +488,135 @@ it.each(["unsent", "unknown"])(
     }
   },
 );
+
+it("shows an unconfirmed withdrawal on its automatic editor and still follows a late offer", async () => {
+  const { PROMPT_ADMISSION } =
+    await import("../runtime/prompt_admission_strings");
+  let resolve!: (key: string) => void;
+  autoSend.mockImplementationOnce((input) => {
+    input.onPhase?.("waiting");
+    return new Promise((done) => (resolve = done));
+  });
+  choose();
+  const attempt = start();
+  const input = autoSend.mock.calls[0][0];
+  click(statusButton(S.withdraw)!);
+  const message = () =>
+    nodes(status()?.props.children as ReactNode).find(
+      (node) => node.type === "span",
+    )?.props.children;
+  expect(message()).toBe(S.withdrawing);
+  input.onPhase?.("unconfirmed");
+  expect.soft(message()).toBe(PROMPT_ADMISSION.unconfirmed);
+  expect.soft(status()?.props.role).toBe("alert");
+  expect(statusButton(S.withdraw)).toBeUndefined();
+  expect(await start()).toBe(false);
+  input.onPhase?.("confirming");
+  expect(message()).toBe(S.confirming);
+  resolve("original");
+  await attempt;
+  expect(props.onStarted).toHaveBeenCalledExactlyOnceWith("original");
+  expect(autoSend).toHaveBeenCalledOnce();
+});
+
+it.each(["same", "replaced", "moved"] as const)(
+  "returns an asynchronous automatic decision to the original editor only (%s)",
+  async (mode) => {
+    const { WorkspaceDialog } = await import("./WorkspaceDialog");
+    const { beginComposerPendingSend } =
+      await import("./composer_pending_send");
+    const { getComputeResources } = await import("../runtime/compute");
+    const target = {
+      pathId: "path",
+      serviceId: "service",
+      agentId: "A",
+      model: "small",
+      source: "single resource",
+      serviceRevision: "current",
+    };
+    choose();
+    const editor = {
+      tagName: "TEXTAREA",
+      isConnected: true,
+      matches: () => false,
+      closest: () => null,
+      getClientRects: () => [{}],
+      focus: vi.fn(),
+    };
+    let current = editor;
+    const home = render().find(
+      (node) => node.props.className === "empty-wrap",
+    )!;
+    (home.props.ref as { current: unknown }).current = {
+      querySelector: () => current,
+    };
+    const body = {};
+    const page = Object.assign(new EventTarget(), {
+      activeElement: body,
+      body,
+      hasFocus: () => true,
+      visibilityState: "visible",
+      querySelector: () => null,
+    });
+    vi.stubGlobal("window", new EventTarget());
+    vi.stubGlobal("document", page);
+    vi.mocked(getComputeResources).mockResolvedValueOnce({
+      revision: "current",
+      automatic: true,
+      scopes: [],
+      paths: [
+        {
+          ...target,
+          instanceId: "installed",
+          pathRevision: "rev",
+          paused: false,
+          sourceVerified: true,
+          access: "automatic",
+          paid: "allow",
+          external: "ask",
+          available: false,
+          priority: null,
+        },
+      ],
+    });
+    h.credentials.mockResolvedValue([
+      {
+        id: "service",
+        label: "selected",
+        models: ["small"],
+        revision: "current",
+        complete: true,
+        deleting: false,
+        endpoint: "https://service.example/v1",
+      },
+    ]);
+    autoSend.mockImplementationOnce(async (send) => {
+      const accepted = await send.confirm!(
+        { ...target, permission: "external", cwd: send.cwd },
+        send.signal,
+      );
+      if (!accepted) throw new ComputeHold("access");
+      return "unexpected";
+    });
+    const release = beginComposerPendingSend("new");
+    const attempt = start();
+    await vi.advanceTimersByTimeAsync(0);
+    const dialog = render().find((node) => node.type === WorkspaceDialog)!;
+    expect(dialog).toBeDefined();
+    expect
+      .soft(
+        (dialog.props.returnFocusRef as { current: unknown } | undefined)
+          ?.current,
+      )
+      .toBe(editor);
+    (dialog.props.onClose as () => void)();
+    expect(await attempt).toBe(false);
+    release();
+    if (mode === "replaced") current = { ...editor };
+    if (mode === "moved") page.activeElement = {};
+    expect((dialog.props.returnFocusWhen as () => boolean)()).toBe(
+      mode === "same",
+    );
+    expect(props.onStarted).not.toHaveBeenCalled();
+  },
+);

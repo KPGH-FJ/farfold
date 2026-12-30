@@ -215,6 +215,7 @@ export function captureWaitingEditor(
   if (!owner || owner.blocks !== blocks) return;
   const { attempt } = owner;
   return {
+    retained: () => attempt.draftKey.startsWith("saved-new:"),
     current: () =>
       firstEditor(attempt.draftKey) &&
       attempt.connectionId === thread.connectionId &&

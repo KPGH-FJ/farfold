@@ -1,5 +1,10 @@
 import { invoke } from "@tauri-apps/api/core";
-import { hasPendingRequests, type ThreadState } from "./session_types";
+import {
+  hasActiveWork,
+  hasPendingRequests,
+  type ThreadState,
+} from "./session_types";
+import { hasUnsentWork } from "./drafts";
 import { AUTH_ACTIVITY_STRINGS as S } from "./auth_strings";
 
 function emptyDraft(s: ThreadState) {
@@ -94,9 +99,24 @@ export async function discardEmptyDraft(
   forget: (state: ThreadState) => boolean | void,
   strict = false,
   unlink?: (state: ThreadState) => void,
+  submittedConnection?: string,
 ): Promise<void> {
   if (!s) return;
-  if (!discardableDraft(s)) {
+  // A rejected first send or a late withdrawal may leave an empty target.
+  // It can be edited or reconnected while its original close is pending.
+  const pause = s.queuePaused;
+  const discardable = () =>
+    discardableDraft(s) &&
+    (!submittedConnection ||
+      (s.connectionId === submittedConnection &&
+        s.queuePaused === pause &&
+        !s.connectionLost &&
+        !s.historicalOutcomeUnknown &&
+        !s.promptAdmission &&
+        !s.promptSubmission &&
+        !hasActiveWork(s) &&
+        !hasUnsentWork(s.key)));
+  if (!discardable()) {
     if (strict) throw new Error(S.workHint);
     return;
   }
@@ -109,6 +129,9 @@ export async function discardEmptyDraft(
       cwd: s.cwd,
       sessionId: s.nativeSessionId,
       ...(strict ? { allowAlreadyClosed: true } : {}),
+      ...(submittedConnection && {
+        reconnectConnectionId: submittedConnection,
+      }),
     });
     closingDrafts.set(s, close);
   }
@@ -120,7 +143,7 @@ export async function discardEmptyDraft(
   } finally {
     if (closingDrafts.get(s) === close) closingDrafts.delete(s);
   }
-  if (!discardableDraft(s)) {
+  if (!discardable()) {
     if (strict) throw new Error(S.workHint);
     return;
   }

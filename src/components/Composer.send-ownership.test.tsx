@@ -97,6 +97,8 @@ import { COMPOSER_CONTROLS } from "../runtime/composer_strings";
 import { SENDING_STRINGS } from "../runtime/sending_strings";
 import { STRINGS } from "../runtime/strings";
 import { Composer } from "./Composer";
+import { ErrorNotice } from "./ErrorNotice";
+import { prepareBoundService } from "./Composer.consent.test-support";
 import { threads } from "../runtime/sessions";
 import { dispatchInput } from "../runtime/intent_input";
 
@@ -1368,6 +1370,76 @@ it.each(["edited", "rejected", "undo", "attachment", "late"])(
   },
 );
 
+it.each(["retry", "replace", "reconnect"])(
+  "keeps a declined queue review on just its paused head (%s)",
+  async (route) => {
+    const thread = conversation("queued");
+    prepareBoundService(thread, "existing");
+    const draftKey = "session:" + thread.key;
+    const head = [{ type: "text" as const, text: "held message" }];
+    const following = [{ type: "text" as const, text: "another message" }];
+    thread.queued.push(head, following);
+    thread.queuePaused = "stopped";
+    const resume = vi
+      .spyOn(threads, "continueQueue")
+      .mockImplementation(async (_key, target) => {
+        expect(target!.head).toBe(head);
+        expect(dispatchInput(head)).toEqual({ preparedIntent: "once" });
+        thread.queued.shift();
+        thread.queuePaused = null;
+      });
+    const edit = (text: string) =>
+      composerDrafts.update(draftKey, () => ({ text, attachments: [] }));
+    edit("unrelated input");
+    const ui = mount({
+      thread,
+      draftKey,
+      imageEnabled: false,
+      onGoSettings: () => {},
+      consentAgents: [
+        {
+          id: thread.agentId,
+          name: "Agent A",
+          status: "connected",
+        } as import("../runtime/agents").AgentCardModel,
+      ],
+    });
+    const review = async (choice: "allow" | "decline") => {
+      const button = (label: string) =>
+        ui.render().find(({ props }) => props.children === label);
+      const next = button(STRINGS.repair.continueQueue)!;
+      expect(next.props.disabled).toBe(false);
+      (next.props.onClick as () => void)();
+      const action = () => button(STRINGS.compute.once[choice]);
+      await vi.waitFor(() => expect(action()).toBeDefined());
+      (action()!.props.onClick as () => void)();
+    };
+    const notice = () =>
+      ui
+        .render()
+        .some(
+          ({ type, props }) =>
+            type === ErrorNotice &&
+            props.title === SENDING_STRINGS.queuedPosition(1) &&
+            props.message === SENDING_STRINGS.reviewQueue,
+        );
+    await review("decline");
+    await vi.waitFor(() => expect(notice()).toBe(true));
+    expect(resume).not.toHaveBeenCalled();
+    edit("edited independently");
+    expect(notice()).toBe(true);
+    if (route === "retry") {
+      await review("allow");
+      await vi.waitFor(() => expect(resume).toHaveBeenCalledTimes(1));
+    } else if (route === "replace") thread.queued[0] = head.slice();
+    else thread.connectionId = "new-connection";
+    expect(notice()).toBe(false);
+    expect(thread.queued.at(-1)).toBe(following);
+    expect(composerDrafts.read(draftKey).text).toBe("edited independently");
+    expect(h.notices).toHaveLength(0);
+  },
+);
+
 it.each(["new", "existing", "cancel", "changed-policy"])(
   "asks for only the reviewed material before the %s manual send",
   async (route) => {
@@ -1375,81 +1447,7 @@ it.each(["new", "existing", "cancel", "changed-policy"])(
     const fresh = route === "new";
     const draftKey = fresh ? "new" : "session:" + thread.key;
     keys.add(draftKey);
-    thread.identity = fresh ? "draft" : "established";
-    thread.connectionId = "target";
-    thread.service = { id: "X", model: "small", fingerprint: "original" };
-    thread.serviceBinding = {
-      revision: "chosen",
-      source: "Confirmed",
-      ...(route === "changed-policy" ? {} : { confirm: true }),
-    };
-    const choices = [
-      { category: "model", type: "select", value: "small", id: "model" },
-    ];
-    thread.configCheck = { status: "ready", issues: [], current: { choices } };
-    vi.spyOn(threads, "thread").mockImplementation((k) =>
-      k === thread.key ? thread : undefined,
-    );
-    const path = {
-      pathId: "AX",
-      pathRevision: "policy",
-      agentId: thread.agentId,
-      instanceId: "my-program",
-      model: "small",
-      serviceId: "X",
-      serviceRevision: "chosen",
-      source: "Confirmed",
-      access: "manual",
-      paid: "deny",
-      external: "ask",
-      available: false,
-      sourceVerified: true,
-      paused: false,
-    };
-    vi.stubGlobal("window", new EventTarget());
-    vi.stubGlobal(
-      "document",
-      Object.assign(new EventTarget(), {
-        visibilityState: "visible",
-        hasFocus: () => true,
-      }),
-    );
-    const commands: Record<string, unknown> = {
-      compute_prepare: {
-        kind: "prepared",
-        confirm: {
-          ...path,
-          cwd: thread.cwd,
-          permission: "external",
-          manual: true,
-        },
-        reference: "once",
-        agentId: thread.agentId,
-        cwd: thread.cwd,
-        service: { id: "X", model: "small", revision: "chosen" },
-      },
-      compute_resources: {
-        revision: "r1",
-        automatic: false,
-        paths: [path],
-        scopes: [],
-      },
-      credential_list: [
-        {
-          id: "X",
-          label: "My service",
-          revision: "chosen",
-          models: ["small"],
-          complete: true,
-          deleting: false,
-          endpoint: "https://service.example/v1",
-        },
-      ],
-      compute_confirm_preparation: true,
-    };
-    vi.mocked(invoke).mockImplementation(
-      async (command) => commands[command] as never,
-    );
+    prepareBoundService(thread, route);
     composerDrafts.update(draftKey, () => ({
       text: "approved message",
       attachments: [],

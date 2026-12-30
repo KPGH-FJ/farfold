@@ -993,6 +993,10 @@ class ThreadsStore {
       routeCurrent: this.draftRoutes.canUse,
       pendingRouteChange: this.draftRoutes.pendingFor,
       retireDraft: (state) => this.unlinkDraft(state),
+      discardDraft: (state, connectionId) => {
+        if (this.thread(state.key) === state)
+          void this.discardDraft(state.key, false, connectionId);
+      },
       refreshIndex: () => this.refreshIndex(),
       finishArchive: (state) => this.finishArchiveActivity(state),
       drain: (key) => this.drainQueue(key),
@@ -1401,12 +1405,17 @@ class ThreadsStore {
     this.emit(s.key);
     return true;
   }
-  discardDraft(key: string, strict = false): Promise<void> {
+  discardDraft(
+    key: string,
+    strict = false,
+    submittedConnection?: string,
+  ): Promise<void> {
     return discardEmptyDraft(
       this.thread(key),
       (s) => this.forgetDraft(s),
       strict,
       (s) => this.unlinkDraft(s),
+      submittedConnection,
     );
   }
 

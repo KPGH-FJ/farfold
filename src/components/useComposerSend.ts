@@ -1,4 +1,4 @@
-import { useEffect, useRef, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import {
   captureDraftConfiguration,
   SendConfigurationChanged,
@@ -26,10 +26,18 @@ import {
   type ThreadState,
 } from "../runtime/sessions";
 import { captureSubmissionStop } from "../runtime/stop_confirmation";
-import type { UiNotice } from "../runtime/ui_error";
+import { uiError, type UiNotice } from "../runtime/ui_error";
+import { STRINGS } from "../runtime/strings";
 
-import type { QueueContinuation } from "../runtime/queue";
-import { confirmManualTask, reviewQueuedTask } from "../runtime/task_intent";
+import {
+  ownsQueueContinuation,
+  type QueueContinuation,
+} from "../runtime/queue";
+import {
+  ComputeHold,
+  confirmManualTask,
+  reviewQueuedTask,
+} from "../runtime/task_intent";
 import { useComputeConsent } from "./useComputeConsent";
 
 export type ComposerSend = (
@@ -108,25 +116,54 @@ export function useComposerSend({
     () => () => approving.current?.abort(),
     [active, thread, draftKey, errorContext],
   );
+  // The paused head can be unrelated to the text and files in the editor.
+  const [reviewFailure, setReviewFailure] = useState<{
+    target: QueueContinuation;
+    connection: ThreadState["connectionId"];
+    message: string;
+  } | null>(null);
+  const queueError =
+    active &&
+    thread &&
+    reviewFailure &&
+    thread.connectionId === reviewFailure.connection &&
+    ownsQueueContinuation(thread, reviewFailure.target) &&
+    !thread.connectionOutcomeUnknown &&
+    !thread.uncertainPrompt
+      ? reviewFailure.message
+      : null;
+  useEffect(() => {
+    if (reviewFailure && !queueError) setReviewFailure(null);
+  }, [reviewFailure, queueError]);
   const continueQueue = async (target: QueueContinuation) => {
     if (
       !active ||
       target.thread !== thread ||
+      !ownsQueueContinuation(thread, target) ||
       approving.current ||
       busy.current
     )
       return;
+    const connection = thread.connectionId;
     const controller = new AbortController();
     approving.current = controller;
+    setReviewFailure(null);
     try {
       await reviewQueuedTask(target, controller, consent.askQueued);
     } catch (error) {
       if (
         !controller.signal.aborted &&
-        isCurrentDraft() &&
-        isCurrentSelection()
+        thread.connectionId === connection &&
+        ownsQueueContinuation(thread, target)
       )
-        setSendFailure(error);
+        setReviewFailure({
+          target,
+          connection,
+          message:
+            error instanceof ComputeHold && error.action === "access"
+              ? SENDING_STRINGS.reviewQueue
+              : uiError(error, STRINGS.repair.sendFailed),
+        });
     } finally {
       if (approving.current === controller) approving.current = null;
     }
@@ -355,6 +392,7 @@ export function useComposerSend({
   return {
     send: submit,
     continueQueue,
+    queueError,
     configChanged,
     consentDialog: consent.dialog,
   };

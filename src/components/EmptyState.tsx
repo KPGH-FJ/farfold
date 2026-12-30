@@ -850,10 +850,11 @@ export function EmptyState({
   );
   const { editorRoot, editorHome, captureReturnFocus } =
     usePreparedComposerPortal(composerTarget, active);
-  const edit = () =>
-    (editorRoot ?? editorHome.current)
-      ?.querySelector<HTMLTextAreaElement>("textarea.c-input")
-      ?.focus({ preventScroll: true });
+  const getEditor = () =>
+    (editorRoot ?? editorHome.current)?.querySelector<HTMLTextAreaElement>(
+      "textarea.c-input",
+    ) ?? null;
+  const edit = () => getEditor()?.focus({ preventScroll: true });
   const canChoose = active && !sendPending;
   const mode = useAutomaticDraft({
     active,
@@ -863,6 +864,7 @@ export function EmptyState({
     input: unsent,
     cwd: cwd && work.ready ? (work.cwd ?? null) : null,
     edit,
+    getEditor,
     canChoose:
       canChoose &&
       !draft?.running &&
