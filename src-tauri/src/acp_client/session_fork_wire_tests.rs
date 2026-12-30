@@ -186,6 +186,7 @@ async fn fork_current_context_loads_closes_then_hands_off_without_mutating_paren
         let child = result.session.unwrap();
         assert!(child.resumed);
         assert_ne!(child.connection_id, connection);
+        assert!(child.service.is_none() && child.service_model_value.is_none());
         assert_eq!(child.native_session_id, "child");
         assert_eq!(
             f.store.get_session(&before.id).unwrap(),
@@ -1146,4 +1147,36 @@ async fn fork_late_id_after_closing_admission_is_indexed_without_followup_comman
     assert_eq!(loads, 0, "CLOSING cannot admit a new source load");
     assert_eq!(closes, 0);
     assert_eq!(count(&f, "session/fork"), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn fork_reports_only_the_destination_launch_model_with_its_service() {
+    let f = Fixture::new();
+    std::fs::write(f.cwd.join("peer.py"), FORK_PEER).unwrap();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let opened = f
+        .manager
+        .open_session(&f.row, &f.cwd, None, vec![], sink(&events), &f.store)
+        .await
+        .unwrap();
+    let mut destination = f
+        .manager
+        .session_connection(&f.row.id, &f.cwd, &opened.session_id)
+        .unwrap();
+    // A controlled snapshot of the destination, without saving or sending credentials.
+    destination.service = Some(crate::acp_client::service_connection::ServiceContext {
+        identity: crate::credentials::ServiceIdentity {
+            id: "sample".into(),
+            fingerprint: "fixture".into(),
+            model: "model".into(),
+        },
+        revision: "revision".into(),
+        model_id: "provider/model".into(),
+    });
+    let result = crate::acp_client::session_fork::opened_result(opened, destination, &f.cwd);
+    let report = serde_json::to_value(result).unwrap();
+    assert_eq!(report["service"]["model"], "model");
+    assert_eq!(report["serviceContext"], "revision");
+    assert_eq!(report["serviceModelValue"], "provider/model");
+    assert_eq!(count(&f, "session/prompt"), 0);
 }

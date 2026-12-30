@@ -163,7 +163,7 @@ pub(crate) struct ForkRequest {
     pub history_point: Option<HistoryPoint>,
 }
 
-fn opened_result(
+pub(super) fn opened_result(
     opened: super::pump::OpenedSession,
     connection: ManagedConnection,
     cwd: &Path,
@@ -201,7 +201,7 @@ fn opened_result(
         resumed: true,
         warnings: opened.warnings,
         service: source.as_ref().map(|s| s.identity.clone()),
-        service_model_value: None,
+        service_model_value: source.as_ref().map(|s| s.model_id.clone()),
         service_context: source.map(|s| s.revision),
         service_binding: connection
             .life
