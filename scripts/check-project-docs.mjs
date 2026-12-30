@@ -4,6 +4,7 @@ import { existsSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, posix, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
+  alphaGoalIds,
   parseTaskReference,
   referenceRole,
   taskReferencePath,
@@ -54,9 +55,13 @@ export function verifyPlan(tasks, baseline) {
   assert.equal(Object.keys(baseline.rows).length, baseline.originalCount);
   assert.equal(
     tasks.size,
-    baseline.originalCount,
-    "original task count changed",
+    baseline.originalCount + alphaGoalIds.length,
+    "expected the original tasks and all four alpha goals",
   );
+  for (const id of alphaGoalIds) {
+    const goal = tasks.get(id);
+    assert.ok(goal?.title && goal.completion, "missing alpha goal: " + id);
+  }
   for (const [id, condition] of Object.entries(baseline.rows)) {
     const row = tasks.get(id);
     assert.ok(row, `original ID missing: ${id}`);
@@ -199,12 +204,24 @@ export function checkProjectDocs() {
   );
   const plan = verifyPlan(currentReference.tasks, JSON.parse(raw));
   const statusText = readFileSync(resolve(root, taskStatusPath), "utf8");
-  loadCurrentAcceptance(root, statusText);
+  const current = loadCurrentAcceptance(root, statusText);
+  const agents = new Set(current.paths.rows.map(({ id }) => id.split("/")[0]));
+  assert.equal(agents.size, 21, "expected an entry for each catalog Agent");
+  for (const id of ["compute-distribution", "automatic-routing"])
+    assert.ok(
+      current.differentiated.rows.some((row) => row.id === id),
+      "missing scope: " + id,
+    );
   const reference = resolveTaskProgress(currentReference, statusText);
   const { byTask: routedTasks, paths: specPaths } = readTaskScenarios(
     root,
     reference.tasks,
   );
+  for (const id of alphaGoalIds)
+    assert.ok(
+      reference.tasks.get(id).currentConclusion && routedTasks.has(id),
+      "missing status or scenario: " + id,
+    );
   verifyScenarioNavigation(
     readFileSync(resolve(root, docsIndexPath), "utf8"),
     specPaths,
@@ -231,6 +248,7 @@ export function checkProjectDocs() {
   return {
     ...plan,
     currentApplicability: currentReference.tasks.size,
+    catalogAgentsWithEntries: agents.size,
     activePlans: plans.length,
     taskExecutionPlans: planPaths.length,
     ...entrypoint,

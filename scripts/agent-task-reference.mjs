@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { markdownContentLines } from "./task-scenarios.mjs";
 
 export const taskReferencePath = "docs/agent-access-requirements.md";
+// Additions stay separate from the frozen 151 titles and conditions.
+export const alphaGoalIds = ["NEW-30", "NEW-31", "NEW-32", "NEW-33"];
 export const taskStatusPath = "docs/status.md";
 export const referenceRole =
   "<!-- role: task-requirements-reference; scheduling-authority: none -->";

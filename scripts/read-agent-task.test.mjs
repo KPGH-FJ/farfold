@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { readTaskRequirements } from "./read-agent-task.mjs";
 
@@ -147,7 +148,8 @@ it("keeps retired plan paragraphs out of the final live handoff", async () => {
 it("keeps Windows prerequisites when the observer PR is historical", () => {
   for (const activePulls of [[200], []]) {
     const output = readTaskRequirements(["P47"], { activePulls });
-    expect(output.includes("接续 [#200]")).toBe(activePulls.includes(200));
+    expect(output).not.toContain("接续 [#200]");
+    expect(output).toContain("历史交接，当前不执行");
     expect(output).toContain("先核实际预览、安装身份及普通用户完整登录");
     expect(output).toContain("[分版证据]");
   }
@@ -215,12 +217,39 @@ it("离线查多个目标也留主责、范围和未映射任务，不将旧关�
     },
   ).split("\n\n")[0];
   expect(first).toContain("P13");
-  expect(first).toMatch(/已验范围 .*网页授权.*#227.*主 Agent.*截图/);
+  expect(first).toMatch(/历史记录 .*网页授权.*#227.*主 Agent.*截图/);
   expect(first).toMatch(
-    /待核实 .*停止回放.*#209.*主 Agent 接回.*终态.*缺证不补发/,
+    /历史记录 .*停止回放.*#209.*已合入.*主 Agent.*终态.*缺证不补发/,
   );
-  expect(first).toMatch(/待核实 .*归档与提醒.*#200.*主 Agent 接回.*草稿安全/);
+  expect(first).toMatch(
+    /历史记录 .*归档与提醒.*#200.*已合入.*主 Agent.*草稿安全/,
+  );
   expect(first).not.toMatch(/在途 · .*(?:网页授权|停止回放|归档与提醒)/);
   expect(first).not.toMatch(/在途 · .*七天/);
   expect(first).toContain("不另约");
 });
+
+it.each([
+  ["NEW-30", "A,B,C,K", "infra-journeys.md#ac-alpha-01"],
+  ["NEW-31", "C,F,G,J,K", "infra-journeys.md#ac-alpha-01"],
+  ["NEW-32", "A,B,C,K", "compute-routing.md#ac-compute-01"],
+  ["NEW-33", "A,B,C,F,G,K", "compute-routing.md#ac-route-06"],
+])(
+  "shows the current scope and a real status and scenario for %s",
+  (id, packages, scenario) => {
+    const view = readTaskRequirements([id, "--package", packages], {
+      activePulls: [200, 209, 253],
+    });
+    const first = view.split("\n\n")[0];
+    const plan = readFileSync(
+      new URL("../plans/agent-access.md", import.meta.url),
+      "utf8",
+    ).replace(/\r\n/g, "\n");
+    const scope = plan.split("## 当前接续\n")[1].trim().split("\n\n")[0];
+    expect(scope).toBeTruthy();
+    expect(first).toContain(scope);
+    expect(view).toContain("docs/status.md#" + id.toLowerCase());
+    expect(view).toContain("docs/specs/" + scenario);
+    expect(view).toContain("## 工作包 K");
+  },
+);

@@ -13,15 +13,21 @@
 
 ### 行为规格
 
+- [G1 逐家可用与 G2 工作台](specs/infra-journeys.md#ac-alpha-01)按每个拟发平台核 21 家真实路径与共用体验。[G3 资源与分发、G4 路由](specs/compute-routing.md)规定功能、决策、异常及正反例。核[单项停点](maintenance/spec-and-execution.md#从目标到单项交付)与[跨版本复用](development-delivery.md#变更影响与证据复用)。
 - [共用基础设施](specs/infra-journeys.md)包括启动、首发、呈现、并发、审批、停止、恢复、交付和长期使用。[Windows](specs/infra-journeys.md#ac-windows-01)、[桌面交互](specs/infra-journeys.md#ac-desktop-01)和[范围决定](specs/infra-journeys.md#ac-scope-01)另核适用条件。
 - [请求与资料](specs/request-control.md)覆盖[暂停待发](specs/request-control.md#ac-request-02)、[目录变化与重连](specs/request-control.md#ac-request-04)、[草稿冷开](specs/request-control.md#ac-request-05)、[原服务和附件](specs/request-control.md#ac-request-06)、文件、网页与工作树。
 - [对话与接入](specs/conversation-continuity.md)覆盖原对话、账号权限、官方能力、查找、整理与工具。场景里的 AC 编号用于跳转，查询命令使用场景列出的原 ID。
 
 ### 原要求与证据
 
-从 [151 条原要求](agent-access-requirements.md)核现行适用性、原题、专项与工作包共同条件。只读查询按下例执行。日常换项时去掉 `--read-only`，从[已核入口](maintenance/task-context.md#跨树入口)接回本机等待并处理提示。
+从 [151 条原要求与四项内测目标](agent-access-requirements.md)核现行适用性、原题、专项与工作包共同条件。只读查询按下例执行。仅在研发获准、实际换项时去掉 `--read-only`，从[已核入口](maintenance/task-context.md#跨树入口)接回本机等待并处理提示。
 
 ```sh
+corepack pnpm docs:task NEW-30 --package A,B,C,K --read-only
+corepack pnpm docs:task NEW-31 --package C,F,G,J,K --read-only
+corepack pnpm docs:task NEW-32 --package A,B,C,K --read-only
+corepack pnpm docs:task NEW-33 --package A,B,C,F,G,K --read-only
+corepack pnpm acceptance:index --axis paths --agent opencode
 corepack pnpm docs:task ARCH-34 --read-only
 corepack pnpm docs:task H18 P47 --read-only
 corepack pnpm docs:task NEW-24 --package B,C,K --read-only
@@ -29,6 +35,8 @@ corepack pnpm acceptance:index --axis infrastructure
 ```
 
 NEW 没有固定所属包。按[实际场景](agent-access-requirements.md#开发中新发现的问题)提供 `--package`，工具补声明的依赖和普遍条件。合查多个编号只展开一次共同专项。原题里的旧结论以当时输入为限。已归并的最新结论来自状态页 `task-current` 区块，未归并的参考进度须再核原件。
+
+`--axis paths` 的 `historical` 是逐家原表的定位信息，`pointer` 指向该 JSON 中的原行，按 `standards.S1` 至 `S8` 的 `observed`、`remaining` 与 `sources` 核旧样本和反例。它不替代同次输出的 `paths` 现行入口，也不产生本包通过结论。
 
 [现行验收](status.md#现行产品验收)按 `infrastructure`、`paths`、`official`、`differentiated` 四类查。历史资料用 `corepack pnpm acceptance:index --agent goose --standard S3` 或 `--requirement P41` 查。旧 29 家台账、21 家的 168 格和[第二阶段分项](evidence/2026-11-11-mcp-lifecycle/stage2-evidence.json)各有原范围。未收录、未分类和空覆盖均不能推断失败、未测或通过。回到场景、状态和[原件](evidence/README.md)核版本、平台和操作。
 

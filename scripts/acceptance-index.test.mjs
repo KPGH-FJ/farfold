@@ -67,7 +67,7 @@ function observation(changes = {}) {
 }
 
 describe("derived acceptance authority and complete scope", () => {
-  it("derives all identities, original standards and 151 conditions without a second catalog", () => {
+  it("derives all identities, original standards and the 151 original conditions plus four goals without a second catalog", () => {
     const index = buildAcceptanceIndex({ authorities });
     expect(index.cells).toHaveLength(168);
     expect(index.authorities.agents).toHaveLength(21);
@@ -81,10 +81,10 @@ describe("derived acceptance authority and complete scope", () => {
       "S7",
       "S8",
     ]);
-    expect(index.authorities.requirements).toHaveLength(151);
+    expect(index.authorities.requirements).toHaveLength(155);
     expect(index.authorities.packages).toHaveLength(16);
-    expect(index.authorities.conditions).toHaveLength(177);
-    expect(index.unmappedRequirementIds).toHaveLength(151);
+    expect(index.authorities.conditions).toHaveLength(181);
+    expect(index.unmappedRequirementIds).toHaveLength(155);
     expect(index.cells.every((cell) => cell.acceptance === "unreviewed")).toBe(
       true,
     );
@@ -99,7 +99,7 @@ describe("derived acceptance authority and complete scope", () => {
       requiresIndependentReview: true,
       agents: 21,
       standards: 8,
-      requirements: 151,
+      requirements: 155,
       cells: 168,
     });
   });
@@ -180,6 +180,40 @@ describe("derived acceptance authority and complete scope", () => {
 });
 
 describe("current product acceptance on the existing index", () => {
+  it("looks up all 21 identities without counting old successes or failures as current", () => {
+    const all = runAcceptanceIndex(["--axis", "paths"], { rootDir: root });
+    const unique = new Set(all.paths.rows.map(({ id }) => id.split("/")[0]));
+    expect(unique).toEqual(new Set(authorities.agents));
+    expect(all.historical.role).toBe("historical-only");
+    expect(all.historical.rows).toHaveLength(21);
+    expect(
+      all.historical.rows.filter((row) => row.statuses.S7 === "实测失败"),
+    ).toHaveLength(4);
+    const one = runAcceptanceIndex(["--axis", "paths", "--agent", "opencode"], {
+      rootDir: root,
+    });
+    expect(one.historical.rows).toHaveLength(1);
+    expect(one.historical.rows[0]).toMatchObject({
+      agentId: "opencode",
+      statuses: { S7: "实测失败" },
+    });
+    expect(one.paths.rows).toEqual(
+      authorities.currentAcceptance.paths.rows.filter((row) =>
+        row.id.startsWith("opencode/"),
+      ),
+    );
+    expect(one.acceptanceVerified).toBe(false);
+    const source = JSON.parse(
+      readFileSync(resolve(root, one.historical.source), "utf8"),
+    );
+    for (const row of all.historical.rows) {
+      expect(Object.keys(row.statuses)).toHaveLength(8);
+      expect(source.rows[Number(row.pointer.split("/").at(-1))].agentId).toBe(
+        row.agentId,
+      );
+    }
+  });
+
   it("queries current infrastructure and historical standards independently", () => {
     const current = runAcceptanceIndex(["--axis", "infrastructure"], {
       rootDir: root,
@@ -252,7 +286,7 @@ describe("explicit mapping and dependency protection", () => {
     expect(cell.packageIds).toEqual(
       expect.arrayContaining(["G", "F", "C", "K"]),
     );
-    expect(index.unmappedRequirementIds).toHaveLength(150);
+    expect(index.unmappedRequirementIds).toHaveLength(154);
     expect(
       index.authorities.requirements.find((item) => item.id === "H20").package,
     ).toBe("Z");
@@ -778,7 +812,7 @@ describe("read-only query and command-line contract", () => {
     expect(query.cells).toHaveLength(1);
     expect(query.coverage).toHaveLength(1);
     expect(query.requirements).toEqual([p18]);
-    expect(query.unmappedRequirementIds).toHaveLength(150);
+    expect(query.unmappedRequirementIds).toHaveLength(154);
     expect(query.acceptanceVerified).toBe(false);
     expect(query.cells[0].acceptance).toBe("unreviewed");
     expect(

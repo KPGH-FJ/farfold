@@ -12,6 +12,7 @@ import {
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
+  alphaGoalIds,
   parseTaskReference,
   resolveTaskProgress,
   selectTaskRequirements,
@@ -130,17 +131,24 @@ export function parseAcceptanceAuthorities({
   const parsed = parseTaskReference(requirementsText);
   const reference =
     statusText === undefined ? parsed : resolveTaskProgress(parsed, statusText);
-  assert.equal(reference.tasks.size, 151, "expected all 151 requirements");
+  assert.equal(
+    reference.tasks.size,
+    151 + alphaGoalIds.length,
+    "expected all 151 requirements plus alpha goals",
+  );
   const newIds = [...reference.tasks.keys()].filter((id) =>
     id.startsWith("NEW-"),
   );
   assert.deepEqual(
     newIds,
-    Array.from(
-      { length: 29 },
-      (_, i) => `NEW-${String(i + 1).padStart(2, "0")}`,
-    ),
-    "expected NEW-01 through NEW-29, in source order",
+    [
+      ...Array.from(
+        { length: 29 },
+        (_, i) => `NEW-${String(i + 1).padStart(2, "0")}`,
+      ),
+      ...alphaGoalIds,
+    ],
+    "expected original NEW items followed by alpha goals, in source order",
   );
   const agents = parseAgentIds(firstReleaseText);
   const standards = parseStandards(productText);
@@ -821,6 +829,35 @@ export function queryAcceptanceIndex(
   };
 }
 
+// Return pointers and the original S-statuses, never synthesize a new
+// receipt, claim of applicability or per-platform result from the roster.
+function priorObservations(rootDir, { agents, standards }, agentId) {
+  const source =
+    "docs/evidence/2026-11-15-cycle12-continuation/acceptance-roster.json";
+  const { rows } = readBoundedJson(resolve(rootDir, source));
+  assert.deepEqual(
+    rows.map((row) => row.agentId).sort(),
+    [...agents].sort(),
+    "historical roster must match catalog identities",
+  );
+  const selected = rows.flatMap((row, index) => {
+    if (agentId && agentId !== row.agentId) return [];
+    const statuses = standards.map(({ id }) => {
+      const { status } = row.standards[id];
+      nonempty(status, id);
+      return [id, status];
+    });
+    return [
+      {
+        agentId: row.agentId,
+        pointer: "/rows/" + index,
+        statuses: Object.fromEntries(statuses),
+      },
+    ];
+  });
+  return { source, role: "historical-only", rows: selected };
+}
+
 function selectCurrent(current, { axis, agentId } = {}) {
   const selected = Object.entries(current)
     .filter(([name]) => !axis || name === axis)
@@ -890,14 +927,14 @@ export function runAcceptanceIndex(args, { rootDir = root } = {}) {
       "node scripts/acceptance-index.mjs [--mapping FILE] [--coverage FILE] [--agent ID] [--standard S1] [--requirement P18]",
       "node scripts/acceptance-index.mjs --validate FILE",
       "node scripts/acceptance-index.mjs --axis infrastructure|paths|official|differentiated [--agent ID]",
-      "Current declarations come from docs/status.md. Passes require matching evidence bytes. --standard queries historical S1–S8 evidence.",
+      "Current declarations come from docs/status.md. Passes require matching evidence bytes. Path queries also return historical-only roster references. --standard queries historical S1–S8 evidence.",
       "Reads only and writes JSON to stdout. No product state or file is changed.",
       'Mapping: {"links":[{"standardId":"S5","requirementIds":["P18"]}],"newPackages":{}}',
       "NEW requirements need explicitly supplied newPackages, never inferred owners.",
       "Coverage FILE is a JSON array of receipt-validator case summaries; exact source conditions and excerpts are checked, raw receipts and effects are not verified here.",
       "Source/fixture checks use shared; claimed layers remain independently reviewable.",
       "Validation establishes index structure and current source identity, never Agent acceptance.",
-      "Unmapped requirements remain in the complete 151-item catalog; no pass state is generated.",
+      "Unmapped requirements remain in the complete catalog including alpha goals; no pass state is generated.",
       "Default queries also read the dated stage-one Agent ledger; recorded remaining conditions are not current project status.",
       "Default queries include scoped stage-two observations with explicit manual links and source digests; these remain unclassified, separate from receipt coverage and current status.",
       "not-indexed means 未收录, never 未测. Historical ledger observations and remaining-condition prose remain separate from receipt coverage.",
@@ -915,6 +952,15 @@ export function runAcceptanceIndex(args, { rootDir = root } = {}) {
       acceptanceVerified: false,
       requiresIndependentReview: true,
       ...selectCurrent(authorities.currentAcceptance, options),
+      ...(options.axis === "paths"
+        ? {
+            historical: priorObservations(
+              rootDir,
+              authorities,
+              options.agentId,
+            ),
+          }
+        : {}),
     };
   }
   const readJson = (file) => readBoundedJson(resolve(rootDir, file));

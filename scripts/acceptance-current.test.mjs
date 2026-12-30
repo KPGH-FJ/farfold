@@ -73,6 +73,26 @@ const read = (table, summary = desktop) =>
   });
 
 describe("current product acceptance", () => {
+  it.each(["compute-distribution", "automatic-routing"])(
+    "requires a real Agent for %s",
+    (id) => {
+      const table = (level) =>
+        source({
+          differentiated: [
+            `| ${id} | 真实派发 | 通过 | — | ${evidence(level)} |`,
+          ],
+        });
+      const result = (text) =>
+        readCurrentAcceptance(text, ["agent-a"], {
+          exists: () => true,
+          read: () => "{}",
+          receiptFinish: () => end,
+        }).differentiated.rows[0].status;
+      expect(result(table("installed"))).toBe("待补证");
+      expect(result(table("real-agent"))).toBe("通过");
+    },
+  );
+
   it("counts an unmet new requirement only as an evidenced failure", () => {
     const row = (status, reason, link = evidence("controlled")) => {
       const rows = [...infraRows];
