@@ -4,7 +4,7 @@ import { hasActiveCompaction } from "./compaction_activity";
 import { canReceiveConnectionTail } from "./connection_close";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { ThreadState } from "./session_types";
-import { composerDrafts } from "./drafts";
+import { composerDrafts, type ComposerDraft } from "./drafts";
 import type { PendingAttempt } from "./pending_conversation";
 import { pauseQueue, removeQueued } from "./queue";
 import { STOP_CONFIRMATION_TIMEOUT_MS } from "./stop_confirmation";
@@ -39,6 +39,30 @@ export function holdFirstPromptDraft(owner: FirstPromptDraft): () => void {
   return () => {
     if (firstPromptDrafts.get(state) === owner) firstPromptDrafts.delete(state);
   };
+}
+
+/** A movable first input has already reached the queue and has not been
+ * edited. The next independent draft must not acquire its receipts. */
+export function firstPromptOwner(thread: ThreadState, draft: ComposerDraft) {
+  const owner = firstPromptDrafts.get(thread);
+  const submitted = currentSubmission(thread);
+  if (
+    !owner ||
+    !thread.submitting ||
+    !submitted?.dispatched ||
+    owner.blocks !== submitted.blocks ||
+    thread.queued[0] !== owner.blocks ||
+    !owner.attempt.unchangedAtTarget ||
+    owner.attempt.connectionId !== thread.connectionId ||
+    owner.attempt.snapshot !== draft ||
+    owner.attempt.target !== draft.pendingConversation ||
+    composerDrafts.read(owner.attempt.draftKey) !== draft
+  )
+    return;
+  return owner.attempt;
+}
+function firstEditor(key: string) {
+  return key === "new" || key.startsWith("saved-new:");
 }
 
 /** Capture only the original offer. The editor can outlive the IPC reply,
@@ -153,7 +177,7 @@ export function returnFirstPromptDraft(
   const { attempt } = owner;
   const editor = composerDrafts.read(attempt.draftKey);
   if (
-    attempt.draftKey !== "new" ||
+    !firstEditor(attempt.draftKey) ||
     attempt.connectionId !== submission.connectionId ||
     editor.pendingConversation !== attempt.target
   )
@@ -192,7 +216,7 @@ export function captureWaitingEditor(
   const { attempt } = owner;
   return {
     current: () =>
-      attempt.draftKey === "new" &&
+      firstEditor(attempt.draftKey) &&
       attempt.connectionId === thread.connectionId &&
       composerDrafts.read(attempt.draftKey).pendingConversation ===
         attempt.target &&

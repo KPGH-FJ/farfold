@@ -8,6 +8,7 @@ import type {
 } from "./usePreparedComposerOwner";
 
 export interface EmptyStateProps {
+  onNewDraft?: () => void;
   onRestoreDraft?: (key: string) => Promise<boolean>;
   availableFeedbackOwners?: ReadonlySet<string>;
   onPreparedKey?: (key: string | null) => void;

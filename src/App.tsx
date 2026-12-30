@@ -283,6 +283,7 @@ export default function App() {
   const [cwdError, setCwdError] = useState(false);
   const [newAgent, setNewAgent] = useState<string | null>(null);
   const [agentRequest, setAgentRequest] = useState(0);
+  const [editorRevision, newEditor] = useState(0);
   const [preparedSelection, setPreparedSelection] = useState<
     PreparedSelection | undefined
   >();
@@ -1061,6 +1062,12 @@ export default function App() {
             />
           ) : (
             <EmptyState
+              key={editorRevision}
+              onNewDraft={() => {
+                setNewAgent(null);
+                setPreparedSelection(undefined);
+                newEditor((v) => v + 1);
+              }}
               agents={agents.cards}
               discovery={agents}
               initialAgentId={newAgent}

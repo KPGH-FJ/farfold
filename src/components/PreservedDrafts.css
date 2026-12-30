@@ -1,4 +1,5 @@
 .draft-history {
+  display: flow-root;
   min-width: 0;
   margin-block: 0 8px;
   color: var(--ink-2);
@@ -19,6 +20,8 @@
 }
 .draft-history > .draft-history-disclosure > summary {
   display: flex;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
   align-items: center;
   gap: 6px;
   min-height: 30px;
@@ -76,6 +79,15 @@
 }
 .draft-history-content li > button {
   flex: none;
+  max-width: 48%;
+  min-height: 30px;
+  height: auto;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.draft-history-content .retained-number {
+  margin-inline-end: 4px;
+  font-variant-numeric: tabular-nums;
 }
 .draft-history-content li strong {
   color: var(--ink);
@@ -106,4 +118,30 @@
 .draft-history-content [role="alert"] {
   margin-top: 4px;
   color: var(--red);
+}
+.draft-history > .draft-separate {
+  float: right;
+  height: auto;
+  max-width: 100%;
+  min-height: 30px;
+  padding-inline: 6px;
+  white-space: normal;
+  color: var(--accent);
+}
+.draft-history > .draft-separate:hover:not(:disabled) {
+  background: var(--row-hover);
+  color: var(--accent);
+}
+.draft-history-disclosure > summary [role="status"],
+.draft-history-content .retained-send {
+  color: var(--ink);
+}
+.draft-history-content,
+.draft-history > [role="alert"],
+.draft-history-result {
+  clear: both;
+}
+.draft-history > [role="alert"] {
+  color: var(--red);
+  margin-block: 4px;
 }

@@ -288,6 +288,20 @@ export const composerDrafts = {
       changed();
     };
   },
+  /** Move a durable, bound input without cloning the target or attachments:
+   * late queue responses compare these identities before writing. */
+  retainBoundNew(
+    draft: ComposerDraft,
+    transfer: (key: string, saved: ComposerDraft) => void,
+  ) {
+    if (!draft.pendingConversation || draft !== this.read("new"))
+      throw new Error(REDESIGN.draftChanged);
+    const key = `saved-new:${crypto.randomUUID()}`;
+    const saved = { ...draft, savedChoice: structuredClone(choice) };
+    transfer(key, saved);
+    values.set(key, saved);
+    this.clear("new");
+  },
   /** A displayed row may outlive its source or its pending restore. */
   canRestorePreserved(key: string, listed: ComposerDraft): boolean {
     return values.get(key) === listed && !savingRestoredDrafts.has(listed);

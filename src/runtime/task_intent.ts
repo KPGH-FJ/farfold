@@ -101,7 +101,9 @@ async function submit({
   const check = () => {
     if (!valid()) throw new Error(SENDING_STRINGS.inputChanged);
   };
+  const parked = () => pending?.draftKey.startsWith("saved-new:") === true;
   const withdraw = () => {
+    if (parked()) return;
     if (reference && !withdrawn && !offered) {
       withdrawn = true;
       // A lost cancellation is never proof that a request was not offered.
@@ -200,7 +202,7 @@ async function submit({
     check();
     const configurationCurrent = pending.configurationCurrent;
     pending.configurationCurrent = () =>
-      valid() && configurationCurrent?.() !== false;
+      (parked() || valid()) && configurationCurrent?.() !== false;
     bindPreparedIntent(blocks, reference);
     stopObserving = threads.subscribe(() => {
       if (threads.thread(target.key) !== target) return;

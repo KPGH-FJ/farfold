@@ -13,6 +13,7 @@ import { STRINGS } from "../runtime/strings";
 import { ComputeHold, sendAutomaticConversation } from "../runtime/task_intent";
 import { freshThreadState } from "../runtime/session_projection";
 import * as workPolicy from "../runtime/work_policy";
+import { PreservedDrafts } from "./PreservedDrafts";
 import { AutomaticScopeDialog } from "./AutomaticScopeDialog";
 
 const harness = vi.hoisted(() => ({
@@ -401,3 +402,89 @@ it("keeps following the active receipt when automatic access closes after the of
   expect(button(S.useAuto)).toBeDefined();
   expect(autoSend).toHaveBeenCalledOnce();
 });
+
+it("leaves navigation with a separate editor if the original receipt wins before unmount", async () => {
+  props.onRestoreDraft = vi.fn();
+  props.onNewDraft = vi.fn();
+  let resolve!: (key: string) => void;
+  autoSend.mockImplementationOnce((input) => {
+    input.onPhase?.("waiting");
+    return new Promise((done) => (resolve = done));
+  });
+  choose();
+  const attempt = start();
+  const history = render().find((node) => node.type === PreservedDrafts)!;
+  (history.props.onNewDraft as () => void)();
+  resolve("original");
+  await attempt;
+  expect(props.onNewDraft).toHaveBeenCalledOnce();
+  expect(props.onStarted).not.toHaveBeenCalled();
+});
+
+it.each(["unsent", "unknown"])(
+  "opens an empty editor while keeping the original %s material on its own row",
+  async (phase) => {
+    const { draftPersistence } = await import("../runtime/drafts");
+    const flush = vi
+      .spyOn(draftPersistence, "flush")
+      .mockResolvedValue(undefined);
+    const open = vi.fn();
+    const restore = vi.fn();
+    const target = {
+      agentId: "A",
+      cwd: "/work",
+      nativeSessionId: "prior-work",
+    };
+    composerDrafts.update("new", (draft) => ({
+      ...draft,
+      attachments: [
+        {
+          id: "picture",
+          kind: "image",
+          name: "chart.png",
+          data: "AAAA",
+          mimeType: "image/png",
+        },
+      ],
+      ...(phase === "unknown" && {
+        sendPending: true,
+        pendingConversation: target,
+      }),
+    }));
+    const original = composerDrafts.read("new");
+    const before = new Set(composerDrafts.preserved().map(([key]) => key));
+    try {
+      const list = () => {
+        h.cursor = 0;
+        return nodes(PreservedDrafts({ onRestore: restore, onNewDraft: open }));
+      };
+      const separate = list().find(
+        (node) => node.props.children === "另开空白稿",
+      )!;
+      expect(separate.props.disabled).toBe(false);
+      await (separate.props.onClick as () => Promise<void>)();
+      expect(open).toHaveBeenCalledOnce();
+      expect(composerDrafts.hasContent("new")).toBe(false);
+      const saved = composerDrafts
+        .preserved()
+        .filter(([key]) => !before.has(key));
+      expect(saved).toHaveLength(1);
+      expect(saved[0][1]).toMatchObject({
+        ...original,
+        savedChoice: { cwd: "/work", agentId: "A" },
+      });
+      const summary = list().find((node) => node.props.role === "status");
+      if (phase === "unknown")
+        expect(summary?.props.children).toContain("结果未知");
+      else expect(summary).toBeUndefined();
+      expect(restore).not.toHaveBeenCalled();
+      expect(autoSend).not.toHaveBeenCalled();
+      expect(h.open).not.toHaveBeenCalled();
+    } finally {
+      for (const [key] of composerDrafts.preserved()) {
+        if (!before.has(key)) composerDrafts.clear(key);
+      }
+      flush.mockRestore();
+    }
+  },
+);

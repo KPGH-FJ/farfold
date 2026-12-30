@@ -11,6 +11,7 @@ import {
   restoreSavedConfiguration,
 } from "../runtime/saved_configuration_restore";
 /** 开始页：仅本次明确选择或首发准备草稿，恢复的选择不会自动打开。 */
+import { useDraftNavigation } from "./useRetainedDrafts";
 import { PreservedDrafts } from "./PreservedDrafts";
 import type { EmptyStateProps } from "./EmptyStateProps";
 import { NewConversationLocationBar } from "./NewConversationLocationBar";
@@ -114,7 +115,7 @@ export function EmptyState({
   onGoSettings,
   onManageServices,
   onProjectChange,
-  onStarted,
+  onStarted: start,
   header,
   active = true,
   onPreparedKey,
@@ -122,8 +123,10 @@ export function EmptyState({
   onPreparedSaved,
   composerTarget,
   onRestoreDraft,
+  onNewDraft: replace,
   availableFeedbackOwners,
 }: EmptyStateProps) {
+  const { onNewDraft, onStarted } = useDraftNavigation(start, replace);
   const [folder, setFolder] = useState(newConversationChoice.cwd);
   const cwd = folder;
   useEffect(() => {
@@ -1177,6 +1180,8 @@ export function EmptyState({
     <>
       {onRestoreDraft && (
         <PreservedDrafts
+          active={active}
+          onNewDraft={onNewDraft}
           availableFeedbackOwners={availableFeedbackOwners}
           onRestore={async (key) => {
             preparationIntent.current = null;
