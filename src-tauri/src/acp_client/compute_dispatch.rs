@@ -525,7 +525,7 @@ struct TextObservation {
 #[derive(Default)]
 struct TextEvidence {
     active: Weak<TextObservation>,
-    seen: std::collections::HashSet<String>,
+    seen: std::collections::HashMap<String, Weak<TextObservation>>,
 }
 
 pub(super) fn observe_text(launch: Option<&Launch>, session: &str, params: &Value) {
@@ -537,14 +537,6 @@ pub(super) fn observe_text(launch: Option<&Launch>, session: &str, params: &Valu
             .pointer("/update/sessionUpdate")
             .and_then(Value::as_str)
             != Some("agent_message_chunk")
-        || params
-            .pointer("/update/content/type")
-            .and_then(Value::as_str)
-            != Some("text")
-        || params
-            .pointer("/update/content/text")
-            .and_then(Value::as_str)
-            .is_none_or(|s| s.trim().is_empty())
     {
         return;
     }
@@ -558,9 +550,17 @@ pub(super) fn observe_text(launch: Option<&Launch>, session: &str, params: &Valu
         Some(Value::String(id))
             if id.len() <= 1024 && !id.trim().is_empty() && !id.chars().any(char::is_control) =>
         {
-            if evidence.seen.len() >= 4096
-                || !evidence.seen.insert(credentials::digest(&(session, id)))
-            {
+            // Even an empty first fragment owns its ID. Later fragments
+            // may contribute text only within that same live observation.
+            let id = credentials::digest(&(session, id));
+            if let Some(original) = evidence.seen.get(&id) {
+                if !original.ptr_eq(&evidence.active) {
+                    return;
+                }
+            } else if evidence.seen.len() < 4096 {
+                let active = evidence.active.clone();
+                evidence.seen.insert(id, active);
+            } else {
                 return;
             }
         }
@@ -568,6 +568,14 @@ pub(super) fn observe_text(launch: Option<&Launch>, session: &str, params: &Valu
     }
     if let Some(text) = evidence.active.upgrade()
         && text.session == session
+        && params
+            .pointer("/update/content/type")
+            .and_then(Value::as_str)
+            == Some("text")
+        && params
+            .pointer("/update/content/text")
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
     {
         text.received.store(true, Ordering::Release);
     }

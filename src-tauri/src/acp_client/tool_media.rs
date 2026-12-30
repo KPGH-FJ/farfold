@@ -114,6 +114,7 @@ pub(super) fn guard_notification(value: Value) -> Value {
         Some(
             "toolMedia"
                 | "permissionRequest"
+                | "promptOffered"
                 | "toolOutput"
                 | "historicalReplyStopped"
                 | "historicalReplyFailed"

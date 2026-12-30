@@ -317,11 +317,22 @@ async fn an_earlier_message_never_establishes_new_text_eligibility() {
         )
         .unwrap();
         for id in ids {
-            observe_text(Some(&launch), "own", &chunk(id));
+            let mut value = chunk(id.clone());
+            if let Some(whitespace) = id.get("blank") {
+                value["update"]["messageId"] = whitespace.clone();
+                value["update"]["content"]["text"] = json!("  ");
+            }
+            observe_text(Some(&launch), "own", &value);
         }
         reply.finish(complete);
         f.get(A, "X").text_confirmed
     };
+    assert!(!turn(vec![json!({"blank":"prior-blank"})], false));
+    assert!(!turn(vec![json!("prior-blank")], true));
+    assert!(turn(
+        vec![json!({"blank":"own-blank"}), json!("own-blank")],
+        true
+    ));
     assert!(!turn(vec![json!("replayed")], true));
     assert!(!turn(vec![json!("cancelled")], false));
     assert!(!turn(vec![json!("cancelled")], true));

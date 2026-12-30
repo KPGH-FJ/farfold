@@ -6,8 +6,9 @@ const SHELL_PEER: &str = r#"
 import json,sys,time,threading,pathlib
 root=pathlib.Path.cwd()
 sid="owned-shell"
+output=threading.Lock()
 def send(**packet):
- print(json.dumps(dict(jsonrpc="2.0",**packet)),flush=True)
+ with output: print(json.dumps(dict(jsonrpc="2.0",**packet)),flush=True)
 def update(tag,**fields):
  send(method="session/update",params=dict(sessionId=sid,update=dict(sessionUpdate=tag,**fields)))
 def late():
@@ -26,12 +27,16 @@ for line in sys.stdin:
   if first:
    update("tool_call",toolCallId="cmd",title="Synthetic",kind="execute",status="in_progress")
    update("tool_call_update",toolCallId="cmd",status="completed")
+  if not first and (root/"hold-second").exists():
+   while not (root/"complete-second").exists(): time.sleep(.005)
   update("agent_message_chunk",content=dict(type="text",text="answer"))
   send(id=m["id"],result=dict(stopReason="end_turn"))
   if first: threading.Thread(target=late,daemon=True).start()
  elif method is None and m.get("id")==900:
   assert m["error"]["code"]==-32601
-  (root/"routed").write_text("prior-updates-dispatched")
+  ready=root/"ready"
+  ready.write_text("prior-updates-dispatched")
+  ready.replace(root/"routed")
 "#;
 
 async fn open(s: &mut Suite) -> Conversation {
@@ -53,11 +58,28 @@ async fn open(s: &mut Suite) -> Conversation {
         .session_prompt(&c.agent, &s.cwd, &c.session, blocks(0).0)
         .await
         .unwrap();
+    boundary(&mut c).await;
     ending(&mut c).await;
     c
 }
+async fn boundary(c: &mut Conversation) -> u64 {
+    while let Some(v) = c.events.recv().await {
+        assert_ne!(v["update"]["sessionUpdate"], "agent_message_chunk");
+        assert_ne!(v["kind"], "turnEnd");
+        if v["kind"] == "promptOffered" {
+            assert_eq!(v["connectionId"], c.connection);
+            assert_eq!(v["sessionId"], c.session);
+            return v["promptReceiptId"].as_u64().unwrap();
+        }
+    }
+    panic!("missing offer on the ordered event channel");
+}
 async fn ending(c: &mut Conversation) {
     while let Some(v) = c.events.recv().await {
+        assert_ne!(
+            v["kind"], "toolResultUnconfirmed",
+            "unexpected early background result"
+        );
         if v["kind"] == "turnEnd" {
             assert_eq!(v["stopReason"], "end_turn", "{v}");
             return;
@@ -159,21 +181,42 @@ async fn previous_background_launch_during_a_config_save_prevents_the_next_offer
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn earlier_launch_does_not_withdraw_an_already_offered_second_prompt() {
-    checked(|s| {
-        Box::pin(async move {
-            let mut c = open(s).await;
-            let (request, mut progress) =
-                s.request(&c, "offered", Instant::now() + Duration::from_secs(20));
-            next(s, &c, request).await.unwrap();
-            while progress.recv().await.unwrap().phase != Phase::Offered {}
-            release(s);
-            ending(&mut c).await;
-            unconfirmed(&mut c).await;
-            assert_eq!(
-                std::fs::read_to_string(s.cwd.join("sent")).unwrap(),
-                "sent\nsent\n"
-            );
+    for receipt_first in [true, false] {
+        checked(move |s| {
+            Box::pin(async move {
+                let mut c = open(s).await;
+                if receipt_first {
+                    std::fs::write(s.cwd.join("hold-second"), "hold").unwrap();
+                }
+                let (request, mut progress) =
+                    s.request(&c, "offered", Instant::now() + Duration::from_secs(20));
+                next(s, &c, request).await.unwrap();
+                let ordered = boundary(&mut c).await;
+                loop {
+                    let p = progress.recv().await.unwrap();
+                    assert_eq!(p.receipt_id, ordered);
+                    if p.phase == Phase::Offered {
+                        break;
+                    }
+                }
+                // Exercise both legal orders without losing the earlier
+                // receipt while reading events up to the other one.
+                if receipt_first {
+                    release(s);
+                    unconfirmed(&mut c).await;
+                    std::fs::write(s.cwd.join("complete-second"), "resume").unwrap();
+                    ending(&mut c).await;
+                } else {
+                    ending(&mut c).await;
+                    release(s);
+                    unconfirmed(&mut c).await;
+                }
+                assert_eq!(
+                    std::fs::read_to_string(s.cwd.join("sent")).unwrap(),
+                    "sent\nsent\n"
+                );
+            })
         })
-    })
-    .await;
+        .await;
+    }
 }

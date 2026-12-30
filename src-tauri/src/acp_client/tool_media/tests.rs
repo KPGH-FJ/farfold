@@ -5,6 +5,7 @@ use serde_json::json;
 fn local_approval_output_and_history_kinds_are_not_notification_discriminators() {
     for kind in [
         "permissionRequest",
+        "promptOffered",
         "toolOutput",
         "historicalReplyStopped",
         "historicalReplyFailed",

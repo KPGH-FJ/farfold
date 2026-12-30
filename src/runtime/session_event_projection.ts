@@ -167,6 +167,23 @@ export function applySessionEvent(
       effects.emit();
     return;
   }
+  if (kind === "promptOffered") {
+    if (
+      live &&
+      effects?.owns() &&
+      !s.connectionLost &&
+      (activityConnectionId === undefined ||
+        activityConnectionId === s.connectionId) &&
+      Object.keys(e).length === 4 &&
+      e.sessionId === s.nativeSessionId &&
+      e.connectionId === s.connectionId &&
+      effects.promptOwner()?.observeStreamOffer(e.promptReceiptId)
+    )
+      return;
+    pushRaw(s, e);
+    effects?.emit();
+    return;
+  }
   const endingOwner = kind === "turnEnd" ? effects?.promptOwner() : undefined;
   // Validate before projection can treat work evidence as ours.
   // Unknown Agent envelopes and foreign receipts remain raw observations.
@@ -373,18 +390,26 @@ export function applySessionEvent(
     if (!isHistoryMarkerShape(e)) pushRaw(s, e);
   } else if (updateEnvelope || e.update !== undefined) {
     const update = e.update as DisplayUpdate | null;
+    const foreign =
+      (e.sessionId !== undefined && e.sessionId !== s.nativeSessionId) ||
+      (activityConnectionId !== undefined &&
+        activityConnectionId !== s.connectionId);
     if (
       live &&
       effects?.owns() &&
       (s.running || s.submitting || s.uncertainPrompt) &&
-      ((e.sessionId !== undefined && e.sessionId !== s.nativeSessionId) ||
-        (activityConnectionId !== undefined &&
-          activityConnectionId !== s.connectionId) ||
-        earlierReply(s, update, effects.promptOwner()))
+      (foreign || earlierReply(s, update, effects.promptOwner()))
     ) {
       // A foreign update or a repeated earlier ID cannot produce a result,
       // release queued input or complete the current notification.
       pushRawSessionEvent(s, e);
+      const retained = s.items.at(-1);
+      if (
+        !foreign &&
+        retained?.kind === "raw" &&
+        typeof update?.messageId === "string"
+      )
+        retained.earlierReplyId = update.messageId;
       effects.emit();
       return;
     }
@@ -493,7 +518,7 @@ function earlierReply(
 ): boolean {
   if (update?.sessionUpdate !== "agent_message_chunk") return false;
   // Saving an optimistic queue item can overlap the previous turn's
-  // notifications. Before IPC no response can belong to the new item.
+  // notifications. Before handoff no response can belong to the new item.
   if (
     s.promptSubmission?.dispatched === false ||
     owner?.hasPendingPreparation()
@@ -512,7 +537,8 @@ function earlierReply(
     return false;
   return s.items.some(
     (entry, i) =>
-      i < s.roundItemBase && entry.kind === "agent" && entry.messageId === id,
+      (entry.kind === "raw" && entry.earlierReplyId === id) ||
+      (i < s.roundItemBase && entry.kind === "agent" && entry.messageId === id),
   );
 }
 

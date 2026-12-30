@@ -464,6 +464,12 @@ pub(super) async fn send(
         })
         .map_err(describe_acp_error);
     if sent.is_ok() {
+        // Progress uses separate IPC. Order this boundary with the original
+        // session updates so a delayed older reply cannot settle this turn.
+        (ctx.events)(serde_json::json!({
+            "kind":"promptOffered", "promptReceiptId":receipt_id,
+            "sessionId":ctx.session_id, "connectionId":grant.connection_id
+        }));
         configuration.mark_prompt_sent(model_guard.single_model_value());
         if let Some(terminals) = ctx.terminals {
             terminals.begin(receipt_id, active.observation.clone());

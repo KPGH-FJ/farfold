@@ -773,6 +773,7 @@ it.each(["omitted", "null", "different", "own"])(
       )
       .toBe(true);
     if (shape === "own") f.reply();
+    if (shape === "different") f.event(late);
     f.event({ kind: "turnEnd", stopReason: "end_turn" });
     await tick();
     const current = f.s.items.filter((i) => i.kind === "settled").at(-1);
@@ -787,7 +788,7 @@ it.each(["omitted", "null", "different", "own"])(
   },
 );
 
-it.each(["waiting", "preparing"])(
+it.each(["before-first-receipt", "waiting", "preparing"])(
   "old text during native %s cannot release the third message",
   async (phase) => {
     const f = setup();
@@ -802,9 +803,10 @@ it.each(["waiting", "preparing"])(
     invoke.mockImplementation((command: string, ...args: unknown[]) => {
       if (command !== "session_prompt") return normal(command, ...args);
       const owner = args[0] as PromptArgs;
-      offer(owner, phase);
+      if (phase !== "before-first-receipt") offer(owner, phase);
       return new Promise((resolve) => {
         accept = () => {
+          if (phase === "before-first-receipt") offer(owner, "waiting");
           offer(owner);
           resolve({ status: "accepted" });
         };
@@ -812,7 +814,9 @@ it.each(["waiting", "preparing"])(
     });
     f.event({ kind: "turnEnd", stopReason: "end_turn" });
     await tick();
-    expect(f.s.promptAdmission?.phase).toBe(phase);
+    expect(f.s.promptAdmission?.phase).toBe(
+      phase === "before-first-receipt" ? "preparing" : phase,
+    );
     f.reply();
     invoke.mockImplementation(normal);
     accept();
@@ -824,6 +828,67 @@ it.each(["waiting", "preparing"])(
     expect(
       invoke.mock.calls.filter(([name]) => name === "session_prompt"),
     ).toHaveLength(2);
+  },
+);
+
+it.each(["progress-first", "body-first", "foreign", "repeated"])(
+  "admits replies against the ordered offer on this session (%s)",
+  async (order) => {
+    const f = setup();
+    const marker = (id: number, connectionId = f.s.connectionId) =>
+      f.event({
+        kind: "promptOffered",
+        connectionId,
+        sessionId: f.s.nativeSessionId,
+        promptReceiptId: id,
+      });
+    const { key } = f.s;
+    await threads.send(key, [{ type: "text", text: "One" }]);
+    const first = receipt(
+      invoke.mock.calls.find(([name]) => name === "session_prompt")![1],
+    );
+    marker(first);
+    f.reply();
+    const last = [{ type: "text" as const, text: "Third" }];
+    f.s.queued.push([{ type: "text", text: "Second" }], last);
+    const normal = invoke.getMockImplementation()!;
+    let accept!: () => void;
+    let owner!: PromptArgs;
+    invoke.mockImplementation((command: string, ...args: unknown[]) => {
+      if (command !== "session_prompt") return normal(command, ...args);
+      owner = args[0] as PromptArgs;
+      if (order === "progress-first") offer(owner);
+      return new Promise((resolve) => {
+        accept = () => {
+          offer(owner);
+          resolve({ status: "accepted" });
+        };
+      });
+    });
+    f.event({ kind: "turnEnd", stopReason: "end_turn" });
+    await tick();
+    const second = receipt(owner);
+    expect(second).toBeGreaterThan(first);
+    if (order === "foreign") marker(second, "foreign");
+    if (order === "repeated") marker(first);
+    if (order === "body-first") marker(second);
+    f.reply();
+    if (order !== "body-first") marker(second);
+    invoke.mockImplementation(normal);
+    accept();
+    await tick();
+    f.event({ kind: "turnEnd", stopReason: "end_turn" });
+    await tick();
+    const valid = order === "body-first";
+    const lastResult = f.s.items.filter((i) => i.kind === "settled").at(-1);
+    expect.soft(lastResult).toMatchObject({ replyReceived: valid });
+    if (!valid) {
+      expect.soft(f.s.queuePaused).toBe("no_result");
+      expect.soft(f.s.queued).toEqual([last]);
+    }
+    expect(
+      invoke.mock.calls.filter(([name]) => name === "session_prompt"),
+    ).toHaveLength(valid ? 3 : 2);
   },
 );
 

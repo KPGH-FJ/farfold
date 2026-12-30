@@ -179,6 +179,8 @@ export type ThreadItem = (
       label?: string;
       /** In-memory marker set only by the ordinary notification route. */
       streamNeutral?: true;
+      /** Only an owned reply observed before this turn's handoff can set this. */
+      earlierReplyId?: string;
       time: number;
     }
   | { kind: "notice"; id: string; message: string; time: number }
@@ -352,6 +354,8 @@ export interface ThreadState extends ReportedDetailsOwner {
     dispatched: boolean;
     deliveryConfirmed: boolean;
   };
+  /** Latest local offer on this session's ordered update stream. Live only. */
+  replyStream?: { connectionId: string; receipt: number };
   promptAdmission?: import("./prompt_admission").PromptAdmissionView | null;
   configuring: boolean;
   /** Only this conversation has a tool change awaiting official recheck. */

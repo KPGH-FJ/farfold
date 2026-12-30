@@ -546,9 +546,44 @@ export class PromptRequestOwner {
     if (this.cancelRequested && !this.cancelling) void this.cancel(false);
     return true;
   }
+  /** The progress channel may overtake older updates, or be overtaken
+   * by the first reply. Only a boundary in that same stream orders them. */
+  observeStreamOffer(receipt: unknown): boolean {
+    const previous = this.thread.replyStream;
+    if (
+      this.ended ||
+      this.endingObserved ||
+      !this.current() ||
+      !this.connectionId ||
+      this.connectionId !== this.thread.connectionId ||
+      !Number.isSafeInteger(receipt) ||
+      Number(receipt) <= 0 ||
+      (this.receipt !== null && this.receipt !== receipt) ||
+      (previous?.connectionId === this.connectionId &&
+        previous.receipt >= Number(receipt))
+    )
+      return false;
+    if (this.cancelledBeforeOffer) {
+      this.conflict();
+      return false;
+    }
+    this.receipt = Number(receipt);
+    this.thread.replyStream = {
+      connectionId: this.connectionId,
+      receipt: this.receipt,
+    };
+    if (!this.offered)
+      this.receive({ receiptId: this.receipt, phase: "offered" });
+    return true;
+  }
   hasPendingPreparation(): boolean {
+    if (this.ended || !this.current()) return false;
+    const stream = this.thread.replyStream;
     return (
-      this.receipt !== null && !this.offered && !this.ended && this.current()
+      !this.offered ||
+      (!!stream &&
+        stream.connectionId === this.connectionId &&
+        stream.receipt !== this.receipt)
     );
   }
   isOffered(): boolean {
