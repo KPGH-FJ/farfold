@@ -1076,26 +1076,46 @@ fn location(s: &str) -> bool {
             && (word(s, &["this", "my"]) || s.contains("on-device"))
 }
 
-fn zero_cost(s: &str) -> bool {
-    let money = any(s, &["费用", "成本"]) || word(s, &["cost", "costs"]);
+// A stated zero amount sets a ceiling without a modal. A bare adjective
+// such as "free" can also describe the content to be written.
+fn zero_bound(s: &str) -> bool {
+    let money = any(s, &["费用", "成本"])
+        || word(s, &["cost", "costs", "fee", "fees", "charge", "charges"]);
     let amount = s
         .trim_end_matches([' ', '元'])
         .rsplit(|c: char| !c.is_ascii_digit() && c != '.')
         .next();
-    s.contains("免费")
-        || any(s, &["no cost", "cost nothing", "free of charge"])
-        || word(s, &["free"]) && (!s.contains("free of ") || money)
-        || money
-            && (s.contains('零')
-                || word(s, &["zero"])
-                || matches!(amount, Some("0" | "0.0" | "0.00")))
+    if !money || matches!(amount, Some("0" | "0.0" | "0.00")) {
+        return money;
+    }
+    s.match_indices('零')
+        .chain(s.match_indices("zero"))
+        .any(|(at, number)| {
+            let before = s[..at].trim_end();
+            let after = s[at + number.len()..].trim_start();
+            if ["解释", "说明", "讨论", "explain", "discuss", "about"]
+                .iter()
+                .any(|verb| before.ends_with(verb))
+            {
+                return false;
+            }
+            number == "zero"
+                || after.is_empty()
+                || before.ends_with(['为', '是'])
+                || ["费用", "成本", "新增", "额外"]
+                    .iter()
+                    .any(|p| after.starts_with(p))
+        })
 }
 
-pub(super) fn predicate(before: &str, rest: &str) -> bool {
-    let part = rest
-        .split(['，', ',', '；', ';', '。', '.', '！', '!', '？', '?', '\n'])
-        .next()
-        .unwrap_or_default();
+fn zero_cost(s: &str) -> bool {
+    zero_bound(s)
+        || s.contains("免费")
+        || any(s, &["no cost", "cost nothing", "free of charge"])
+        || word(s, &["free"]) && (!s.contains("free of ") || word(s, &["cost", "costs"]))
+}
+
+pub(super) fn predicate(before: &str, part: &str) -> bool {
     // Keep explicit executor and format directives independently resolvable.
     !part.starts_with("必须使用")
         && (zero_cost(part)
@@ -1150,6 +1170,17 @@ fn discussion(s: &str) -> bool {
             && topic
                 .split_once("必须")
                 .is_some_and(|(lead, _)| lead.contains('的')))
+}
+
+pub(super) fn after_topic(before: &str, rest: &str) -> bool {
+    let timed = before.ends_with('时')
+        || before.ends_with("时候")
+        || before.ends_with("期间")
+        || rest.starts_with("must ") && word(before, &["when", "while"]);
+    timed
+        && !rest.starts_with(['的', '间', '候'])
+        && discussion(before)
+        && !any(before, &["为什么", "why "])
 }
 
 fn inverted(s: &str) -> bool {
@@ -1269,7 +1300,9 @@ fn requirements(
             || generic
             || any(s, DEVICES)
             || word(s, &["device", "machine", "computer", "locally", "offline"]));
-    let free = zero && required && (execution || generic && !any(s, &["包含", "入场", "写明"]));
+    let free = zero
+        && (zero_bound(s)
+            || required && (execution || generic && !any(s, &["包含", "入场", "写明"])));
     let alternatives = s
         .split_once('或')
         .or_else(|| s.split_once(" or "))
@@ -1319,6 +1352,7 @@ fn local_only(s: &str) -> bool {
         })
     });
     if device
+        || s.starts_with('在') && device_processing(s)
         || any(s, &["this device", "this computer", "on-device"])
             && (word(s, &["only", "must", "keep"]) || s.contains("restricted to "))
         || word(s, &["locally"]) && (word(s, &["only", "must"]) || s.starts_with("process "))
@@ -1404,10 +1438,7 @@ pub(super) fn read(
         || fee
         || class.free
         || denied && cost == Subject::Explicit
-        || any(
-            s,
-            &["零成本", "不额外付费", "只用免费", "零费用", "free only"],
-        );
+        || any(s, &["不额外付费", "只用免费", "free only"]);
     k.local_only |= local;
     k.no_tools |= no_tools;
     k.no_new_charges |= free;

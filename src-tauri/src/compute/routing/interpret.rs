@@ -60,13 +60,7 @@ fn parse(task: &mut Task, input: &LocalInput, snapshot: &Snapshot) -> Result<(),
             .strip_prefix(['，', ','])
             .unwrap_or(&text[span.end..])
             .trim_start_matches([' ', '\t', '\r']);
-        let adjacent = tail
-            .strip_prefix(['；', ';', '\n'])
-            .unwrap_or(tail)
-            .split(['，', ',', '；', ';', '。', '.', '！', '!', '？', '?', '\n'])
-            .next()
-            .unwrap_or_default()
-            .trim();
+        let adjacent = first_clause(tail.strip_prefix(['；', ';', '\n']).unwrap_or(tail)).trim();
         // A stop condition can continue on the next line. Never join a name
         // across a line break or semicolon to infer an executor.
         let next = if tail.starts_with(['；', ';', '\n']) {
@@ -181,7 +175,12 @@ fn instructions(input: &str) -> Result<String, Action> {
                 Some(line)
             } else {
                 trimmed.split_once(['：', ':']).and_then(|(label, body)| {
-                    let body_label = label.rsplit(['，', ',', '。', '.']).next()?.trim();
+                    let start = label
+                        .char_indices()
+                        .rev()
+                        .find(|&(i, c)| clause_break(label, i, c))
+                        .map_or(0, |(i, c)| i + c.len_utf8());
+                    let body_label = label[start..].trim();
                     subject = matches!(body_label, "主题" | "邮件主题")
                         || body_label.eq_ignore_ascii_case("subject")
                         || body_label.eq_ignore_ascii_case("email subject");
@@ -213,8 +212,7 @@ fn instructions(input: &str) -> Result<String, Action> {
                 // A subject occupies one clause. A following sentence can
                 // still contain a separate instruction on the same line.
                 let end = if subject {
-                    body.find(['，', ',', '。', '.', ';', '；'])
-                        .unwrap_or(body.len())
+                    first_clause(body).len()
                 } else {
                     body.len()
                 };
@@ -278,6 +276,25 @@ fn instructions(input: &str) -> Result<String, Action> {
     Ok(text)
 }
 
+// Only punctuation ends a subject. Use the same token boundaries as the
+// directive parser, including decimal points and grouped numbers.
+fn clause_break(text: &str, i: usize, c: char) -> bool {
+    let after = &text[i + c.len_utf8()..];
+    let digit = |c: char| c.is_ascii_digit();
+    match c {
+        ',' => !(text[..i].ends_with(digit) && after.starts_with(digit)),
+        '.' => after.is_empty() || after.starts_with(char::is_whitespace),
+        '，' | '；' | ';' | '。' | '！' | '!' | '？' | '?' | '\n' => true,
+        _ => false,
+    }
+}
+
+fn first_clause(text: &str) -> &str {
+    text.char_indices()
+        .find(|&(i, c)| clause_break(text, i, c))
+        .map_or(text, |(i, _)| &text[..i])
+}
+
 fn wrapped_predicate(before: &str, rest: &str) -> bool {
     let before = before.trim_end();
     let tail = rest.trim_start_matches([' ', '\t']);
@@ -294,20 +311,25 @@ fn clauses(text: &str) -> Vec<Range<usize>> {
     let mut start = 0;
     for (i, c) in text.char_indices() {
         let rest = &text[i..];
-        if c == ','
-            && text[..i].ends_with(|c: char| c.is_ascii_digit())
-            && rest[1..].starts_with(|c: char| c.is_ascii_digit())
-        {
-            continue;
-        }
         let before = &text[start..i];
         if rest.starts_with("交给") && limits::negates_assignment(before) {
+            continue;
+        }
+        // In "介绍产品时必须…", the introduction is the goal. The clause
+        // after the time marker constrains how the work is done.
+        let punctuation = clause_break(text, i, c);
+        if !punctuation
+            && limits::after_topic(before, rest)
+            && !first_clause(rest).ends_with("是什么意思")
+        {
+            spans.push(start..i);
+            start = i;
             continue;
         }
         // Keep a requirement attached to its subject, including a wrapped
         // predicate. Do not join names or other directives across lines.
         if (rest.starts_with("必须") || rest.starts_with("must "))
-            && limits::predicate(before, rest)
+            && limits::predicate(before, first_clause(rest))
             || c == '\n' && wrapped_predicate(before, &rest[1..])
         {
             continue;
@@ -317,11 +339,7 @@ fn clauses(text: &str) -> Vec<Range<usize>> {
             start = i;
             continue;
         }
-        if matches!(
-            c,
-            '，' | ',' | '；' | ';' | '。' | '！' | '!' | '？' | '?' | '\n'
-        ) || c == '.' && (rest.len() == 1 || rest[1..].starts_with(char::is_whitespace))
-        {
+        if punctuation {
             if i > start {
                 spans.push(start..i);
             }

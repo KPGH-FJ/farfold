@@ -1210,8 +1210,20 @@ fn assert_scope(text: &str, permitted: fn(&Candidate) -> bool) {
 }
 
 #[test]
+fn same_line_subject_ends_at_sentence_punctuation() {
+    let local = |p: &Candidate| p.external == Some(false);
+    for mark in ['？', '?', '！', '!', '。', '；'] {
+        let text = format!("写一封邮件，主题：明天开会吗{mark}不要外发");
+        assert_scope(&text, local);
+    }
+    assert_scope("Write a note. Subject: Ready? Do not upload.", local);
+}
+
+#[test]
 fn a_mandatory_place_survives_separated_modifiers() {
     for q in [
+        "介绍产品时必须在本机处理",
+        "Write a note. While you compare plans all data must stay on this device.",
         "写一封邮件，必须全程在本机处理",
         "本机上必须完成全部处理，写信",
         "写信，所有资料只能全程在本地运行",
@@ -1231,6 +1243,9 @@ fn a_mandatory_place_survives_separated_modifiers() {
 #[test]
 fn a_model_predicate_requires_verified_zero_cost() {
     for q in [
+        "写一封邮件，零新增费用",
+        "写信，新增费用为零",
+        "Write an email. Zero additional cost.",
         "写一封邮件，模型必须是免费的",
         "所用的模型一定要是免费的，写信",
         "写一封邮件，模型必须\n是免费的",
@@ -1279,6 +1294,10 @@ fn joined_requirements_are_conjunctive_and_ambiguous_conditions_hold() {
 #[test]
 fn quoted_text_and_discussion_are_not_mandatory_route_requirements() {
     for q in [
+        "写信，主题：“明天开会吗？不要外发”",
+        "介绍为什么资料必须在本机处理",
+        "写一封关于零新增费用的说明",
+        "Write a memo about zero additional fees.",
         "写信\n   > 模型必须是免费的\n   > 数据必须全程在本机处理",
         "写信，主题：模型必须是免费的",
         "写信，正文：资料必须全程在本机处理",
