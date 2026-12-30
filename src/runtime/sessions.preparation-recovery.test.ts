@@ -1,3 +1,4 @@
+import { promptOfferEvent } from "./session_open_test_fixture";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({ invoke: vi.fn() }));
@@ -81,6 +82,7 @@ function scenario(outcome: Outcome) {
         receiptId: promptReceiptId,
         phase: "offered",
       });
+      channel.onmessage(promptOfferEvent(args, promptReceiptId));
       if (outcome === "failed")
         channel.onmessage({
           kind: "turnEnd",

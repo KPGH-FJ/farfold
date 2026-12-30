@@ -32,7 +32,10 @@ import { authenticationRequired, useAuthentication } from "./authentication";
 import type { ThreadState, PromptBlock } from "./session_types";
 import type { PromptAdmission } from "./queue";
 import { draftPersistence, composerDrafts, draftQueues } from "./drafts";
-import { emitOpeningHeader } from "./session_open_test_fixture";
+import {
+  emitOpeningHeader,
+  promptOfferEvent,
+} from "./session_open_test_fixture";
 
 afterEach(async () => {
   await draftPersistence.flush();
@@ -41,6 +44,7 @@ afterEach(async () => {
 
 type Channel = { onmessage(value: unknown): void };
 type Prompt = {
+  sessionId: string;
   promptToken: string;
   content: { text: string }[];
   admissionChannel: Channel;
@@ -179,6 +183,7 @@ it("keeps a conversation's API failure after a passed probe and a successful sec
     const text = args.content[0].text;
     const receiptId = sent.push({ connectionId: args.connectionId, text });
     args.admissionChannel.onmessage({ receiptId, phase: "offered" });
+    channel.onmessage(promptOfferEvent(args, receiptId));
     const fail = text === "original work";
     if (!fail)
       chunk(
@@ -450,7 +455,7 @@ it.each([
     let waiting!: Prompt;
     let release!: (result: PromptAdmission) => void;
     let receiptId = 20;
-    const channel = transport((args) => {
+    const channel = transport((args, stream) => {
       if (args.content[0].text === "waiting work") {
         waiting = args;
         waiting.admissionChannel.onmessage({ receiptId: 11, phase: "waiting" });
@@ -462,6 +467,7 @@ it.each([
         receiptId: ++receiptId,
         phase: "offered",
       });
+      stream.onmessage(promptOfferEvent(args, receiptId));
       return { status: "accepted" };
     });
     const a = await threads.open({ agentId, cwd });

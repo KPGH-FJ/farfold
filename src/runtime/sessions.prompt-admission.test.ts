@@ -1,3 +1,4 @@
+import { promptOfferEvent } from "./session_open_test_fixture";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ThreadState, PromptBlock } from "./session_types";
 import type { PromptAdmission } from "./queue";
@@ -902,6 +903,12 @@ it.each([
     progress(args, "offered");
     resolve({ status: "accepted" });
     await request;
+    event(
+      promptOfferEvent(
+        { sessionId: args.sessionId, connectionId: args.connectionId },
+        11,
+      ),
+    );
     if (foreign) event(foreign);
     await Promise.resolve();
     const beforeOwnedEnding = h.submitNotification.mock.calls.length;

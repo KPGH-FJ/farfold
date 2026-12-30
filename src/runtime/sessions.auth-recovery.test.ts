@@ -24,7 +24,10 @@ import {
 } from "./authentication";
 import { recheckAuthentication } from "./auth_actions";
 import { draftPersistence } from "./drafts";
-import { emitOpeningHeader } from "./session_open_test_fixture";
+import {
+  emitOpeningHeader,
+  promptOfferEvent,
+} from "./session_open_test_fixture";
 
 afterEach(async () => {
   await draftPersistence.flush();
@@ -68,8 +71,8 @@ it("clears a login requirement only after explicit preparation gets a successful
       if (!authenticated) throw new Error("AUTH_REQUIRED");
       const result = {
         cwd: "/account",
-        nativeSessionId: "models-after-login",
-        connectionId: "connection-models-after-login",
+        nativeSessionId: "models",
+        connectionId: "connection-models",
         resumed: false,
         configOptions: [
           {
@@ -171,6 +174,7 @@ it("does not clear a real request's login failure when an unauthenticated Agent 
       const receiptId = sequence;
       args.admissionChannel.onmessage({ receiptId, phase: "offered" });
       const channel = channels.get(args.sessionId)!;
+      channel.onmessage(promptOfferEvent(args, receiptId));
       if (!promptFails)
         channel.onmessage({
           update: {

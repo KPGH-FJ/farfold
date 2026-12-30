@@ -578,12 +578,14 @@ export class PromptRequestOwner {
   }
   hasPendingPreparation(): boolean {
     if (this.ended || !this.current()) return false;
+    // Progress can overtake buffered updates even on a fresh or reopened
+    // connection. Only the marker ordered with the reply starts this turn.
     const stream = this.thread.replyStream;
     return (
       !this.offered ||
-      (!!stream &&
-        stream.connectionId === this.connectionId &&
-        stream.receipt !== this.receipt)
+      !stream ||
+      stream.connectionId !== this.connectionId ||
+      stream.receipt !== this.receipt
     );
   }
   isOffered(): boolean {

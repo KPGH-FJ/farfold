@@ -12,7 +12,11 @@ import { showUnknownOutcome, threadNeedsAttention } from "./thread_attention";
 import { configChangeBusyReason } from "./protected_config";
 import { archiveBlockReason } from "./archive_admission";
 import { conversationKey } from "./conversation_key";
-import { emitOpeningHeader } from "./session_open_test_fixture";
+import {
+  emitOpeningHeader,
+  emitPromptOffer,
+  promptOfferEvent,
+} from "./session_open_test_fixture";
 import { restoreQueue } from "./session_recovery";
 import { inheritOpeningWork } from "./session_open_state";
 import { freshThreadState } from "./session_projection";
@@ -22,6 +26,7 @@ import { archiveActivity } from "./archive_activity";
 
 type PromptArgs = {
   sessionId: string;
+  connectionId: string;
   promptToken: string;
   admissionChannel: { onmessage(value: unknown): void };
 };
@@ -32,8 +37,12 @@ function receipt(args: PromptArgs) {
     ) + 1
   );
 }
-function offer(args: PromptArgs, phase = "offered") {
+function progress(args: PromptArgs, phase = "offered") {
   args.admissionChannel.onmessage({ receiptId: receipt(args), phase });
+}
+function offer(args: PromptArgs, phase = "offered") {
+  progress(args, phase);
+  if (phase === "offered") emitPromptOffer(threads, args, receipt(args));
 }
 function ending(sessionId: string, value: unknown) {
   if (!value || typeof value !== "object") return value;
@@ -831,6 +840,62 @@ it.each(["before-first-receipt", "waiting", "preparing"])(
   },
 );
 
+it.each(["progress-only", "accepted-first", "wrong-receipt", "body-first"])(
+  "counts the first reply only after this connection's stream offer (%s)",
+  async (order) => {
+    const f = setup();
+    const normal = invoke.getMockImplementation()!;
+    let accept!: () => void;
+    let owner!: PromptArgs;
+    invoke.mockImplementation((command: string, ...args: unknown[]) => {
+      if (command !== "session_prompt") return normal(command, ...args);
+      owner = args[0] as PromptArgs;
+      if (order !== "body-first") progress(owner);
+      return new Promise((resolve) => {
+        accept = () => resolve({ status: "accepted" });
+      });
+    });
+    const send = threads.send(f.s.key, [{ type: "text", text: "First" }]);
+    await tick();
+    const next = [{ type: "text" as const, text: "Next" }];
+    f.s.queued.push(next);
+    invoke.mockImplementation(normal);
+    if (order === "accepted-first") {
+      accept();
+      await send;
+    }
+    const marker = (id: number) =>
+      f.event({
+        kind: "promptOffered",
+        sessionId: f.s.nativeSessionId,
+        connectionId: f.s.connectionId,
+        promptReceiptId: id,
+      });
+    if (order === "wrong-receipt") marker(receipt(owner) + 1);
+    if (order === "body-first") marker(receipt(owner));
+    f.reply();
+    if (order !== "body-first") marker(receipt(owner));
+    if (order !== "accepted-first") {
+      accept();
+      await send;
+    }
+    await tick();
+    f.event({ kind: "turnEnd", stopReason: "end_turn" });
+    await tick();
+    const valid = order === "body-first";
+    expect
+      .soft(f.s.items.filter((i) => i.kind === "settled").at(-1))
+      .toMatchObject({ replyReceived: valid });
+    if (!valid) {
+      expect.soft(f.s.queuePaused).toBe("no_result");
+      expect.soft(f.s.queued).toEqual([next]);
+    }
+    expect(
+      invoke.mock.calls.filter(([name]) => name === "session_prompt"),
+    ).toHaveLength(valid ? 2 : 1);
+  },
+);
+
 it.each(["progress-first", "body-first", "foreign", "repeated"])(
   "admits replies against the ordered offer on this session (%s)",
   async (order) => {
@@ -847,7 +912,6 @@ it.each(["progress-first", "body-first", "foreign", "repeated"])(
     const first = receipt(
       invoke.mock.calls.find(([name]) => name === "session_prompt")![1],
     );
-    marker(first);
     f.reply();
     const last = [{ type: "text" as const, text: "Third" }];
     f.s.queued.push([{ type: "text", text: "Second" }], last);
@@ -857,10 +921,10 @@ it.each(["progress-first", "body-first", "foreign", "repeated"])(
     invoke.mockImplementation((command: string, ...args: unknown[]) => {
       if (command !== "session_prompt") return normal(command, ...args);
       owner = args[0] as PromptArgs;
-      if (order === "progress-first") offer(owner);
+      if (order === "progress-first") progress(owner);
       return new Promise((resolve) => {
         accept = () => {
-          offer(owner);
+          progress(owner);
           resolve({ status: "accepted" });
         };
       });
@@ -889,6 +953,85 @@ it.each(["progress-first", "body-first", "foreign", "repeated"])(
     expect(
       invoke.mock.calls.filter(([name]) => name === "session_prompt"),
     ).toHaveLength(valid ? 3 : 2);
+  },
+);
+
+it.each([false, true])(
+  "separates buffered text from the first live answer after reopening (reply %s)",
+  async (answered) => {
+    const normal = invoke.getMockImplementation()!;
+    let channel!: { onmessage(value: unknown): void };
+    const nativeSessionId = "reopened-" + ++serial;
+    invoke.mockImplementation(async (name, args) => {
+      if (name === "agent_work_get") return { cwd: args.cwd };
+      if (name === "session_open") {
+        channel = args.channel;
+        const result = {
+          cwd: args.cwd,
+          nativeSessionId: args.nativeSessionId,
+          connectionId: "cold-" + serial,
+          resumed: true,
+          service: null,
+          configOptions: [],
+          configCheck: {
+            status: "ready",
+            issues: [],
+            current: { choices: [] },
+          },
+        };
+        emitOpeningHeader(args, result);
+        channel.onmessage({
+          sessionId: args.nativeSessionId,
+          update: {
+            sessionUpdate: "user_message_chunk",
+            content: { type: "text", text: "Previous question" },
+          },
+        });
+        channel.onmessage({
+          kind: "session_history_complete",
+          openToken: args.openToken,
+        });
+        return result;
+      }
+      if (name === "session_prompt") {
+        progress(args);
+        return { status: "accepted" };
+      }
+      return normal(name, args);
+    });
+    const s = await threads.open({
+      agentId: "fixture",
+      cwd: "/controlled",
+      nativeSessionId,
+    });
+    expect(s.nativeSessionId).toBe(nativeSessionId);
+    await threads.send(s.key, [{ type: "text", text: "Continue" }]);
+    const args = invoke.mock.calls.find(
+      ([name]) => name === "session_prompt",
+    )![1];
+    const reply = (text: string) =>
+      channel.onmessage({
+        sessionId: args.sessionId,
+        update: {
+          sessionUpdate: "agent_message_chunk",
+          content: { type: "text", text },
+        },
+      });
+    reply("Buffered");
+    channel.onmessage(promptOfferEvent(args, receipt(args)));
+    if (answered) reply("Live answer");
+    channel.onmessage({
+      kind: "turnEnd",
+      promptReceiptId: receipt(args),
+      stopReason: "end_turn",
+    });
+    await tick();
+    expect(s.items.filter((i) => i.kind === "settled").at(-1)).toMatchObject({
+      replyReceived: answered,
+    });
+    expect(
+      s.items.filter((i) => i.kind === "agent").map((i) => i.text),
+    ).toEqual(answered ? ["Live answer"] : []);
   },
 );
 
