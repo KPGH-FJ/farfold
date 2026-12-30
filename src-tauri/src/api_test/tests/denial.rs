@@ -70,7 +70,7 @@ async fn queued_denial(status: u16, model: Option<&str>) {
     let source = saved(&f);
     let read = || vault.diagnostic(&f.store, &source);
     let config = if model.is_some() {
-        model_test_configuration(&f.store, &source, read).unwrap()
+        model_test_configuration(&f.store, &source, "same-model", read).unwrap()
     } else {
         read().unwrap()
     };
@@ -94,7 +94,10 @@ async fn queued_denial(status: u16, model: Option<&str>) {
     assert!(f.permit(A, "X", false, "new").is_err());
     assert!(f.permit(A, "Y", false, "other").is_ok());
     assert!(
-        model_test_configuration(&f.store, &source, || panic!("paused before lookup")).is_err()
+        model_test_configuration(&f.store, &source, "same-model", || panic!(
+            "paused before lookup"
+        ))
+        .is_err()
     );
     assert_eq!(vault.reads.into_inner(), ["X"]);
 }

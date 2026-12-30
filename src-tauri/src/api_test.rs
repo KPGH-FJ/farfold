@@ -337,18 +337,30 @@ async fn complete(
 fn model_test_configuration(
     store: &MetaStore,
     source: &ApiSource,
+    model: &str,
     read: impl FnOnce() -> Result<ApiConfiguration, String>,
 ) -> Result<ApiConfiguration, String> {
-    let service = match source {
-        ApiSource::Saved { id, .. } => Some(id.as_str()),
-        ApiSource::Draft { input, .. } => input.id.as_deref(),
+    let (service, using_saved_key) = match source {
+        ApiSource::Saved { id, .. } => (Some(id.as_str()), true),
+        ApiSource::Draft { input, .. } => (input.id.as_deref(), input.key.is_empty()),
     };
     let review = || {
-        store.with_setting(MetaStore::RESOURCE_POLICY, |raw| {
-            crate::compute::policy::model_test_revision(raw, service)
+        store.with_resource_settings(None, |_, _, values, raw| {
+            let catalog = credentials::resource::Catalog::read(values)?;
+            let id = service.filter(|_| using_saved_key);
+            let saved = catalog.services.iter().find(|s| Some(s.id.as_str()) == id);
+            let revision = crate::compute::policy::model_test_revision(
+                raw,
+                service,
+                saved.map(|entry| (entry, model)),
+            )?;
+            let key = id
+                .map(|id| catalog.denial_revision(id).ok_or("此 API 配置已移除"))
+                .transpose()?;
+            Ok(((revision, key.map(str::to_owned)), None))
         })
     };
-    // A vault prompt can outlive a change of policy. Never hold the
+    // A vault prompt can outlive a change of policy or key. Never hold the
     // metadata lock across it and never try another key or a second request.
     let before = review()?;
     let config = read()?;
@@ -370,14 +382,15 @@ async fn execute(store: MetaStore, input: ApiInput, test: bool) -> Result<ApiRes
         None
     };
     let operation = move |job: Arc<Job>| async move {
+        let target = model.clone();
         let config = store
             .run(move |store| {
                 // Keychain is synchronous. A cancelled caller must not release
                 // the request slot while this worker still owns the operation.
                 let _job = job;
                 let read = || input.source.configuration(store);
-                if test {
-                    model_test_configuration(store, &input.source, read)
+                if let Some(model) = target {
+                    model_test_configuration(store, &input.source, &model, read)
                 } else {
                     // Listing models does not submit a prompt.
                     read()

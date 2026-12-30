@@ -1,6 +1,6 @@
 //! A connection's relay for one selected model service and wire format.
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     convert::Infallible,
     io,
     net::Ipv4Addr,
@@ -107,6 +107,7 @@ enum WireApi {
 
 // No Debug or serialization. Only the local credential crosses into the Agent.
 struct Route {
+    active: ActiveInputs,
     denial: DenialObserver,
     failed: Arc<AtomicBool>,
     host: String,
@@ -177,6 +178,7 @@ async fn spawn(
         .map_err(|_| START_ERROR)?;
     let address = listener.local_addr().map_err(|_| START_ERROR)?;
     let route = Arc::new(Route {
+        active: Default::default(),
         denial: Default::default(),
         failed: Default::default(),
         host: address.to_string(),
@@ -278,15 +280,42 @@ async fn dispatch(request: Request<Incoming>, route: &Route) -> Response<RelayBo
 // Some peers retry by issuing a fresh POST, even if our HTTP client never
 // retries. An interrupted upstream exchange must not authorize such a retry.
 // Keep the result on this connection only, without retaining the request.
+// Only inputs currently being forwarded on this connection. An independent
+// title or tool continuation may run alongside the main response.
+type ActiveInputs = Arc<std::sync::Mutex<HashSet<String>>>;
+
 struct Forward {
     failed: Arc<AtomicBool>,
+    active: ActiveInputs,
+    input: String,
     complete: bool,
+}
+
+impl Forward {
+    fn begin(route: &Route, body: &Value) -> Option<Self> {
+        // Changing a transport flag does not change the input being sent.
+        let input =
+            crate::credentials::digest(&(&body["messages"], &body["input"], &body["instructions"]));
+        let mut active = route.active.lock().ok()?;
+        if route.failed.load(Ordering::Acquire) || !active.insert(input.clone()) {
+            return None;
+        }
+        Some(Self {
+            failed: route.failed.clone(),
+            active: route.active.clone(),
+            input,
+            complete: false,
+        })
+    }
 }
 
 impl Drop for Forward {
     fn drop(&mut self) {
         if !self.complete {
             self.failed.store(true, Ordering::Release);
+        }
+        if let Ok(mut active) = self.active.lock() {
+            active.remove(&self.input);
         }
     }
 }
@@ -333,12 +362,8 @@ async fn inference(request: Request<Incoming>, route: &Route) -> Response<RelayB
     } else {
         "application/json"
     };
-    if route.failed.load(Ordering::Acquire) {
+    let Some(mut forward) = Forward::begin(route, &body) else {
         return error(StatusCode::CONFLICT, "上次请求未完成，请核对结果后重新连接");
-    }
-    let mut forward = Forward {
-        failed: route.failed.clone(),
-        complete: false,
     };
     // Re-encode validated JSON so duplicate input keys cannot be interpreted
     // differently by this relay and the selected service. No client headers
@@ -638,7 +663,34 @@ fn event_complete(bytes: &[u8], wire_api: WireApi, output: &mut bool) -> Option<
     {
         return None;
     }
-    Some(kind == "response.completed" && value["response"]["status"] == "completed")
+    *output |= match kind {
+        "response.output_text.delta" => visible(&value["delta"]),
+        "response.output_text.done" => visible(&value["text"]),
+        _ => false,
+    };
+    if kind != "response.completed" {
+        return Some(false);
+    }
+    let response = &value["response"];
+    (response["status"] == "completed" && (*output || responses_output(response))).then_some(true)
+}
+
+fn visible(value: &Value) -> bool {
+    value.as_str().is_some_and(|text| !text.trim().is_empty())
+}
+
+fn responses_output(response: &Value) -> bool {
+    response["output"].as_array().is_some_and(|items| {
+        items.iter().any(|item| {
+            item["type"] == "message"
+                && item["role"] == "assistant"
+                && item["content"].as_array().is_some_and(|content| {
+                    content
+                        .iter()
+                        .any(|part| part["type"] == "output_text" && visible(&part["text"]))
+                })
+        })
+    })
 }
 
 fn failed_responses_event(kind: &str) -> bool {
@@ -680,6 +732,7 @@ async fn non_streaming(mut response: reqwest::Response, wire_api: WireApi) -> Re
                         value["object"] == "response"
                             && value["status"] == "completed"
                             && value["incomplete_details"].is_null()
+                            && responses_output(&value)
                     }
                 } =>
         {
@@ -746,6 +799,7 @@ fn respond(status: StatusCode, content_type: &'static str, body: RelayBody) -> R
 
 #[cfg(test)]
 mod tests {
+    mod overlap;
     use super::*;
     use hyper::header::LOCATION;
     use tokio::sync::{mpsc, oneshot};
@@ -899,7 +953,9 @@ mod tests {
             let body = if input["input"] == "fail" {
                 json!({"object":"response","status":"failed","error":{"message":PRIVATE_ERROR}})
             } else {
-                json!({"object":"response","status":"completed","model":MODEL,"output":[]})
+                json!({"object":"response","status":"completed","model":MODEL,
+                    "output":[{"type":"message","role":"assistant",
+                    "content":[{"type":"output_text","text":"Answer"}]}]})
             };
             json_response(StatusCode::OK, body)
         })

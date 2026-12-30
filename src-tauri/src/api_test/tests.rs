@@ -353,10 +353,14 @@ fn explicit_model_tests_respect_hard_limits_and_do_not_resume_after_a_vault_wait
     }))
     .unwrap();
     let usable = |source| {
-        model_test_configuration(&f.store, source, || Ok(configuration("responses"))).is_ok()
+        model_test_configuration(&f.store, source, "same-model", || {
+            Ok(configuration("responses"))
+        })
+        .is_ok()
     };
-    let blocked =
-        |source| model_test_configuration(&f.store, source, || panic!("no key read")).is_err();
+    let blocked = |source| {
+        model_test_configuration(&f.store, source, "same-model", || panic!("no key read")).is_err()
+    };
     assert!(usable(&saved) && usable(&draft));
     for (paid, external) in [(Rule::Deny, Rule::Allow), (Rule::Allow, Rule::Deny)] {
         f.global(paid, external);
@@ -367,7 +371,7 @@ fn explicit_model_tests_respect_hard_limits_and_do_not_resume_after_a_vault_wait
     assert!(blocked(&saved) && usable(&draft));
     f.pause("X", false);
     assert!(
-        model_test_configuration(&f.store, &saved, || {
+        model_test_configuration(&f.store, &saved, "same-model", || {
             f.global(Rule::Deny, Rule::Allow);
             f.global(Rule::Allow, Rule::Allow);
             Ok(configuration("responses"))
@@ -375,7 +379,7 @@ fn explicit_model_tests_respect_hard_limits_and_do_not_resume_after_a_vault_wait
         .is_err()
     );
     assert!(
-        model_test_configuration(&f.store, &saved, || {
+        model_test_configuration(&f.store, &saved, "same-model", || {
             f.pause("X", true);
             f.pause("X", false);
             Ok(configuration("responses"))
@@ -383,10 +387,66 @@ fn explicit_model_tests_respect_hard_limits_and_do_not_resume_after_a_vault_wait
         .is_err()
     );
     assert!(
-        model_test_configuration(&f.store, &saved, || {
+        model_test_configuration(&f.store, &saved, "same-model", || {
             f.pause("Y", true);
             Ok(configuration("responses"))
         })
         .is_ok()
+    );
+}
+
+#[test]
+fn diagnostics_cannot_skip_a_known_service_budget_even_when_it_arrives_during_a_vault_read() {
+    use crate::compute::{
+        quota::Limit,
+        resources::{observe, tests::Fixture},
+    };
+    let f = Fixture::new();
+    let saved = |id: &str| ApiSource::Saved {
+        id: id.into(),
+        revision: f.get("opencode", id).service_revision,
+    };
+    let x = saved("X");
+    let y = saved("Y");
+    let mut fact = f.fact("opencode", "X");
+    let time = fact.observed_at_ms;
+    fact.windows.push(Limit {
+        pool: "one".into(),
+        window: "budget".into(),
+        unit: "cents".into(),
+        revision: 1,
+        observed_at_ms: time,
+        expires_at_ms: time + 30_000,
+        reset_at_ms: time + 60_000,
+        remaining: Some(100),
+        limit: None,
+        used: None,
+        reserve: 0,
+        bound: None,
+        enforced: true,
+        reconciled: true,
+    });
+    let delayed = model_test_configuration(&f.store, &x, "same-model", || {
+        observe(&f.store, fact).unwrap();
+        Ok(configuration("responses"))
+    });
+    assert!(delayed.is_err());
+    assert!(
+        model_test_configuration(&f.store, &x, "same-model", || panic!("no key read")).is_err()
+    );
+    assert!(
+        model_test_configuration(&f.store, &y, "same-model", || Ok(configuration(
+            "chat-completions"
+        )))
+        .is_ok()
+    );
+    assert!(model_test_configuration(&f.store, &x, "new-model", || panic!("no key read")).is_err());
+    let draft: ApiSource = serde_json::from_value(json!({
+        "kind":"draft","input":{"id":"X","provider":"Synthetic","label":"Editing",
+        "apiType":"responses","endpoint":"https://service.fixture.test/v1"}
+    }))
+    .unwrap();
+    assert!(
+        model_test_configuration(&f.store, &draft, "same-model", || panic!("no key read")).is_err()
     );
 }

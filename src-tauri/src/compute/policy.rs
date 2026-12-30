@@ -451,11 +451,24 @@ impl Policy {
 pub(crate) fn model_test_revision(
     raw: Option<Value>,
     service: Option<&str>,
+    saved: Option<(&Service, &str)>,
 ) -> Result<(u64, u64), String> {
     let policy = Policy::read(raw)?;
     let limits = policy.global();
     if limits.paid == Rule::Deny || limits.external == Rule::Deny {
         return Err("未发送测试。请在账号与服务中核对所有任务的限制。".into());
+    }
+    // The fixed diagnostic prompt has no enforceable charge bound or
+    // reservation. An unsaved model cannot bypass a known key-wide limit.
+    if let Some((entry, model)) = saved
+        && (policy.requires_reading(entry, model)
+            || (!entry.models.iter().any(|m| m == model)
+                && entry
+                    .models
+                    .iter()
+                    .any(|m| policy.requires_reading(entry, m))))
+    {
+        return Err("未发送测试。无法确认本次测试是否在服务额度内，请在账号与服务中核实。".into());
     }
     Ok((
         policy.global.as_ref().map_or(0, |g| g.revision),
