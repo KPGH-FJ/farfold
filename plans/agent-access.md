@@ -2,13 +2,13 @@
 
 ## 当前接续
 
-**已恢复 G1–G4 产品研发、工程验证和研发分工。** 按[状态](../docs/status.md#当前结论)、[原要求](../docs/agent-access-requirements.md)、[权限](../AGENTS.md#当前有效的授权与限制)和[首版阻断条件](../docs/development-delivery.md#首版阻断条件)执行。正式安装、真实调用、账号及费用、原暂停操作、公开送审、合入、发包与邀请另核授权。
+**已恢复 G1–G4 产品研发、工程验证和研发分工。** 已本地集成，按[状态](../docs/status.md#当前结论)、[原要求](../docs/agent-access-requirements.md)、[权限](../AGENTS.md#当前有效的授权与限制)和[首版阻断条件](../docs/development-delivery.md#首版阻断条件)执行。正式安装、真实调用、账号及费用、原暂停操作、公开送审、合入、发包与邀请另核授权。
 
 ## 当前可做
 
 - **NEW-30 NEW-31** · 主 Agent 核 21 家、公共会话与执行，工作台 Agent 负责输入与交互。[分工与验证](active/alpha-integration.md#当前执行位置)
 - **NEW-32** · 算力 Agent 复用配置和凭据，实现资源、路径、授权及额度复核。[手选分发](active/alpha-integration.md#交付依赖)
-- **NEW-33** · 路由 Agent 实现本地纯决策。主 Agent 在手选与离线对照成立后接回共用执行。[组合判断](../docs/specs/compute-routing.md#ac-route-06)
+- **NEW-33** · 路由 Agent 实现本地纯决策。已接回共用执行，实发待验。[组合判断](../docs/specs/compute-routing.md#ac-route-06)
 
 ## 开发与补验顺序
 

@@ -1,0 +1,61 @@
+# 2026-12-31 邀请内测候选的证据复核
+
+截至本地源码 `873d450ed`，相对 [#255](https://github.com/KPGH-FJ/farfold/pull/255) 的 `d73548302`。本次仅有工程和受控新增观察。两端均无本轮正式安装或真实任务，尚未冻结交付包。按[交付判断](../../development-delivery.md#邀请内测的交付判断)计数。
+
+| 平台        | 有真实工作原件的身份              | 已确认可抵本包的成功分项涉及身份 | 仍缺真实观察 | 整条成立 |
+| ----------- | --------------------------------- | -------------------------------- | ------------ | -------- |
+| macOS arm64 | 19，含失败或未知，另 2 家仅到认证 | 0，分项待核                      | 21           | 0        |
+| Windows x64 | 2，OpenCode 有成功，Pi 结果未知   | 0，分项待核                      | 21           | 0        |
+
+两端各自的「本包直接覆盖」与「含经复核沿用」均为空，「尚未成立」均为下表全部 ID。零抵扣指尚无实际发包对象可核合。旧成功、失败及未知按原条件保留，不一律重测。本表只索引原件，后续按[状态页](../../status.md#接入路径)及当时的许可判定。
+
+## 核过的范围
+
+- [原 21 家、8 大项、168 格](../2026-11-15-cycle12-continuation/acceptance-roster.json)未改。核 180 份不同的仓库内引用文件与对应 Git 对象一致，包括证据索引和规则文件。受限端只定位的文件不据此当作已读原件。查旧细项用 `corepack pnpm acceptance:index --agent opencode --standard S7`，换成对应 ID 即可。
+- 对照 39 个可定位的源码基点（含主线和后续修订）至本候选的文件清单和关键补丁。旧版身份不清或只能定位安装摘要的观察保留待核。主线至本候选未改依赖锁和安装配置。实际程序、模型、收费及授权要与各原件同条件另核，目录新版不能替代实测版本。
+- 每组均涉及新稿、手选、会话准备与队列到原生提交的公共变化。手选和自动共用[准备](../../../src-tauri/src/acp_client/compute_dispatch/preparation.rs)与[提交复核](../../../src-tauri/src/acp_client/pump/prompt.rs)。旧对话也经过服务绑定和恢复。错配可能影响每个身份，两端逐家在一个有效配置上核手选实际目标、首答、同会话追问和可用成果。按实际协议与反例核取消、权限、恢复和隔离。一次任务兼核多个条件，不另加全员回归。
+- 先沿用能隔离的历史事实。例如 [#227](https://github.com/KPGH-FJ/farfold/pull/227) 两端 OpenCode 同址换页旧确认失效、截图与文字分开授权。至本候选原生网页许可判定未改，前端另改待回应提示。核实际配置和调用归属后可保留相同页面的授权观察，单独查新提示、请求归属与实际提交。旧版产物的内容校验也保留，不能由此推定本包正常派发。
+- 12 月 31 日 03:06（北京时间）查 [ACP 官方目录](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json) 快照，21 家均列安装入口。按二进制、npx、uvx 分，Mac 为 10、10、1，Windows 为 9、11、1。仅核分发声明。Goose 目录版本 1.64.0，不能拿来替代已核 1.59.1 的指定服务接法。
+
+## macOS 逐家历史与差额
+
+表内版本为[原登记和后续样本](../../status.md#现行产品验收)的定位线索。每行链接指向一份代表记录，各版及不同接法分开使用。共同缺项见上节。
+
+| 精确 ID              | 原程序或接入版本                                                                        | 历史观察含反例                               | 此外优先核对                                              |
+| -------------------- | --------------------------------------------------------------------------------------- | -------------------------------------------- | --------------------------------------------------------- |
+| `amp-acp`            | [0.13.0 / CLI 0.0.1794816357](../2026-11-17-cycle12-amp-stop-official-routes/README.md) | 前台停 A、B 写出，冷续成功                   | 核工具是否真的退出                                        |
+| `antigravity-acp`    | [1.2.1](../2026-11-20-cycle12-s1-s2-sweep/README.md)                                    | 止于认证                                     | 保留登录暂停，待用户完成后从首次准备核起                  |
+| `autohand`           | [0.9.11](../2026-11-18-cycle12-autohand-stop-receipt/README.md)                         | 已有文件交付，停止后子进程仍在，冷问无答     | 核后台残留、停止终态和原会话恢复                          |
+| `claude-acp`         | [0.107.0](../2026-11-18-cycle12-claude-pair-stop/README.md)                             | 托管 Messages 可写和追问                     | 先确认现有服务，订阅、Console 与托管各算各的              |
+| `cline`              | [3.0.74](../2026-11-20-cycle12-cline-shared-folder/README.md)                           | 同目录停 A、B 完成并冷取                     | 核授权范围与成果字节，旧样本缺换行                        |
+| `codebuddy-code`     | [2.184.0](../2026-11-18-cycle12-codebuddy-registry-stop/README.md)                      | Hy4 / On 有冷续与单侧停止，另有断开未知      | 原模式核原请求终态和拒绝后有无写出                        |
+| `codex-acp`          | [ACP 1.13.1 / CLI 0.171.0](../2026-11-22-cycle12-codex-daily-storage/README.md)         | 旧 ACP 实答权限过宽，正式新接法原号冷开零发  | 仅按 NEW-24 检查同连接只读、审批、工具断网和首答至冷续    |
+| `cursor`             | [2026.11.13](../2026-11-20-cycle12-native-entry/README.md)                              | 拒绝有证，另有前台冷续及旧进程残留           | 同一版本复核拒绝后果与工具回收                            |
+| `devin`              | [3000.12.57](../2026-11-17-cycle12-four-agent-control/README.md)                        | 有双任务与冷续，断开后命令仍执行             | 核断开后的实际副作用和标记                                |
+| `dirac`              | [0.6.0](../2026-11-18-cycle12-dirac-copilot/README.md)                                  | 短前台能停，冷开缺正文，0.5.21 有残留        | 核工具退出和可恢复的资料范围                              |
+| `fast-agent`         | [0.10.1](../2026-11-19-cycle12-fast-terminal-exit/README.md)                            | 获准的终端退出，另一路完成                   | 按逐条审批核程序、参数及目录，原 CLI 带入样本仍停发       |
+| `gemini`             | [0.62.0](../2026-11-20-cycle12-s1-s2-sweep/README.md)                                   | 止于认证                                     | 保留登录暂停，待用户完成后从首次准备核起                  |
+| `github-copilot-cli` | [ACP 1.0.114 / 1.0.112，SDK 1.0.129](../2026-11-18-cycle12-copilot-grok/README.md)      | 旧工具终态不明，SDK 另有同文未知和新样本冷续 | 按实际接法核终止与逐轮归属，保留旧未知                    |
+| `goose`              | [1.59.1](../2026-11-20-cycle12-goose-queue-recheck/README.md)                           | 免费 Super VL / Off 有实答，断开后仍运行     | 另查 MiMo 原来源，停一条时核实际工具与另一条              |
+| `grok-build`         | [1.0.90 / 1.0.46](../2026-11-19-cycle12-grok-approval-isolation/README.md)              | 有首答和双审批，旧版有停续                   | 同一版本复核审批与停止                                    |
+| `kilo`               | [7.8.1](../2026-11-18-cycle12-kilo-stop-display/README.md)                              | 前台停止和冷续成功，工具结果未知             | 核工具是否仍在及交付文件                                  |
+| `minimax-code`       | [0.7.7](../2026-11-19-cycle12-minimax-077/README.md)                                    | 停 A、B 写出，冷续结束信号迟到               | 原配置核完成回执和后续请求归属                            |
+| `mistral-vibe`       | [2.25.8 / 3.2.0](../2026-11-20-cycle12-mistral-queue-recovery/README.md)                | 断开后有写出，热冷读取均触发推理             | 核实际回收，未知时不得为取证重开，另版计划展示单列        |
+| `opencode`           | [2.2.7 / 2.4.3](../2026-11-19-cycle12-official-background-stop/README.md)               | 首答和附件有证，停止后后台仍写出             | 按实际版本核后台终止和冷开标记，不混用 Big Pickle 与 MiMo |
+| `pi-acp`             | [0.0.34 + 0.87.1 / 0.0.35 + 1.7.0](../2026-11-17-cycle12-pi-history-scope/README.md)    | 旧版停止和冷续中有额外工具，后者有原号续答   | 核服务与推理、审批及工具范围                              |
+| `qoder`              | [1.1.89](../2026-11-18-cycle12-qoder-stop-receipt/README.md)                            | 有续答和拒写，结束回执缺实时状态             | 核停止时点、拒绝后果及原会话                              |
+
+[首答复验](../2026-11-20-cycle12-s1-s2-sweep/repair-retest.md)、[服务和冷开对照](../2026-11-21-cycle12-s1-s2-restore/README.md)、[SDK 与 Goose 隔离](../2026-11-22-cycle12-sdk-and-goose-isolation/README.md)、[原配置 Pi 冷续与 OpenCode 暂停](https://github.com/KPGH-FJ/farfold/pull/42)、[另版模型与计划](https://github.com/KPGH-FJ/farfold/pull/202)分别查。Copilot 的 `1a32fb7f4` 第二轮未知，`65cceaa6a` 是另一个独立样本，`614381d15` 的零发送重开只覆盖原中断。[Mistral Vibe](../2026-11-20-cycle12-mistral-queue-recovery/README.md) 后续已加[未知结果重开保护](../../../src/runtime/sessions.mistral-cold-outcome.test.ts)，不能代证厂商已停止。
+
+## Windows 差额
+
+- OpenCode 2.5.1 / MiMo 的[原始接入](../2026-12-14-windows-desktop/README.md)、[单侧停止与重开](../2026-12-16-alpha/README.md)、[#215](https://github.com/KPGH-FJ/farfold/pull/215) 的网页和邀请函各限原包。首次未知未重试。另有新任务首答、追问、中文附件和成果读回。补核原目标、审批后果、后台停止和冷开提示。
+- Pi 0.0.36 / 1.10.0、MiMo 关闭思考。安装失败、连接结束、`cee677c7f` 提交一次未知、`1d0e976ec` 原稿保留分别查[原记录](../../status.md#接入路径)。先查路径修正后的准备与独立新样本，旧请求不补发。
+- 其余 19 家未定位到本平台真实答复，按上表 ID 扣除这两家。先核可实际安装的程序与官方接法，再沿共同缺项取证。Mac 专用入口不跨端计数。缺两个获准且能核实同一权益的执行者时，G3 三组和 G4 多组合真实选择均未成立。
+
+## 本轮受控新增观察
+
+- `36a9a045c` [逐家手选](../../../src/components/EmptyState.first-send-return.test.tsx)用已准备的合成配置，核每个身份进入既有发送入口一次。[独立新稿](../../../src/runtime/sessions.draft-intent.test.ts)分别撤回，原稿、队首与后写内容分开保留。
+- `53433129c` [本机合成进程](../../../src-tauri/src/acp_client/compute_dispatch/preparation/tests/peer/distribution.rs)核 A+X、B+X、A+Y 和原会话回到 X，B 撤权后不取钥。后续补核自动等待期间选择变化、费用与外发限制、断开重连和停止归属。真实付款主体、额度、扣费及三组正式交付仍缺。
+- `b1935876e` macOS 工作树隔离版 0.1.11 五次正常启退。纯文字双稿切换并冷读、无配置时手选搜索和返回、自动未授权时取消与回到设置。未建真实对话。该版 Windows x64 只做交叉静态检查。
+- Codex 官方接法核发前权限漂移、未发回执、保留原稿及同号空历史。曾复现执行占用未归还。`873d450ed` [本机模拟官方连接](../../../src-tauri/src/acp_client/session/official_reconnect.rs)复验原请求匹配时归还并可恢复。仍需符合[现行专项许可](../../../AGENTS.md#当前有效的授权与限制)及实际费用条件。
