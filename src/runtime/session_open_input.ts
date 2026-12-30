@@ -27,6 +27,8 @@ export interface OpenInput {
   fresh?: boolean;
   /** An ordinary, unbound first send. Never change it into a preparation open. */
   draftIntent?: { readonly id: string; readonly attempt: number };
+  /** Opaque one-opening reference returned by the native selector. */
+  preparedIntent?: string;
   /** Allow an abandoned ordinary draft to withdraw only its waiting open. */
   cancelWaitingDraft?: true;
   /** Separate preparation drafts from the ordinary unsent conversation. Memory only. */
@@ -53,6 +55,7 @@ export function draftGroup(input: OpenInput): string {
     input.service ?? null,
     input.serviceRevision ?? "",
     input.draftScope ?? "",
+    ...(input.preparedIntent ? [input.preparedIntent] : []),
     ...(!input.nativeSessionId && input.draftIntent
       ? [input.draftIntent.id, input.draftIntent.attempt]
       : []),

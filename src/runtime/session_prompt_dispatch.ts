@@ -1,3 +1,4 @@
+import { dispatchInput } from "./intent_input";
 import { invoke } from "@tauri-apps/api/core";
 import { beginSuccessDesktopNotification } from "./desktop_notifications";
 import { acceptedSessionIndex } from "./accepted_session_index";
@@ -237,6 +238,7 @@ export async function drainPrompt(
       if (!hooks.pendingRouteChange(s)) break;
     }
     const content = wirePromptBlocks(blocks);
+    const input = dispatchInput(blocks);
     const settleEditor = firstPrompt
       ? captureFirstPromptDelivery(s, submission)
       : undefined;
@@ -268,6 +270,7 @@ export async function drainPrompt(
       cwd: s.cwd,
       sessionId: s.nativeSessionId,
       content,
+      ...input,
       connectionId: s.connectionId ?? null,
       expectedCurrent: s.configCheck?.current ?? null,
       promptToken: owner.token,

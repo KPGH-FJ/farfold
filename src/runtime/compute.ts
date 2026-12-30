@@ -21,6 +21,19 @@ export interface ComputePath {
   priority: number | null;
   paused: boolean;
   sourceVerified: boolean;
+  verification?: { provider: string } | null;
+  usage?: {
+    currency: string;
+    minor: number;
+    remainingMinor: number | null;
+    observedAtMs: number;
+  } | null;
+  quota?: {
+    unit: string;
+    remaining: number | null;
+    observedAtMs: number;
+    resetAtMs: number;
+  }[];
   source: string | null;
   available: boolean;
 }
@@ -63,3 +76,6 @@ export const setComputePaused = (
 ) => update("compute_set_paused", input);
 export const setComputeScope = (input: Expected & ComputeScope) =>
   update("compute_set_scope", input);
+
+export const verifyComputeSource = (input: Expected & { serviceId: string }) =>
+  update("compute_verify_source", input);

@@ -638,6 +638,7 @@ class ThreadsStore {
         configOptions: input.configOptions ?? null,
         ...(draftConfigOptions && { draftConfigOptions }),
         ...(openPurpose && { openPurpose }),
+        ...(input.preparedIntent && { preparedIntent: input.preparedIntent }),
         service: input.service
           ? {
               ...input.service,

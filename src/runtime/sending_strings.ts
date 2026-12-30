@@ -1,4 +1,10 @@
 export const SENDING_STRINGS = {
+  computeHold: {
+    manual: "尚未发送，请手动选择。",
+    access: "尚未发送，请核对账号与服务。",
+    material: "尚未发送，请检查所需材料。",
+  },
+  checkOriginal: "请先核对原请求的状态。",
   title: "消息发送管理",
   detail: "按位置暂停新消息。进行中的任务和审批不受影响。",
   future: "暂停后，以下对话和之后在此位置新建的对话都不能发送消息。",
