@@ -671,6 +671,24 @@ pub(crate) fn copilot_service_capability(
     Ok(capability)
 }
 
+/// Resolve a new conversation against the current installation without
+/// connecting, authenticating or disclosing a credential.
+pub(crate) fn new_service_capability(
+    agent: &AgentRow,
+    store: &MetaStore,
+    data: &Path,
+) -> Result<super::service_config::ServiceCapability, String> {
+    if super::service_config::copilot::registered(agent) {
+        return copilot_service_capability(agent, store, data, true);
+    }
+    if super::service_config::goose::registered(agent)
+        && !super::service_config::goose::verified(agent, store, data)
+    {
+        return Ok(super::service_config::goose::unavailable());
+    }
+    Ok(super::service_config::capability(agent))
+}
+
 #[tauri::command]
 pub async fn service_capabilities(
     app: tauri::AppHandle,
@@ -678,31 +696,20 @@ pub async fn service_capabilities(
     for_new_conversation: Option<bool>,
 ) -> Result<super::service_config::ServiceCapability, String> {
     let agent = super::manager::require_agent_row(&app, &agent_id).await?;
-    if super::service_config::copilot::registered(&agent) {
-        let data = app.path().app_data_dir().map_err(|_| "无法读取安装目录")?;
-        return app
-            .state::<MetaStore>()
-            .run(move |store| {
-                copilot_service_capability(&agent, store, &data, for_new_conversation == Some(true))
-            })
-            .await;
+    let copilot = super::service_config::copilot::registered(&agent);
+    if !copilot && !super::service_config::goose::registered(&agent) {
+        return Ok(super::service_config::capability(&agent));
     }
-    if super::service_config::goose::registered(&agent) {
-        let data = app.path().app_data_dir().map_err(|_| "无法读取安装目录")?;
-        return app
-            .state::<MetaStore>()
-            .run(move |store| {
-                Ok(
-                    if super::service_config::goose::verified(&agent, store, &data) {
-                        super::service_config::capability(&agent)
-                    } else {
-                        super::service_config::goose::unavailable()
-                    },
-                )
-            })
-            .await;
-    }
-    Ok(super::service_config::capability(&agent))
+    let data = app.path().app_data_dir().map_err(|_| "无法读取安装目录")?;
+    app.state::<MetaStore>()
+        .run(move |store| {
+            if copilot && for_new_conversation != Some(true) {
+                copilot_service_capability(&agent, store, &data, false)
+            } else {
+                new_service_capability(&agent, store, &data)
+            }
+        })
+        .await
 }
 
 #[cfg(test)]
