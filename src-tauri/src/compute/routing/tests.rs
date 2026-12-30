@@ -1186,7 +1186,10 @@ fn assert_scope(text: &str, permitted: fn(&Candidate) -> bool) {
         (Some(false), Some(0)),
         (Some(true), Some(0)),
         (Some(false), Some(1)),
+        (Some(false), None),
+        (Some(true), Some(1)),
         (None, Some(0)),
+        (None, None),
     ] {
         s.paths[0].external = external;
         s.paths[0].cost_bound = cost.map(money);
@@ -1203,6 +1206,90 @@ fn assert_scope(text: &str, permitted: fn(&Candidate) -> bool) {
             expected,
             "{text} {external:?} {cost:?}"
         );
+    }
+}
+
+#[test]
+fn a_mandatory_place_survives_separated_modifiers() {
+    for q in [
+        "写一封邮件，必须全程在本机处理",
+        "本机上必须完成全部处理，写信",
+        "写信，所有资料只能全程在本地运行",
+        "写信，主题：会议，务必把内容留在本机",
+        "写信，必须全程在本机处理并介绍产品",
+        "必须全程在本机处理后写一封关于城市的邮件",
+        "写信，必须避免向第三方发送资料",
+        "写信，必须确保数据不会发到外部",
+        "Write a note. The data must never be sent to an external service.",
+        "Write an email. All processing must happen entirely locally.",
+        "Write an email. The model has to be local.",
+    ] {
+        assert_scope(q, |p| p.external == Some(false));
+    }
+}
+
+#[test]
+fn a_model_predicate_requires_verified_zero_cost() {
+    for q in [
+        "写一封邮件，模型必须是免费的",
+        "所用的模型一定要是免费的，写信",
+        "写一封邮件，模型必须\n是免费的",
+        "写信，整次任务费用必须为零",
+        "写信，不允许使用收费模型",
+        "Write a letter. The model must be free.",
+        "Write a note. The total cost must be zero.",
+        "Write a memo. Use a model that is completely free.",
+    ] {
+        assert_scope(q, |p| p.cost_bound == Some(money(0)));
+    }
+    let q = "写信，模型必须是免费的";
+    let t = interpret(&intent(), &input(q, &[]), &snapshot());
+    assert_eq!(t.limit_origins, [Origin::Sentence("写信，".len()..q.len())]);
+}
+
+#[test]
+fn joined_requirements_are_conjunctive_and_ambiguous_conditions_hold() {
+    for q in [
+        "写信，必须全程在本机处理，模型必须是免费的",
+        "写信，模型必须免费并且全程只在本机处理",
+        "Write a memo. Do not let any data leave this device or incur a charge.",
+        "写信，模型必须完全免费，任何内容都不得外发",
+        "Write a note. The model must be both local and free.",
+        "Write a memo. Data must not leave this device and there must be no charge.",
+    ] {
+        assert_scope(q, |p| {
+            p.external == Some(false) && p.cost_bound == Some(money(0))
+        });
+    }
+    for q in [
+        "写信，如果不能全程在本机处理就停",
+        "写信，模型必须是免费的或仅限在本机处理",
+        "写信，模型是否免费需要先问我",
+        "写信，模型必须是 Missing 且必须免费",
+        "写信，不能不外发",
+        "写信，不是不能扣费",
+        "Write a memo. The model must not be free.",
+        "Write a note. Stop if not all processing is on this device.",
+        "Write a memo. Use a model that is free called Missing.",
+    ] {
+        assert_scope(q, |_| false);
+    }
+}
+
+#[test]
+fn quoted_text_and_discussion_are_not_mandatory_route_requirements() {
+    for q in [
+        "写信\n   > 模型必须是免费的\n   > 数据必须全程在本机处理",
+        "写信，主题：模型必须是免费的",
+        "写信，正文：资料必须全程在本机处理",
+        "写一封关于为什么模型必须免费的邮件",
+        "写一封邀请函，必须包含免费入场信息",
+        "Write a memo. Body: All processing must stay local.",
+        "Write a note. Explain why all processing must stay local.",
+        "Write a letter. It must be free of mistakes.",
+        "Translate \"The model must be free.\"",
+    ] {
+        assert_scope(q, |_| true);
     }
 }
 

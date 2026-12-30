@@ -138,6 +138,14 @@ fn identify(
         return Ok(false);
     }
     let excluded = exclusion(s);
+    if limits.no_new_charges
+        && matches!(
+            excluded,
+            Some("收费模型" | "付费模型" | "paid model" | "paid models")
+        )
+    {
+        return Ok(false);
+    }
     let mut rest = excluded.unwrap_or(s);
     let exclude = excluded.is_some();
     let mut directive = exclude;
@@ -222,6 +230,15 @@ fn identify(
         ),
     ] {
         if let Some(tail) = prefixes.iter().find_map(|p| rest.strip_prefix(p)) {
+            if !directive
+                && kind == Name::Model
+                && (limits.local_only || limits.no_new_charges)
+                && ["必须", "只能", "一定要", "must "]
+                    .iter()
+                    .any(|p| tail.trim_start().starts_with(p))
+            {
+                return Ok(false);
+            }
             if !directive && !any(s, &["执行", "处理", "指定", "负责", ":", "："]) {
                 return Ok(false);
             }
@@ -667,8 +684,10 @@ fn disclosure(s: &str) -> Subject {
             &[
                 "send",
                 "sending",
+                "sent",
                 "share",
                 "sharing",
+                "shared",
                 "forward",
                 "forwarding",
                 "transfer",
@@ -797,7 +816,7 @@ fn payment(s: &str) -> Subject {
                 "spending money",
             ],
         )
-        || word(s, &["incur", "incurring"]) && word(s, &["cost", "costs"])
+        || word(s, &["incur", "incurring", "anything", "nothing"]) && word(s, &["cost", "costs"])
         || word(
             s,
             &[
@@ -882,12 +901,13 @@ fn gated(s: &str, next: &str, adjacent: &str, data: Subject, cost: Subject, scop
             "如需",
             "必要时",
             "除非",
-            "要是",
             "的话",
             "unless ",
             "if ",
         ],
-    );
+    ) || s
+        .match_indices("要是")
+        .any(|(at, _)| !s[..at].ends_with("一定"));
     let sensitive = scoped
         || data != Subject::Absent
         || cost != Subject::Absent
@@ -921,7 +941,10 @@ fn gated(s: &str, next: &str, adjacent: &str, data: Subject, cost: Subject, scop
     } else {
         return false;
     };
-    disclosure(related) != Subject::Absent || payment(related) != Subject::Absent
+    disclosure(related) != Subject::Absent
+        || payment(related) != Subject::Absent
+        || location(related)
+        || zero_cost(related)
 }
 
 // The modifier may refer to the content ("内容仅限…") or the model class.
@@ -975,6 +998,13 @@ fn model_at<'a>(s: &'a str, at: usize, tail: &str) -> Result<ModelClass<'a>, Act
                 .strip_suffix(" and")
                 .unwrap_or(part)
                 .trim_end_matches(['且', '和']);
+            if let Some(before) = ["完全", "全程", "completely", "entirely"]
+                .iter()
+                .find_map(|p| part.strip_suffix(p))
+            {
+                lead = before;
+                part = before.trim_end();
+            }
         }
         if let Some(rest) = ["免费", "零费用", "零成本", "不收费", "free", "zero-cost"]
             .iter()
@@ -1036,7 +1066,239 @@ fn model_at<'a>(s: &'a str, at: usize, tail: &str) -> Result<ModelClass<'a>, Act
     })
 }
 
-const DEVICES: &[&str] = &["本机", "本地", "这台电脑", "此设备"];
+const DEVICES: &[&str] = &["本机", "本地", "这台电脑", "此设备", "我的电脑", "我的设备"];
+
+fn location(s: &str) -> bool {
+    any(s, DEVICES)
+        || s.contains("离线")
+        || word(s, &["local", "locally", "offline"])
+        || word(s, &["device", "computer", "machine"])
+            && (word(s, &["this", "my"]) || s.contains("on-device"))
+}
+
+fn zero_cost(s: &str) -> bool {
+    let money = any(s, &["费用", "成本"]) || word(s, &["cost", "costs"]);
+    let amount = s
+        .trim_end_matches([' ', '元'])
+        .rsplit(|c: char| !c.is_ascii_digit() && c != '.')
+        .next();
+    s.contains("免费")
+        || any(s, &["no cost", "cost nothing", "free of charge"])
+        || word(s, &["free"]) && (!s.contains("free of ") || money)
+        || money
+            && (s.contains('零')
+                || word(s, &["zero"])
+                || matches!(amount, Some("0" | "0.0" | "0.00")))
+}
+
+pub(super) fn predicate(before: &str, rest: &str) -> bool {
+    let part = rest
+        .split(['，', ',', '；', ';', '。', '.', '！', '!', '？', '?', '\n'])
+        .next()
+        .unwrap_or_default();
+    // Keep explicit executor and format directives independently resolvable.
+    !part.starts_with("必须使用")
+        && (zero_cost(part)
+            || location(part)
+            || location(before)
+            || any(before, &["费用", "成本", " cost"])
+            || before.ends_with("模型")
+            || before.trim_end().ends_with("model"))
+}
+
+// Only attribute a restriction to a writing topic when the topic starts
+// first and no independent directive follows.
+fn discussion(s: &str) -> bool {
+    let embedded_topic = ["的邮件", "的说明", "的文章", "的通知"]
+        .iter()
+        .any(|p| s.ends_with(p));
+    let zh = [
+        "提到",
+        "提及",
+        "讲清楚",
+        "介绍",
+        "比较",
+        "对比",
+        "主题为",
+        "主题是",
+        "内容是",
+        "正文是",
+    ];
+    let en = ["mention ", "compare ", "the words ", "about whether"];
+    let report = [
+        "说明为什么",
+        "解释为什么",
+        "explain why",
+        "explaining why",
+        "about why",
+    ];
+    let Some(at) = zh
+        .iter()
+        .chain(&en)
+        .chain(&report)
+        .chain(["关于", "说明", "为什么"].iter().filter(|_| embedded_topic))
+        .filter_map(|p| s.find(p))
+        .min()
+    else {
+        return false;
+    };
+    let (before, topic) = s.split_at(at);
+    !(location(before)
+        || zero_cost(before)
+        || any(topic, &["但", "且", "并", " but ", " and must "])
+        || !embedded_topic
+            && topic
+                .split_once("必须")
+                .is_some_and(|(lead, _)| lead.contains('的')))
+}
+
+fn inverted(s: &str) -> bool {
+    s.match_indices('不').any(|(i, _)| {
+        let rest = &s[i + '不'.len_utf8()..];
+        let tail = ["是说", "是", "能", "得", "要", "必", "准", "允许", "需要"]
+            .iter()
+            .find_map(|v| rest.strip_prefix(v))
+            .unwrap_or(rest)
+            .trim_start();
+        tail.starts_with(['不', '非']) || tail.starts_with("免费") || tail.starts_with("本地")
+    }) || any(
+        s,
+        &[
+            "非免费",
+            "非本地",
+            "不确定",
+            "不一定",
+            "不能保证",
+            "无法保证",
+            "无法确认",
+            "not be free",
+            "not be local",
+            "not free",
+            "not local",
+            "non-free",
+            "not not ",
+            "not have to ",
+            "cannot guarantee",
+        ],
+    )
+}
+
+// A modal governs its subject across adverbs and a copula. Keep the
+// binding unresolved when the polarity, model or alternatives are unclear.
+fn requirements(
+    s: &str,
+    data: Subject,
+    cost: Subject,
+    device: bool,
+    zero: bool,
+) -> Result<(bool, bool), Action> {
+    if !device && !zero && data == Subject::Absent && cost == Subject::Absent {
+        return Ok((false, false));
+    }
+    let modal = [
+        "须",
+        "一定要",
+        "一定得",
+        "务必",
+        "只能",
+        "仅能",
+        "只允许",
+        "仅限",
+        "全程",
+    ];
+    let control = [
+        "整个过程",
+        "要求",
+        "确保",
+        "保证",
+        "模型要",
+        "only models ",
+        "use a model that ",
+    ];
+    let english = [
+        "have to ",
+        "has to ",
+        "needs to ",
+        "required to ",
+        "make sure ",
+        "must ",
+        "ensure ",
+    ];
+    let required = any(s, &modal) || any(s, &control) || any(s, &english);
+    let execution = any(
+        s,
+        &[
+            "模型",
+            "过程",
+            "处理",
+            "运行",
+            "执行",
+            "费用",
+            "成本",
+            "本次",
+            "全程",
+            "写信",
+            "写一封",
+        ],
+    ) || word(
+        s,
+        &[
+            "model",
+            "models",
+            "processing",
+            "run",
+            "cost",
+            "costs",
+            "task",
+        ],
+    );
+    let generic = [
+        "必须",
+        "务必",
+        "只能",
+        "一定要",
+        "must ",
+        "it must ",
+        "it has to ",
+    ]
+    .iter()
+    .any(|p| s.starts_with(p));
+    let local = device
+        && required
+        && (execution
+            || generic
+            || any(s, DEVICES)
+            || word(s, &["device", "machine", "computer", "locally", "offline"]));
+    let free = zero && required && (execution || generic && !any(s, &["包含", "入场", "写明"]));
+    let alternatives = s
+        .split_once('或')
+        .or_else(|| s.split_once(" or "))
+        .is_some_and(|(a, b)| location(a) != location(b) || zero_cost(a) != zero_cost(b))
+        && !(data == Subject::Explicit && cost == Subject::Explicit && prohibition(s));
+    let named = s.contains("模型")
+        && ["模型必须是", "模型必须为", "免费的 ", "本地的 "]
+            .iter()
+            .filter_map(|p| s.split_once(p))
+            .any(|(_, tail)| {
+                tail.trim_start()
+                    .starts_with(|c: char| c.is_ascii_alphabetic())
+            })
+        || word(s, &["model", "models"]) && word(s, &["named", "called"]);
+    if inverted(s)
+        || required && cost == Subject::Unclear && !free && !budget_requested(s)
+        || (device || zero)
+            && (alternatives
+                || any(s, &["只有", "才可以", "才能", "是否"])
+                || required && named
+                || device
+                    && data == Subject::Absent
+                    && cost == Subject::Absent
+                    && s.contains("must not "))
+    {
+        return Err(Action::ClarifyLimits);
+    }
+    Ok((local, free))
+}
 
 fn device_processing(s: &str) -> bool {
     let place = ["处理", "运行", "执行"]
@@ -1067,15 +1329,6 @@ fn local_only(s: &str) -> bool {
     any(
         s,
         &[
-            "仅本地",
-            "仅在本地",
-            "仅本机",
-            "仅在本机",
-            "只在本地",
-            "只在本机",
-            "只用本机",
-            "仅用本机",
-            "只用本地",
             "不外发",
             "不上传",
             "不联网",
@@ -1112,29 +1365,48 @@ pub(super) fn read(
 ) -> Result<bool, Action> {
     let s = directive(sentence);
     let k = &mut task.limits;
-    let denied = prohibition(s);
     let data = disclosure(s);
     let cost = payment(s);
-    let class = model_scope(s)?;
-    let local = local_only(s) || class.local || denied && data == Subject::Explicit;
-    if gated(s, next, adjacent, data, cost, local || class.free) {
+    let denied = prohibition(s)
+        || (data != Subject::Absent || cost != Subject::Absent)
+            && (any(s, &["避免", "防止", "杜绝", "无任何", "不会", "不让"])
+                || word(s, &["not", "avoid", "prevent", "nothing"]));
+    let device = location(s);
+    let zero = zero_cost(s);
+    let topic = (device || zero) && discussion(s);
+    let (place, fee) = if topic {
+        (false, false)
+    } else {
+        requirements(s, data, cost, device, zero)?
+    };
+    let mut class = model_scope(s)?;
+    if (place || fee) && (s.starts_with("用的模型") || s.starts_with("use a model that ")) {
+        class.phrase = s
+            .strip_prefix('用')
+            .or_else(|| s.strip_prefix("use "))
+            .unwrap_or_default();
+    }
+    let local =
+        !topic && (local_only(s) || place) || class.local || denied && data == Subject::Explicit;
+    if gated(
+        s,
+        next,
+        adjacent,
+        data,
+        cost,
+        local || class.free || !topic && (zero || device),
+    ) {
         return Err(Action::ClarifyLimits);
     }
     let no_tools =
         denied && any(s, &["用工具", "任何工具", "tools"]) || any(s, &["不调用工具", "禁止工具"]);
     let free = s == "免费"
+        || fee
         || class.free
         || denied && cost == Subject::Explicit
         || any(
             s,
-            &[
-                "零成本",
-                "不额外付费",
-                "必须免费",
-                "只用免费",
-                "零费用",
-                "free only",
-            ],
+            &["零成本", "不额外付费", "只用免费", "零费用", "free only"],
         );
     k.local_only |= local;
     k.no_tools |= no_tools;

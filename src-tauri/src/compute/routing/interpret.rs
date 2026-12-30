@@ -172,18 +172,28 @@ fn instructions(input: &str) -> Result<String, Action> {
     let word = |c: char| c.is_ascii_alphanumeric();
     let quoted = |s: &str| s.starts_with(['“', '‘', '「', '『', '《', '"', '\'', '`']);
     for line in input.split_inclusive('\n') {
+        let mut rest = line;
         if end.is_none() {
             let trimmed = line.trim_start();
             literal_paragraph &= !trimmed.is_empty() && !quoted(trimmed);
+            let mut subject = false;
             let data = if literal_paragraph || trimmed.starts_with('>') {
                 Some(line)
             } else {
                 trimmed.split_once(['：', ':']).and_then(|(label, body)| {
-                    let body_label = label.rsplit(['，', ',']).next()?.trim();
-                    if !matches!(
-                        label,
-                        "引用" | "引用文档" | "原文" | "资料原文" | "参考材料"
-                    ) && !matches!(body_label, "正文" | "邮件正文")
+                    let body_label = label.rsplit(['，', ',', '。', '.']).next()?.trim();
+                    subject = matches!(body_label, "主题" | "邮件主题")
+                        || body_label.eq_ignore_ascii_case("subject")
+                        || body_label.eq_ignore_ascii_case("email subject");
+                    if !subject
+                        && !matches!(
+                            body_label,
+                            "引用" | "引用文档" | "原文" | "资料原文" | "参考材料"
+                        )
+                        && !matches!(body_label, "正文" | "邮件正文")
+                        && !["body", "email body"]
+                            .iter()
+                            .any(|p| body_label.eq_ignore_ascii_case(p))
                         && !label.ends_with("以下原文")
                         && !label.ends_with("翻译以下文字")
                         && !label.eq_ignore_ascii_case("quoted text")
@@ -194,17 +204,25 @@ fn instructions(input: &str) -> Result<String, Action> {
                     // A heading by itself introduces a data paragraph. Paired
                     // quotes on this line end at their own closing delimiter.
                     let value = body.trim_start();
-                    literal_paragraph = value.is_empty();
+                    literal_paragraph = !subject && value.is_empty();
                     (!quoted(value)).then_some(body)
                 })
             };
             if let Some(body) = data {
                 text.push_str(&line[..line.len() - body.len()].to_ascii_lowercase());
+                // A subject occupies one clause. A following sentence can
+                // still contain a separate instruction on the same line.
+                let end = if subject {
+                    body.find(['，', ',', '。', '.', ';', '；'])
+                        .unwrap_or(body.len())
+                } else {
+                    body.len()
+                };
+                let (body, tail) = body.split_at(end);
                 text.extend(body.bytes().map(|b| if b == b'\n' { '\n' } else { ' ' }));
-                continue;
+                rest = tail;
             }
         }
-        let mut rest = line;
         while !rest.is_empty() {
             if let Some(close) = end {
                 // Don't close a single-quoted translation at a contraction.
@@ -260,6 +278,17 @@ fn instructions(input: &str) -> Result<String, Action> {
     Ok(text)
 }
 
+fn wrapped_predicate(before: &str, rest: &str) -> bool {
+    let before = before.trim_end();
+    let tail = rest.trim_start_matches([' ', '\t']);
+    (before.ends_with("必须") || before.ends_with("must") || before.ends_with("must be"))
+        && [
+            "是", "为", "在", "全程", "免费", "be ", "run ", "stay ", "free", "local",
+        ]
+        .iter()
+        .any(|p| tail.starts_with(p))
+}
+
 fn clauses(text: &str) -> Vec<Range<usize>> {
     let mut spans = Vec::new();
     let mut start = 0;
@@ -273,6 +302,14 @@ fn clauses(text: &str) -> Vec<Range<usize>> {
         }
         let before = &text[start..i];
         if rest.starts_with("交给") && limits::negates_assignment(before) {
+            continue;
+        }
+        // Keep a requirement attached to its subject, including a wrapped
+        // predicate. Do not join names or other directives across lines.
+        if (rest.starts_with("必须") || rest.starts_with("must "))
+            && limits::predicate(before, rest)
+            || c == '\n' && wrapped_predicate(before, &rest[1..])
+        {
             continue;
         }
         if i > start && limits::embedded_exclusion(before, rest) {

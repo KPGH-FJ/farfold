@@ -672,6 +672,10 @@ async fn binding_limits_hold_both_before_selection_and_at_the_real_prompt_bounda
         "写一封邮件，任何资料都不能离开本机",
         "写一封邮件，内容仅限本机处理",
         "写一封邮件，只允许免费模型",
+        "写一封邮件，必须全程在本机处理",
+        "写一封邮件，模型必须是免费的",
+        "写一封邮件，内容必须全程在本机处理，模型也必须是免费的",
+        "Write a letter. The model must be free.",
         "Write a letter. Only use free models.",
         "Write a letter. Process on this device only.",
     ];
@@ -878,6 +882,10 @@ async fn existing_agent_checks_explicit_exclusions_at_submission_without_a_manua
         "写一封邮件，任何资料都不能离开本机",
         "写一封邮件，内容仅限本机处理",
         "写一封邮件，只允许免费模型",
+        "写一封邮件，必须全程在本机处理",
+        "写一封邮件，模型必须是免费的",
+        "写一封邮件，内容必须全程在本机处理，模型也必须是免费的",
+        "Write a letter. The model must be free.",
         "Write a letter. Only use free models.",
         "Write a letter. Process on this device only.",
     ] {
