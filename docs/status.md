@@ -2,7 +2,7 @@
 
 ## 当前结论
 
-**产品开发暂停，尚无可发包结论。** 核[唯一计划](../plans/agent-access.md#当前接续)、[实测限制](../AGENTS.md#当前有效的授权与限制)和[内测契约](../PRODUCT.md#当前内测交付条件)。2026-12-30 复核主线 `7fa66bcca`。基于既有设计补齐[任务与执行接口](architecture.md#任务与执行接口)、[四个开发角色与依赖](../plans/active/alpha-integration.md#当前执行位置)和[补验范围](development-delivery.md#按模块补验)。仅文档交接，未启动产品开发、安装或真实请求。[工作台原型](specs/infra-journeys.md#ac-workbench-01)仅为模拟。以下结论与旧样本分开。
+**产品开发暂停，尚无可发包结论。** 2026-12-30 复核主线 [#254](https://github.com/KPGH-FJ/farfold/pull/254) `c2cf3db5c`，已有[接口](architecture.md#任务与执行接口)、[四个角色与依赖](../plans/active/alpha-integration.md#当前执行位置)和[云端协作](maintenance/task-context.md#本地与云端协作)指引。[工作台原型](specs/infra-journeys.md#ac-workbench-01)仅为模拟。本轮按[唯一计划](../plans/agent-access.md#当前接续)调整[阻断条件](development-delivery.md#首版阻断条件)与任务查询。未启动产品开发、安装或真实请求，未新增产品通过项或恢复[实测权限](../AGENTS.md#当前有效的授权与限制)。
 
 - [#209](https://github.com/KPGH-FJ/farfold/pull/209) `df8ffb0b0` 和 [#200](https://github.com/KPGH-FJ/farfold/pull/200) `02cf726bb` 均已合入。Mac 停止、恢复和服务选择与 Windows 目录、归档、提醒、服务列表等只覆盖各自样本。展示了服务不代表切换后续答生效，旧未知请求不补发。原任务和安装额度不重开。
 - [#250](https://github.com/KPGH-FJ/farfold/pull/250) `ae13dea6c`、[#251](https://github.com/KPGH-FJ/farfold/pull/251) `05f9958cb`、[#252](https://github.com/KPGH-FJ/farfold/pull/252) `e8a5ebd43`、[#253](https://github.com/KPGH-FJ/farfold/pull/253) `7fa66bcca` 已合入。沿用程序版本检查和现有 CI，工程通过和产品实测分别记录。
@@ -11,7 +11,7 @@
 
 ### NEW-30
 
-G1 尚未证明任一拟发平台 21/21。[逐家入口](#接入路径)关联旧样本及本轮缺口。先校验证据、平台、接法和[累计变化](development-delivery.md#变更影响与证据复用)。优先核旧停止反例是否影响所选路径。Gemini 与 Antigravity 暂缓，Codex 受 NEW-24 限制，Claude 需分清服务来源。缺授权不试发，历史后置不豁免整家。
+G1 尚未证明任一拟发平台 21/21。[逐家入口](#接入路径)关联旧样本及缺口。先核平台、接法和[累计变化](development-delivery.md#变更影响与证据复用)，再分开报[真实原证、可沿用、需实测与完整通过](development-delivery.md#邀请内测的交付判断)。优先核旧停止反例。Gemini 与 Antigravity 登录授权暂缓，Codex 受 NEW-24 限制，Claude 需分清服务来源。[Codex 官方工作对话接法](architecture.md#接入认证和服务配置)限 macOS，Windows 另核正式路径。缺授权不试发，历史后置不豁免整家。
 <!-- /task-current -->
 
 <!-- task-current: NEW-31 -->

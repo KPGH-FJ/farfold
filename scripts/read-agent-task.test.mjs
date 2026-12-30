@@ -195,7 +195,8 @@ it("查网页授权直达目标、限制与主责，不从已交付的程序选�
   });
   expect(view.split("## P25")[0]).toMatch(/网页授权.*#227.*主 Agent.*截图/);
   expect(view).not.toContain("写好带附件的草稿后");
-  expect(view).toContain("NEW-24");
+  expect(view).not.toContain("NEW-24 受限发送暂停");
+  expect(view).toContain("AGENTS.md#当前有效的授权与限制");
   const closed = readTaskRequirements(["P25"], { activePulls: [] });
   expect(closed).not.toContain("接回 #227");
   expect(closed).toContain("核实");
@@ -207,6 +208,55 @@ it("同编号已交付的结果不重派，保留新的反例入口", () => {
   });
   expect(view.split("## ARCH-06")[0]).toMatch(/0.1.11.*已交付.*新反例/);
   expect(view).not.toMatch(/开放时先核同一预览/);
+});
+
+it("先给出本项范围和停点，保留原条件、依赖与证据供核对", () => {
+  const view = readTaskRequirements(["P28", "ARCH-29", "P28"]);
+  const first = view.split("\n\n")[0];
+  expect(first).toContain("产品开发暂停");
+  expect(first).toMatch(/P28 .*撤回/);
+  expect(first).toMatch(/ARCH-29 .*实际停止/);
+  expect(first).not.toMatch(/29家|29项|全部接入Agent|NEW-24/);
+  expect(first).toContain("docs/status.md#p28");
+  expect(first).toContain("累计变化");
+  expect(first).toContain("结果未知不补发");
+  expect(first).toContain("停点");
+  expect(view).toContain("29家逐项核官方临时工具");
+  expect(view).toContain("29家逐项记录实际停止");
+  expect(view.indexOf("## ARCH-29 ")).toBeLessThan(
+    view.indexOf("## 官方接口与范围约束"),
+  );
+  expect(view).toContain("## 工作包 K");
+});
+
+it.each([
+  ["P45", "旁白"],
+  ["P33", "原 CLI"],
+  ["P47", "送达"],
+  ["P49", "Windows 实机"],
+  ["P29", "首版排除"],
+  ["H20", "已批准后置"],
+  ["H22", "待范围决定"],
+])("在 %s 的当前范围区分限制，不从其他接法带入禁令", (id, scope) => {
+  const first = readTaskRequirements([id]).split("\n\n")[0];
+  expect(first).toContain(scope);
+  expect(first).not.toContain("NEW-24");
+  expect(first).toContain("AGENTS.md#当前有效的授权与限制");
+});
+
+it("多项查询仍保留 Codex 实测限制，旧单项许可不复活", () => {
+  const view = readTaskRequirements(["P45", "NEW-24", "--package", "B,C,K"]);
+  expect(view.split("\n\n")[0]).toMatch(/NEW-24 .*Codex.*暂停/);
+  expect(view).toContain("已有三次单项许可均已用");
+  expect(view).toContain("失败尝试的厂商接纳和用量未知");
+  expect(view).toContain("旁白");
+});
+
+it("从认证入口能找到 Codex 限制，不把零发送当成正式发送证据", () => {
+  const view = readTaskRequirements(["ARCH-08"]);
+  expect(view.split("\n\n")[0]).toContain("Codex 受限发送另见 NEW-24");
+  expect(view).toContain("三次历史许可均已用");
+  expect(view).toContain("受影响的新真实发送暂停");
 });
 
 it("离线查多个目标也留主责、范围和未映射任务，不将旧关联标成在途", () => {
@@ -248,6 +298,9 @@ it.each([
     const scope = plan.split("## 当前接续\n")[1].trim().split("\n\n")[0];
     expect(scope).toBeTruthy();
     expect(first).toContain(scope);
+    expect(first).toContain("首版必需");
+    expect(first).toContain("docs/status.md#" + id.toLowerCase());
+    expect(first).toContain("停点");
     expect(view).toContain("docs/status.md#" + id.toLowerCase());
     expect(view).toContain("docs/specs/" + scenario);
     expect(view).toContain("## 工作包 K");
