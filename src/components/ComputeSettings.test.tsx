@@ -271,6 +271,38 @@ it.each([false, true])(
     ]);
   },
 );
+it("sets limits for all tasks without a selected folder or a grant", async () => {
+  data.paths = [];
+  await load();
+  const form = visit("所有任务的限制");
+  expect(options(form, S.external).props.value).toBe("allow");
+  choose(options(form, S.external), "deny");
+  choose(options(form, S.paid), "ask");
+  click(button(permission(), S.save));
+  await settle();
+  expect(changes()).toEqual([
+    [
+      "compute_set_global_limits",
+      { input: { revision: "r1", paid: "ask", external: "deny" } },
+    ],
+  ]);
+  expect(JSON.stringify(permission())).toContain(S.writeFailed);
+});
+
+it("global limits apply before a manual or automatic one-use question", () => {
+  const request = requested();
+  data.scopes = [{ workspace: "/task", paid: "allow", external: "allow" }];
+  data.global = { paid: "allow", external: "deny" };
+  expect(consentTarget(request, data, services, cards)).toBeNull();
+  data.global = { paid: "ask", external: "allow" };
+  data.paths[0].paid = "allow";
+  expect(
+    consentTarget({ ...request, manual: true }, data, services, cards),
+  ).not.toBeNull();
+  data.scopes[0].paid = "deny";
+  expect(consentTarget(request, data, services, cards)).toBeNull();
+});
+
 it("applies stricter rules only to the selected canonical location", async () => {
   newConversationChoice.cwd = "/draft";
   await load();

@@ -360,6 +360,7 @@ pub fn run() {
                 compute::commands::compute_set_automatic,
                 compute::commands::compute_set_paused,
                 compute::commands::compute_set_scope,
+                compute::commands::compute_set_global_limits,
                 credentials::credential_list,
                 api_test::api_models,
                 api_test::api_test,

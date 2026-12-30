@@ -331,3 +331,57 @@ async fn cancelled_keychain_worker_keeps_its_slot_until_it_really_finishes() {
     done.await.unwrap();
     assert!(Job::start(&id).is_ok());
 }
+
+#[test]
+fn explicit_model_tests_respect_hard_limits_and_do_not_resume_after_a_vault_wait() {
+    use crate::compute::{policy::Rule, resources::tests::Fixture};
+    let f = Fixture::new();
+    let saved = ApiSource::Saved {
+        id: "X".into(),
+        revision: "v1".into(),
+    };
+    let draft: ApiSource = serde_json::from_value(json!({
+        "kind": "draft", "input": {
+            "label":"draft", "provider":"Example", "endpoint":"https://service.fixture.test/v1",
+            "apiType":"responses"
+        }
+    }))
+    .unwrap();
+    let usable = |source| {
+        model_test_configuration(&f.store, source, || Ok(configuration("responses"))).is_ok()
+    };
+    let blocked =
+        |source| model_test_configuration(&f.store, source, || panic!("no key read")).is_err();
+    assert!(usable(&saved) && usable(&draft));
+    for (paid, external) in [(Rule::Deny, Rule::Allow), (Rule::Allow, Rule::Deny)] {
+        f.global(paid, external);
+        assert!(blocked(&saved) && blocked(&draft));
+    }
+    f.global(Rule::Allow, Rule::Allow);
+    f.pause("X", true);
+    assert!(blocked(&saved) && usable(&draft));
+    f.pause("X", false);
+    assert!(
+        model_test_configuration(&f.store, &saved, || {
+            f.global(Rule::Deny, Rule::Allow);
+            f.global(Rule::Allow, Rule::Allow);
+            Ok(configuration("responses"))
+        })
+        .is_err()
+    );
+    assert!(
+        model_test_configuration(&f.store, &saved, || {
+            f.pause("X", true);
+            f.pause("X", false);
+            Ok(configuration("responses"))
+        })
+        .is_err()
+    );
+    assert!(
+        model_test_configuration(&f.store, &saved, || {
+            f.pause("Y", true);
+            Ok(configuration("responses"))
+        })
+        .is_ok()
+    );
+}

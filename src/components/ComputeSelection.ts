@@ -89,7 +89,7 @@ export function useComputeSelection(input: SelectionContext) {
   const rules =
     newConversationChoice.cwd && !folder
       ? null
-      : computeFolderRules(snapshot?.scopes ?? [], folder);
+      : computeFolderRules(snapshot, folder);
   const free = () =>
     originalView === view.current &&
     !draft.sendPending &&
@@ -140,7 +140,7 @@ export function useComputeSelection(input: SelectionContext) {
             target,
             next.services,
             latest.current.cards,
-            computeFolderRules(next.snapshot.scopes, folder),
+            computeFolderRules(next.snapshot, folder),
             true,
           );
         if (

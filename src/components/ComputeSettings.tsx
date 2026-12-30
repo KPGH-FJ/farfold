@@ -144,8 +144,7 @@ export function ComputeSettings({
   });
   const disabled =
     resources.loading || !snapshot || writer.busy || !!selection.checking;
-  const limits =
-    snapshot && folder && computeFolderRules(snapshot.scopes, folder);
+  const limits = computeFolderRules(snapshot, folder);
   useEffect(() => {
     if (!review || !trigger.current) return;
     // Revoking or resuming can remove the opener before the write resolves.
@@ -251,6 +250,22 @@ export function ComputeSettings({
           </button>
         )}
       </div>
+      {snapshot && (
+        <button
+          type="button"
+          className="btn btn-text compute-folder"
+          disabled={disabled}
+          onClick={(event) =>
+            open(event.currentTarget, {
+              kind: "global",
+              revision: snapshot.revision,
+              limits: snapshot.global ?? { paid: "allow", external: "allow" },
+            })
+          }
+        >
+          {S.globalLimits}
+        </button>
+      )}
       {folder && snapshot && (
         <button
           type="button"

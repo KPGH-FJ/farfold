@@ -253,6 +253,8 @@ it.each([
   "invalid-source",
   "invalid-endpoint",
   "folder",
+  "global",
+  "without-location",
   "ambiguous",
 ] as const)("does not offer to replace a draft for %s", async (reason) => {
   const selected = data.paths[0];
@@ -280,6 +282,10 @@ it.each([
   if (reason === "invalid-source") selected.source = "Other\u202e account";
   if (reason === "invalid-endpoint")
     (h.items[0] as Credential).endpoint = "https://x.example/api/responses";
+  if (reason === "global" || reason === "without-location") {
+    if (reason === "without-location") newConversationChoice.cwd = null;
+    data.global = { paid: "allow", external: "deny" };
+  }
   if (reason === "folder")
     data.scopes = [{ workspace: "/task", external: "deny", paid: "allow" }];
   if (reason === "ambiguous")

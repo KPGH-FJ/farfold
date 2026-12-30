@@ -3,7 +3,7 @@ use super::*;
 use crate::compute::{
     commands::{Change, update},
     paths::{self, ResourcePath, Snapshot},
-    policy::{AccessInput, AutomaticInput, PauseInput, ScopeInput},
+    policy::{AccessInput, AutomaticInput, GlobalInput, PauseInput, ScopeInput},
 };
 use crate::credentials::{SETTING, selected_service_revision};
 use serde_json::json;
@@ -128,6 +128,15 @@ impl Fixture {
             revision: self.all().revision,
             service_id: service_id.into(),
             paused,
+        }))
+        .unwrap();
+    }
+
+    pub(crate) fn global(&self, paid: Rule, external: Rule) {
+        self.apply(Change::Global(GlobalInput {
+            revision: self.all().revision,
+            paid,
+            external,
         }))
         .unwrap();
     }
@@ -608,4 +617,97 @@ fn manual_consent_is_single_use_and_cannot_expand_to_other_terms() {
     f.scope(&f.cwd, Rule::Deny, Rule::Allow);
     assert!(!f.commit(&approved, "X"));
     assert!(authorize_once(Consent::Payment).is_err());
+}
+
+#[test]
+fn global_limits_bind_every_service_and_survive_reopening_and_lifting() {
+    let f = Fixture::new();
+    let legacy = Policy::read(None).unwrap().encode().unwrap();
+    assert!(legacy.get("global").is_none());
+    assert!(Policy::read(Some(legacy)).is_ok());
+    observe(&f.store, f.fact(AGENT_A, "X")).unwrap();
+    f.grant(AGENT_A, "X", Access::Automatic);
+    f.enable(true);
+    let auto = f.permit(AGENT_A, "X", true, "auto").unwrap();
+    let manual = f.permit(AGENT_B, "X", false, "manual").unwrap();
+    let existing_connection = existing(&f.store, &f.row(AGENT_B), &f.cwd, false).unwrap();
+    let before = f.all().revision;
+    f.global(Rule::Allow, Rule::Deny);
+    assert!(
+        f.apply(Change::Global(GlobalInput {
+            revision: before,
+            paid: Rule::Allow,
+            external: Rule::Allow,
+        }))
+        .is_err()
+    );
+    f.scope(&f.cwd, Rule::Allow, Rule::Allow);
+    assert!(!f.get(AGENT_A, "X").automatic_eligible);
+    assert!(f.permit(AGENT_A, "X", false, "manual").is_err());
+    assert!(f.permit(AGENT_B, "X", false, "other").is_err());
+    assert!(f.permit(AGENT_A, "Y", false, "secondary").is_err());
+    assert!(
+        with_existing(&f.store, AGENT_B, &f.cwd, &existing_connection, || panic!(
+            "blocked"
+        ))
+        .is_err()
+    );
+    let history = existing(&f.store, &f.row(AGENT_B), &f.cwd, false).unwrap();
+    assert!(with_existing(&f.store, AGENT_B, &f.cwd, &history, || panic!("blocked")).is_err());
+    let other = tempfile::tempdir().unwrap();
+    let folder = other.path().canonicalize().unwrap();
+    let reopened = MetaStore::open(&f.root.path().join("metadata.db")).unwrap();
+    let snap = paths::snapshot_for(&reopened, &f.cwd, &folder).unwrap();
+    assert!(snap.global.external == Rule::Deny);
+    assert!(snap.automatic && snap.paths.iter().all(|p| !p.available));
+    f.global(Rule::Allow, Rule::Allow);
+    assert!(!f.commit(&auto, "X"));
+    assert!(!f.commit(&manual, "X"));
+    assert!(
+        with_existing(&f.store, AGENT_B, &f.cwd, &existing_connection, || panic!(
+            "stale"
+        ))
+        .is_err()
+    );
+    assert!(f.permit(AGENT_A, "X", true, "fresh").is_ok());
+    assert!(f.permit(AGENT_B, "X", false, "new manual").is_ok());
+}
+
+#[test]
+fn global_payment_cannot_be_relaxed_by_a_folder_or_one_time_grant() {
+    let f = Fixture::new();
+    observe(&f.store, f.fact(AGENT_A, "X")).unwrap();
+    f.grant(AGENT_A, "X", Access::Automatic);
+    f.enable(true);
+    f.scope(&f.cwd, Rule::Allow, Rule::Allow);
+    let approve = |automatic| {
+        authorize_with_consent(
+            &f.store,
+            &f.row(AGENT_A),
+            &f.selection(AGENT_A, "X"),
+            &f.cwd,
+            automatic,
+            "asked",
+            Some(Consent::Payment),
+        )
+    };
+    f.global(Rule::Ask, Rule::Allow);
+    assert!(f.permit(AGENT_A, "X", false, "ordinary").is_err());
+    assert!(f.permit(AGENT_A, "X", true, "automatic").is_err());
+    assert!(approve(true).is_ok());
+    let once = approve(false).unwrap();
+    f.global(Rule::Deny, Rule::Allow);
+    assert!(!f.commit(&once, "X"));
+    assert!(approve(true).is_err() && approve(false).is_err());
+    assert!(f.permit(AGENT_B, "X", false, "unknown").is_err());
+    let mut free = f.fact(AGENT_A, "X");
+    free.maximum = Some(Charge {
+        currency: "USD".into(),
+        minor: 0,
+    });
+    observe(&f.store, free).unwrap();
+    assert!(f.permit(AGENT_A, "X", false, "proved").is_ok());
+    f.scope(&f.cwd, Rule::Allow, Rule::Deny);
+    f.global(Rule::Allow, Rule::Allow);
+    assert!(f.permit(AGENT_A, "X", false, "folder").is_err());
 }

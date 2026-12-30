@@ -2,10 +2,12 @@ import { invoke } from "@tauri-apps/api/core";
 import { subscribeCredentialChanges } from "./credentials";
 
 export type ComputeRule = "deny" | "ask" | "allow";
-export interface ComputeScope {
-  workspace: string;
+export interface ComputeLimits {
   paid: ComputeRule;
   external: ComputeRule;
+}
+export interface ComputeScope extends ComputeLimits {
+  workspace: string;
 }
 export interface ComputePath {
   pathId: string;
@@ -41,6 +43,7 @@ export interface ComputeSnapshot {
   revision: string;
   automatic: boolean;
   paths: ComputePath[];
+  global?: ComputeLimits;
   scopes: ComputeScope[];
 }
 
@@ -74,6 +77,8 @@ export const setComputeAutomatic = (input: Expected & { enabled: boolean }) =>
 export const setComputePaused = (
   input: Expected & { serviceId: string; paused: boolean },
 ) => update("compute_set_paused", input);
+export const setComputeGlobalLimits = (input: Expected & ComputeLimits) =>
+  update("compute_set_global_limits", input);
 export const setComputeScope = (input: Expected & ComputeScope) =>
   update("compute_set_scope", input);
 

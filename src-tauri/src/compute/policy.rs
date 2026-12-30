@@ -36,9 +36,23 @@ pub(crate) struct Scope {
     pub external: Rule,
 }
 
+#[derive(Clone, Copy, Serialize)]
+pub(crate) struct Limits {
+    pub paid: Rule,
+    pub external: Rule,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GlobalInput {
+    pub revision: String,
+    pub paid: Rule,
+    pub external: Rule,
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Folder {
+struct Restrictions {
     revision: u64,
     paid: Rule,
     external: Rule,
@@ -71,7 +85,9 @@ pub(super) struct Policy {
     serial: u64,
     automatic: Switch,
     pauses: BTreeMap<String, Switch>,
-    scopes: BTreeMap<String, Folder>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    global: Option<Restrictions>,
+    scopes: BTreeMap<String, Restrictions>,
     grants: BTreeMap<String, Grant>,
     // Only remember that this exact service revision and model require a
     // new reading. No account names, balances, requests or grants.
@@ -131,6 +147,7 @@ impl Policy {
                 serial: 0,
                 automatic: Switch::default(),
                 pauses: BTreeMap::new(),
+                global: None,
                 scopes: BTreeMap::new(),
                 grants: BTreeMap::new(),
                 rechecks: BTreeMap::new(),
@@ -148,6 +165,10 @@ impl Policy {
                             .bytes()
                             .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
                 })
+            || policy
+                .global
+                .as_ref()
+                .is_some_and(|g| g.revision > policy.serial)
             || policy.automatic.revision > policy.serial
             || policy.grants.values().any(|grant| {
                 grant.revision > policy.serial
@@ -180,6 +201,7 @@ impl Policy {
             self.serial,
             &self.automatic,
             &self.pauses,
+            &self.global,
             &self.scopes,
             &self.grants,
         ))
@@ -314,13 +336,38 @@ impl Policy {
         }
     }
 
+    pub fn global(&self) -> Limits {
+        self.global.as_ref().map_or(
+            Limits {
+                paid: Rule::Allow,
+                external: Rule::Allow,
+            },
+            |g| Limits {
+                paid: g.paid,
+                external: g.external,
+            },
+        )
+    }
+
+    pub fn set_global(&mut self, input: GlobalInput) -> Result<(), String> {
+        let current = self.global();
+        if current.paid != input.paid || current.external != input.external {
+            self.global = Some(Restrictions {
+                revision: self.bump()?,
+                paid: input.paid,
+                external: input.external,
+            });
+        }
+        Ok(())
+    }
+
     pub fn set_scope(&mut self, input: ScopeInput) -> Result<(), String> {
         let revision = self.bump()?;
         // Keep the revision when lifting a restriction. A queued attempt
         // invalidated by a pause must not revive if the user later resumes.
         self.scopes.insert(
             input.workspace,
-            Folder {
+            Restrictions {
                 revision,
                 paid: input.paid,
                 external: input.external,
@@ -330,9 +377,12 @@ impl Policy {
     }
 
     pub fn for_workspace(&self, workspace: &Path) -> (Rule, Rule, String) {
-        let mut paid = Rule::Allow;
-        let mut external = Rule::Allow;
-        let mut revisions = Vec::new();
+        let Limits {
+            mut paid,
+            mut external,
+        } = self.global();
+        // A lifted restriction cannot silently re-enable a queued message.
+        let mut revisions: Vec<_> = self.global.iter().map(|g| g.revision).collect();
         for path in workspace.ancestors() {
             if let Some(scope) = path.to_str().and_then(|key| self.scopes.get(key)) {
                 paid = paid.min(scope.paid);
@@ -373,4 +423,21 @@ impl Policy {
             revision: digest(&(grant, pause, automatic.then_some(&self.automatic))),
         }
     }
+}
+
+// An explicit model test sends a fixed prompt, not a user draft. Its
+// own confirmation never overrides a prohibition or resumes a service.
+pub(crate) fn model_test_revision(
+    raw: Option<Value>,
+    service: Option<&str>,
+) -> Result<(u64, u64), String> {
+    let policy = Policy::read(raw)?;
+    let limits = policy.global();
+    if limits.paid == Rule::Deny || limits.external == Rule::Deny {
+        return Err("未发送测试。请在账号与服务中核对所有任务的限制。".into());
+    }
+    Ok((
+        policy.global.as_ref().map_or(0, |g| g.revision),
+        service.map_or(Ok(0), |id| policy.environment_revision(id))?,
+    ))
 }

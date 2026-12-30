@@ -26,7 +26,7 @@ use std::{
 };
 
 const VERIFY: &str = "请在账号与服务中核实所选服务的费用来源。";
-const RESTRICTED: &str = "此工作文件夹限制了费用或对外发送，请先核实使用范围。";
+const RESTRICTED: &str = "费用或对外发送受限，请在账号与服务中核实使用范围。";
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]

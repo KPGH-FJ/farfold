@@ -51,7 +51,7 @@ export function useComputeWrite() {
 // change the reviewed owners, terms or folder restrictions.
 function reviewedRange(snapshot: ComputeSnapshot, cwd?: string | null) {
   return JSON.stringify([
-    computeFolderRules(snapshot.scopes, cwd),
+    computeFolderRules(snapshot, cwd),
     snapshot.paths
       .filter((path) => path.access === "automatic")
       .map(
@@ -80,7 +80,7 @@ export function AutomaticScopeDialog({
   const writer = useComputeWrite();
   const data = view.data;
   const snapshot = data?.snapshot;
-  const folder = computeFolderRules(snapshot?.scopes ?? [], cwd);
+  const folder = computeFolderRules(snapshot, cwd);
   const counts = new Map<string, number>();
   for (const path of snapshot?.paths ?? [])
     counts.set(path.pathId, (counts.get(path.pathId) ?? 0) + 1);

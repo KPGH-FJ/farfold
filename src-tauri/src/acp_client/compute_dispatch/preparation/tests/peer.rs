@@ -377,6 +377,59 @@ async fn retained_service_is_the_only_peer_receiving_manual_automatic_and_follow
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn global_restriction_while_waiting_never_writes_or_switches_to_a_second_service() {
+    let f = Fixture::new();
+    register_peer(&f);
+    let m = manager(&f);
+    let mut data = f.fact(A, "X");
+    data.settings.clear();
+    resources::observe(&f.store, data).unwrap();
+    f.rank(A, "X", 1);
+    f.enable(true);
+    // Use the peer's actually applied provider and model as evidence.
+    let (first, ended) = open(&f, &m, None).await;
+    submit(&f, &m, &first, None, "baseline", false)
+        .await
+        .unwrap();
+    until_end(&ended, 1).await;
+    m.disconnect(A, &f.cwd).await.unwrap();
+    observed(&f, A, "Y", 2);
+    let plan = get(&f, &m, "waiting");
+    let (session, _) = open(&f, &m, Some(plan.clone())).await;
+    let result = offer(&f, &m, A, &session, (Some("waiting"), None), TEXT, || {
+        f.global(Rule::Allow, Rule::Deny);
+    })
+    .await;
+    assert!(result.is_err());
+    assert!(!plan.offered());
+    assert_eq!(
+        crate::compute::paths::snapshot(&f.store, &f.cwd)
+            .unwrap()
+            .global
+            .external,
+        Rule::Deny,
+        "{result:?}"
+    );
+    assert!(matches!(prepare_one(&f, &m, "next"), Response::Hold { .. }));
+    assert!(
+        submit(&f, &m, &session, None, "manual", false)
+            .await
+            .is_err()
+    );
+    f.global(Rule::Allow, Rule::Allow);
+    assert!(
+        submit(&f, &m, &session, Some("waiting"), TEXT, false)
+            .await
+            .is_err()
+    );
+    m.disconnect(A, &f.cwd).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(f.cwd.join("seen")).unwrap(),
+        "opened\nselected-1 baseline\nopened\n"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_paused_service_never_starts_the_waiting_process() {
     let f = Fixture::new();
     register_peer(&f);

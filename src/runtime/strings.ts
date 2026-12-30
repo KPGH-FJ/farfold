@@ -25,7 +25,13 @@ export const STRINGS = {
     selectionChanged: "未更改草稿。请核对当前程序、服务和使用范围。",
     serviceChanged: "服务信息已变化。请刷新资源后重新核对。",
     regrant: "重新授权",
-    folderLimits: "当前文件夹和上级文件夹的限制",
+    globalLimits: "所有任务的限制",
+    globalHint:
+      "适用于所有文件夹的手选、自动选择和继续对话。禁止新增费用或外发时，也不能测试模型。修改后不会自动发送已保留的消息。",
+    globalInherit: "不另加限制",
+    globalTerms:
+      "选择“不另加限制”仍会遵守服务和文件夹的限制。无法核对的单次授权会暂停。",
+    folderLimits: "当前生效的限制",
     pendingQuestion: "发送前需确认",
     refresh: "刷新资源",
     noPrograms: "还没有准备好可用的 Agent。",
@@ -43,7 +49,7 @@ export const STRINGS = {
     changed: "设置已变化。请关闭后重新核对。",
     currentFolder: "限制当前工作文件夹",
     folderHint:
-      "此处只能进一步限制当前文件夹的使用范围。所选服务的限制仍然有效。",
+      "此处只能进一步限制当前文件夹的使用范围。所有任务、上级文件夹和服务的限制仍然有效。",
     accessTitle: "设置使用范围",
     global: "适用于所有工作文件夹。单独设置的文件夹限制仍然有效。",
     destinations: "发送目标",
@@ -97,7 +103,7 @@ export const STRINGS = {
     priority: "来源顺序",
     priorityHint: "可留空。数字越小，越优先使用。可填 1 至 65535。",
     noPriority: "未设置",
-    inherit: "沿用上级文件夹和服务限制",
+    inherit: "沿用所有任务、上级文件夹和服务的限制",
     grant: "确认授权",
     revoke: "撤销授权",
     revokeTitle: "撤销这项授权？",
@@ -343,7 +349,8 @@ export const STRINGS = {
     retry: "重试",
     failed: "操作未完成，请检查系统安全存储权限或设置后重试；原有输入保留",
     test: "测试 API",
-    testHint: "向所选模型发送一次简短请求，可能产生少量费用。",
+    testHint:
+      "点击“开始测试”会向所选服务和模型发送一条固定短消息，可能产生费用。不会附带草稿或文件。",
     testScope: "结果仅表示此模型的 API 响应，不代表所有模型或 Agent 均可用。",
     startTest: "开始测试",
     testing: "正在测试…",

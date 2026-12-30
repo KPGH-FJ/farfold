@@ -2,7 +2,9 @@
 //! the user's access decision and a confirmed conversation are distinct.
 use super::{
     paths::{self, Snapshot},
-    policy::{Access, AccessInput, AutomaticInput, CHANGED, PauseInput, Policy, ScopeInput},
+    policy::{
+        Access, AccessInput, AutomaticInput, CHANGED, GlobalInput, PauseInput, Policy, ScopeInput,
+    },
     resources::{self, Request},
 };
 use crate::{acp_client::manager::validate_cwd, credentials::resource, meta_store::MetaStore};
@@ -14,6 +16,7 @@ pub(super) enum Change {
     Access(AccessInput),
     Automatic(AutomaticInput),
     Pause(PauseInput),
+    Global(GlobalInput),
     Scope(ScopeInput),
 }
 
@@ -23,6 +26,7 @@ impl Change {
             Self::Access(input) => &input.revision,
             Self::Automatic(input) => &input.revision,
             Self::Pause(input) => &input.revision,
+            Self::Global(input) => &input.revision,
             Self::Scope(input) => &input.revision,
         }
     }
@@ -122,6 +126,7 @@ pub(super) fn update(
                         })?;
                     }
                 }
+                Change::Global(input) => policy.set_global(input)?,
                 Change::Scope(input) => policy.set_scope(input)?,
             }
             Ok(((), Some(policy.encode()?)))
@@ -174,6 +179,14 @@ pub(crate) async fn compute_set_paused(
     input: PauseInput,
 ) -> Result<Snapshot, String> {
     run(app, Some(Change::Pause(input))).await
+}
+
+#[tauri::command]
+pub(crate) async fn compute_set_global_limits(
+    app: AppHandle,
+    input: GlobalInput,
+) -> Result<Snapshot, String> {
+    run(app, Some(Change::Global(input))).await
 }
 
 #[tauri::command]

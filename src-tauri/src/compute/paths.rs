@@ -1,7 +1,7 @@
 //! One compatibility relation for both picker directions and the router.
 //! Capability resolution is metadata-only. No keychain access or probe.
 use super::{
-    policy::{Access, Policy, Rule, Scope},
+    policy::{Access, Limits, Policy, Rule, Scope},
     quota::Balance,
     resources::{self, Charge, Request, Usage},
 };
@@ -68,6 +68,7 @@ pub(crate) struct Snapshot {
     pub revision: String,
     pub automatic: bool,
     pub paths: Vec<ResourcePath>,
+    pub global: Limits,
     pub scopes: Vec<Scope>,
     #[serde(skip)]
     pub(super) policy_revision: String,
@@ -203,6 +204,7 @@ fn collect(store: &MetaStore, data: &Path, workspace: Option<&Path>) -> Result<S
         revision,
         automatic: policy.automatic(),
         paths,
+        global: policy.global(),
         scopes: policy.scopes(),
         policy_revision,
         competition,

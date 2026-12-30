@@ -3,6 +3,8 @@ import {
   setComputeAccess,
   setComputePaused,
   setComputeScope,
+  setComputeGlobalLimits,
+  type ComputeLimits,
   verifyComputeSource,
   type ComputePath,
   type ComputeRule,
@@ -29,6 +31,7 @@ type Change =
   | { kind: "access" | "revoke"; path: ComputePath }
   | { kind: "pause"; service: Credential; paused: boolean }
   | { kind: "verify"; service: Credential; provider: string }
+  | { kind: "global"; limits: ComputeLimits }
   | { kind: "scope"; scope: ComputeScope };
 
 export type ComputeChange = Change & { revision: string };
@@ -37,12 +40,12 @@ function Rule({
   label,
   rule,
   onChange,
-  scope,
+  allowLabel,
 }: {
   label: string;
   rule: ComputeRule;
   onChange: (value: ComputeRule) => void;
-  scope: boolean;
+  allowLabel: string;
 }) {
   return (
     <label>
@@ -53,7 +56,7 @@ function Rule({
       >
         <option value="deny">{S.rules.deny}</option>
         <option value="ask">{S.rules.ask}</option>
-        <option value="allow">{scope ? S.inherit : S.rules.allow}</option>
+        <option value="allow">{allowLabel}</option>
       </select>
     </label>
   );
@@ -84,6 +87,12 @@ export function ComputePermissionDialog({
 }) {
   const path = "path" in change ? change.path : null;
   const scope = change.kind === "scope" ? change.scope : null;
+  const limits = change.kind === "global" ? change.limits : scope;
+  const allowLabel = scope
+    ? S.inherit
+    : limits
+      ? S.globalInherit
+      : S.rules.allow;
   const grant = path && describePath(path, services, cards);
   const matches =
     path && snapshot?.paths.filter((item) => item.pathId === path.pathId);
@@ -94,33 +103,35 @@ export function ComputePermissionDialog({
     path?.access === "automatic" || path?.access === "manual" ? path : null;
   const [automatic, setAutomatic] = useState(previous?.access === "automatic");
   const [paid, setPaid] = useState<ComputeRule>(
-    scope?.paid ?? previous?.paid ?? "deny",
+    limits?.paid ?? previous?.paid ?? "deny",
   );
   const [external, setExternal] = useState<ComputeRule>(
-    scope?.external ?? previous?.external ?? "deny",
+    limits?.external ?? previous?.external ?? "deny",
   );
   const [order, setOrder] = useState(String(previous?.priority ?? ""));
   const priority = order ? Number(order) : null;
   const validOrder =
     !order || (/^[1-9]\d{0,4}$/.test(order) && Number(order) <= 65535);
   const title =
-    change.kind === "verify"
-      ? S.verify
-      : change.kind === "scope"
-        ? S.currentFolder
-        : change.kind === "pause"
-          ? change.paused
-            ? S.resume
-            : S.pause
-          : change.kind === "revoke"
-            ? S.revokeTitle
-            : S.accessTitle;
+    change.kind === "global"
+      ? S.globalLimits
+      : change.kind === "verify"
+        ? S.verify
+        : change.kind === "scope"
+          ? S.currentFolder
+          : change.kind === "pause"
+            ? change.paused
+              ? S.resume
+              : S.pause
+            : change.kind === "revoke"
+              ? S.revokeTitle
+              : S.accessTitle;
   const confirm =
     change.kind === "revoke"
       ? S.revoke
       : change.kind === "access"
         ? S.grant
-        : change.kind === "scope"
+        : limits
           ? S.save
           : title;
   const stale =
@@ -171,6 +182,12 @@ export function ComputePermissionDialog({
             );
             return verified.length > 0 && verified.every(hasVerifiedSource);
           },
+        );
+      if (change.kind === "global")
+        return checked(
+          setComputeGlobalLimits({ revision, paid, external }),
+          (result) =>
+            result.global?.paid === paid && result.global.external === external,
         );
       if (change.kind === "scope")
         return checked(
@@ -295,6 +312,12 @@ export function ComputePermissionDialog({
           </>
         )}
         {change.kind === "revoke" && <p>{S.revokeHint}</p>}
+        {change.kind === "global" && (
+          <>
+            <p>{S.globalHint}</p>
+            <p>{S.globalTerms}</p>
+          </>
+        )}
         {scope && (
           <>
             <strong>{scope.workspace}</strong>
@@ -302,7 +325,7 @@ export function ComputePermissionDialog({
           </>
         )}
         {change.kind === "access" && <p>{S.global}</p>}
-        {(scope || change.kind === "access") && (
+        {(limits || change.kind === "access") && (
           <fieldset
             className="compute-options"
             disabled={writer.busy || !!stale || writer.failed}
@@ -330,14 +353,14 @@ export function ComputePermissionDialog({
               label={S.external}
               rule={external}
               onChange={setExternal}
-              scope={!!scope}
+              allowLabel={allowLabel}
             />
-            {(scope || automatic) && (
+            {(limits || automatic) && (
               <Rule
-                label={scope ? S.paid : S.autoPaid}
+                label={limits ? S.paid : S.autoPaid}
                 rule={paid}
                 onChange={setPaid}
-                scope={!!scope}
+                allowLabel={allowLabel}
               />
             )}
             {automatic && (
@@ -354,7 +377,7 @@ export function ComputePermissionDialog({
                 <small>{S.priorityHint}</small>
               </label>
             )}
-            {!scope && external !== "allow" && <p>{S.restricted}</p>}
+            {!limits && external !== "allow" && <p>{S.restricted}</p>}
             {automatic && paid === "allow" && <p>{S.automaticCost}</p>}
           </fieldset>
         )}

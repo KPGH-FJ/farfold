@@ -287,6 +287,30 @@ async fn perform(
     }
 }
 
+fn model_test_configuration(
+    store: &MetaStore,
+    source: &ApiSource,
+    read: impl FnOnce() -> Result<ApiConfiguration, String>,
+) -> Result<ApiConfiguration, String> {
+    let service = match source {
+        ApiSource::Saved { id, .. } => Some(id.as_str()),
+        ApiSource::Draft { input, .. } => input.id.as_deref(),
+    };
+    let review = || {
+        store.with_setting(MetaStore::RESOURCE_POLICY, |raw| {
+            crate::compute::policy::model_test_revision(raw, service)
+        })
+    };
+    // A vault prompt can outlive a change of policy. Never hold the
+    // metadata lock across it and never try another key or a second request.
+    let before = review()?;
+    let config = read()?;
+    if before != review()? {
+        return Err("未发送测试。使用范围已更改，请重新核对。".into());
+    }
+    Ok(config)
+}
+
 async fn execute(store: MetaStore, input: ApiInput, test: bool) -> Result<ApiResult, String> {
     let model = if test {
         Some(
@@ -304,7 +328,13 @@ async fn execute(store: MetaStore, input: ApiInput, test: bool) -> Result<ApiRes
                 // Keychain is synchronous. A cancelled caller must not release
                 // the request slot while this worker still owns the operation.
                 let _job = job;
-                input.source.configuration(store)
+                let read = || input.source.configuration(store);
+                if test {
+                    model_test_configuration(store, &input.source, read)
+                } else {
+                    // Listing models does not submit a prompt.
+                    read()
+                }
             })
             .await?;
         perform(config, model).await

@@ -25,7 +25,7 @@ G2 [十个场景](#共用基础设施)有分项证据（含原正式首发、同
 
 ### NEW-32
 
-G3 [资源、聚合和分发](specs/compute-resources.md)已在本地接回[兼容路径](../src-tauri/src/compute/paths.rs)、[权限与额度](../src-tauri/src/compute/resources/tests.rs)以及[原服务绑定](../src-tauri/src/acp_client/compute_dispatch/tests.rs)。[三组合成进程](../src-tauri/src/acp_client/compute_dispatch/preparation/tests/peer/distribution.rs)已核复用、撤权与原对话续做，真实来源与三组交付仍缺。历史 [OpenCode 使用 MiMo、Goose 使用 OpenRouter](evidence/2026-11-17-cycle12-stop-delivery-approval/README.md)及 [Goose 使用 MiMo](evidence/2026-11-22-cycle12-sdk-and-goose-isolation/README.md)可供查证。后者在原登记 1.59.1 可首答和冷续答，未独立核实外部账单。相同服务名不能证明同一份权益、配置一次、授权复用或费用归属。先核[三组配置身份](development-delivery.md#合并取证)和可观察条件，不指定必须使用的厂家。
+G3 [资源、聚合和分发](specs/compute-resources.md)已在本地接回[兼容路径](../src-tauri/src/compute/paths.rs)、[权限与额度](../src-tauri/src/compute/resources/tests.rs)以及[原服务绑定](../src-tauri/src/acp_client/compute_dispatch/tests.rs)。[三组合成进程](../src-tauri/src/acp_client/compute_dispatch/preparation/tests/peer/distribution.rs)已核复用、撤权与原对话续做。[全局费用与材料限制](../src-tauri/src/compute/resources/tests.rs)与文件夹、服务和本次要求共同生效。已在本地进程核提交前撤回，真实来源与三组交付仍缺。历史 [OpenCode 使用 MiMo、Goose 使用 OpenRouter](evidence/2026-11-17-cycle12-stop-delivery-approval/README.md)及 [Goose 使用 MiMo](evidence/2026-11-22-cycle12-sdk-and-goose-isolation/README.md)可供查证。后者在原登记 1.59.1 可首答和冷续答，未独立核实外部账单。相同服务名不能证明同一份权益、配置一次、授权复用或费用归属。先核[三组配置身份](development-delivery.md#合并取证)和可观察条件，不指定必须使用的厂家。
 <!-- /task-current -->
 
 <!-- task-current: NEW-33 -->

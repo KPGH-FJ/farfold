@@ -4,7 +4,7 @@ import {
   getComputeResources,
   subscribeComputeChanges,
   type ComputePath,
-  type ComputeScope,
+  type ComputeLimits,
   type ComputeSnapshot,
   type ComputeRule,
 } from "../runtime/compute";
@@ -59,7 +59,7 @@ type Choice = Target &
     returnFocusWhen: () => boolean;
   };
 
-type Rules = Pick<ComputeScope, "paid" | "external">;
+type Rules = ComputeLimits;
 const unrestricted: Rules = { paid: "allow", external: "allow" };
 function stricter(a: ComputeRule, b: ComputeRule): ComputeRule {
   if (a === "deny" || b === "deny") return "deny";
@@ -90,13 +90,16 @@ function folderParts(value: string) {
 }
 
 export function computeFolderRules(
-  scopes: ComputeScope[],
+  snapshot: ComputeSnapshot | undefined,
   cwd?: string | null,
 ) {
-  if (cwd == null) return unrestricted;
+  if (!snapshot) return null;
+  const { global = unrestricted, scopes } = snapshot;
+  if (!global || !validRules(global)) return null;
+  if (cwd == null) return global;
   const location = folderParts(cwd);
   if (!location) return null;
-  let { paid, external } = unrestricted;
+  let { paid, external } = global;
   for (const scope of scopes) {
     const parts = folderParts(scope.workspace);
     if (!parts || !validRules(scope)) return null;
@@ -222,7 +225,7 @@ export function consentTarget(
     path,
     services,
     agents,
-    computeFolderRules(snapshot.scopes, request.cwd),
+    computeFolderRules(snapshot, request.cwd),
     request.manual,
   );
   if (!usable || !rules || !agent) return null;
