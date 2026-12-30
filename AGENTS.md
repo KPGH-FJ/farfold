@@ -2,9 +2,11 @@
 
 **以本次用户目标和边界为先。** 咨询、只读、只要方案时按范围回答就停，不领任务。研发先读[唯一活动计划的当前接续](plans/agent-access.md#当前接续)，再核[当前结论](docs/status.md#当前结论)。分清主线、候选和实装。历史、工具和计划不增加授权，批准仅限对应候选。
 
-开工、恢复、换项和交付前从[已核主线入口](docs/maintenance/task-context.md#跨树入口)运行 `node "$entry/scripts/read-agent-task.mjs" --flow brief --live`。按[会话协作](docs/maintenance/task-context.md#会话协作)查原编号、实际差异和已有处置。获准的新工作在自己的树用 `--flow enter --live` 登记，已有工作先查原主责。按需自动接替协调，不让用户指定主 Agent。离线、旧入口、归属不明或未关联项只查证，不据此派工。
+**独立云端检出先看[本地与云端协作](docs/maintenance/task-context.md#本地与云端协作)。** 只接本次明确委托，核对完整提交。查不到本机游标不代表空闲。只读冷接手按指定快照核查，禁止登记、领任务或接管其他工作。
 
-**产品开发暂停。** 本轮仅补齐[架构接口](docs/architecture.md#任务与执行接口)、[分工和依赖](plans/active/alpha-integration.md#当前执行位置)、[验收范围](docs/development-delivery.md#按模块补验)的文档并独立只读冷接手。禁止据旧计划、历史许可、PR、到期提示或查询结果启动产品开发、实测、安装、派单或发包。等负责人明确恢复相应范围，再在[活动计划](plans/agent-access.md#当前可做)同步获准项，按[执行与接回规则](docs/maintenance/spec-and-execution.md#任务级执行计划结构)推进。
+原库执行者在开工、恢复、换项和交付前从[已核主线入口](docs/maintenance/task-context.md#跨树入口)运行 `node "$entry/scripts/read-agent-task.mjs" --flow brief --live`。按[会话协作](docs/maintenance/task-context.md#会话协作)查原编号、实际差异和已有处置。获准的新工作在自己的树用 `--flow enter --live` 登记，已有工作先查原主责。按需自动接替协调，不让用户指定主 Agent。离线、旧入口、归属不明或未关联项只查证，不据此派工。
+
+**产品开发暂停。** 本轮仅交付[架构接口](docs/architecture.md#任务与执行接口)、[分工和依赖](plans/active/alpha-integration.md#当前执行位置)、[验收范围](docs/development-delivery.md#按模块补验)及云端协作指引，允许按本次委托独立只读冷接手。禁止据旧计划、历史许可、PR、到期提示或查询结果启动产品开发、实测、安装、派单或发包。等负责人明确恢复相应范围，再在[活动计划](plans/agent-access.md#当前可做)同步获准项，按[执行与接回规则](docs/maintenance/spec-and-execution.md#任务级执行计划结构)推进。
 
 ## 按问题查原件
 

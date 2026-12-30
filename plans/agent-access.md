@@ -2,7 +2,7 @@
 
 ## 当前接续
 
-**产品开发暂停。** 当前限架构、[四个开发 Agent 的分工与依赖](active/alpha-integration.md#当前执行位置)、[验收范围](../docs/development-delivery.md#按模块补验)的文档交接和独立只读冷接手。核[状态](../docs/status.md#当前结论)、[原要求](../docs/agent-access-requirements.md)及[权限](../AGENTS.md#当前有效的授权与限制)。不开发、不派测、不实发、不安装。
+**产品开发暂停。** 当前限架构、[四个开发 Agent 的分工与依赖](active/alpha-integration.md#当前执行位置)、[验收范围](../docs/development-delivery.md#按模块补验)及[本地与云端协作](../docs/maintenance/task-context.md#本地与云端协作)指引的交付与独立只读冷接手。核[状态](../docs/status.md#当前结论)、[原要求](../docs/agent-access-requirements.md)及[权限](../AGENTS.md#当前有效的授权与限制)。不开发、不派测、不实发、不安装。
 
 ## 当前可做
 

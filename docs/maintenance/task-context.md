@@ -30,6 +30,40 @@
 | “刚才似乎重复发了，先停。”     | 保护原稿和回执，暂停相关动作。查原始终态，结果不明不重发。                         |
 | “换个会话继续昨天的工作。”     | 查原主责、实际工作树和未完步骤。只接可移交部分，复用有效证据。                     |
 
+### 本地与云端协作
+
+**同一跨机任务由一名本地主责派工。** 同库工作树以 [Git 公共目录](../../scripts/task-intake.mjs)协调，独立克隆各有游标。主责在原库按[前台分工](#前台分工)查重、登记和核独占。云端不初始化游标，不执行 `enter`、`claim`、`adopt` 或唤醒。跨机委托不转移主责、发布权或账号许可。
+
+1. **派出。** 用[原任务的六问](spec-and-execution.md#从目标到单项交付)，带上已有动作与版次、仓库、可取引用和完整提交、依赖、唯一写入范围、允许的检查与停点。只交可公开材料或获准的合成样本，不带本机草稿、私有游标、密钥或真实会话。冷接手另开空白会话，只给定位信息、边界和验收问题，不提示答案。
+2. **执行。** 先核来源、HEAD、源码树与工作区差异。指定候选按[跨树入口](#跨树入口)查候选原件，不从旧主线猜测新增任务。引用不可达、版本不符、材料缺失或权限不明，报告具体缺口，停受影响步骤。只读快照只查资料和获准的隔离工程检查，不启动写入流程。代码写入另需明确授权，仍须通过原[启动与公开检查](../development-delivery.md#公开前检查与任务收尾)，没有就绪条件就交回主责。
+3. **交回。** 在原任务记会话与轮次、实际提交和树、检出范围、工具版本、命令和退出状态、覆盖与缺口。获准改动另附完整差异及摘要。原始结果由主责及时收回并[复核适用性](../development-delivery.md#云端结果的复核)。主责通过完成事件接回，超时或断线先查原会话终态，不重复派发。需要续查时核工作区仍在且输入未变。受限记录只在本机保留，不能把临时云工作区当长期证据库。
+
+**云端只读环境。** 已有干净、匹配的完整检出可直接用。空工作区可先从指定提交的仓库页面读入口。大仓库按需检出时，仅在新的空目录下执行以下示例。由主责提供本库分支名 `branch` 和预期完整提交 `head`，不要在已有工作树套用。
+
+```sh
+(
+  set -eu
+  git clone --depth 1 --filter=blob:none --no-tags --single-branch --no-checkout \
+    --branch "${branch:?}" https://github.com/KPGH-FJ/farfold.git farfold
+  cd farfold
+  test "$(git rev-parse HEAD)" = "${head:?}"
+  git sparse-checkout set --no-cone --stdin <<'PATHS'
+/*
+!/output/
+!/docs/evidence/**/*.*
+/docs/evidence/**/*.md
+/docs/evidence/**/*.json
+PATHS
+  git checkout --detach "$head"
+  git rev-parse HEAD 'HEAD^{tree}'
+  git status --short
+)
+```
+
+子命令失败即停。进入新检出后确认提交未变且工作区干净。只用已审来源的工具。先读 [AGENTS.md](../../AGENTS.md)、活动计划和状态，按[原编号](../README.md#原要求与证据)加 `--read-only` 查询。未安装依赖时可直接用 `node scripts/read-agent-task.mjs NEW-33 --package A,B,C,F,G,K --read-only`。按需运行 `node scripts/check-project-docs.mjs` 与 `node scripts/acceptance-index.mjs --axis paths`。不可整体排除证据目录，类型检查也会引用 JSON。缺原件或父提交时从同一来源补齐所需对象，必要时回完整检出。不得填空、跳过失败或用浅历史代替完整范围核对。
+
+需要工程依赖时对齐 [CI 的 Node](../../.github/workflows/delivery.yml) 和 [pnpm 锁定版](../../package.json)。在隔离目录可用 `corepack pnpm install --frozen-lockfile --ignore-scripts` 做受控检查，记录与常规 CI 的差异。沿用已有网络与证书策略，缓存只按本次实测认定。Linux 可跑选定的脚本、组件测试、类型检查与 Web 构建。[桌面构建](../../src-tauri/build.rs)和真实体验回到对应的 macOS、Windows 环境。
+
 ### 日常入口
 
 按[跨树入口](#跨树入口)选已审的主线检出 `entry`，在本任务独立工作树根调用。新对话、恢复、切换任务和交付前读一次摘要。先识别原目标，核原件、其他树未提交的工作及独占资源。计划没关联的 PR 先查证，不能依标题或文件名判为同一任务。已有入口的工作仍归原执行者。下列命令由 Agent 执行。
