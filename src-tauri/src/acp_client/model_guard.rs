@@ -561,15 +561,24 @@ impl ConfigStore {
         self.agent_id == super::service_config::goose::AGENT_ID && self.expected_model.is_some()
     }
 
-    pub(crate) fn validate_goose_provider(&self, options: Option<&Value>) -> Result<(), String> {
+    pub(crate) fn validate_provider(&self, options: Option<&Value>) -> Result<(), String> {
         if self.is_goose_relay() {
-            super::service_config::goose::validate_provider(options)?;
+            return super::service_config::goose::validate_provider(options);
+        }
+        if let Some(super::service_connection::ServiceRecord::Configured { identity, .. }) =
+            &self.service_record
+            && matches!(self.agent_id.as_str(), "codex" | "opencode")
+        {
+            super::service_config::check_provider_echo(identity, options)?;
         }
         Ok(())
     }
 
     pub(crate) fn protects_provider_option(&self, id: &str) -> bool {
         self.is_goose_relay() && id == super::service_config::goose::PROVIDER_OPTION
+            || self.expected_model.is_some()
+                && matches!(self.agent_id.as_str(), "codex" | "opencode")
+                && super::service_config::provider_option(id)
     }
     pub(crate) fn record_with_source(&self, mut value: Value) -> Result<Value, String> {
         if let Some(service) = &self.service_record {

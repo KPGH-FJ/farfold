@@ -13,7 +13,6 @@ use crate::acp_client::{
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tokio::time::{Instant, timeout};
 
-const MODEL: &str = "provider/same-model";
 const PEER: &str = r#"
 import json,sys
 from pathlib import Path
@@ -32,6 +31,9 @@ for line in sys.stdin:
   respond(m,{"protocolVersion":1,"agentCapabilities":{"loadSession":True},"authMethods":[]})
  elif method=="session/new":
   respond(m,{"sessionId":sid,"configOptions":config})
+ elif method=="session/load":
+  record("loaded "+m["params"]["sessionId"])
+  respond(m,{"configOptions":config})
  elif method=="session/prompt":
   p=m["params"]
   record(p["sessionId"]+" "+p["prompt"][0]["text"])
@@ -44,7 +46,11 @@ fn register_peer(f: &Fixture) {
     f.store.remove_agent(A).unwrap();
     agent.command = crate::platform_tests::python();
     let file = f.cwd.join("peer.py");
-    std::fs::write(&file, PEER).unwrap();
+    std::fs::write(
+        &file,
+        PEER.replace("provider/same-model", &context(f).model_id),
+    )
+    .unwrap();
     agent.args = vec![
         "-u".into(),
         file.to_string_lossy().into_owned(),
@@ -54,10 +60,11 @@ fn register_peer(f: &Fixture) {
 }
 fn context(f: &Fixture) -> ServiceContext {
     let (identity, revision) = f.launch("X");
+    let provider = crate::acp_client::service_config::provider_id(&identity);
     ServiceContext {
+        model_id: format!("{provider}/{}", identity.model),
         identity,
         revision,
-        model_id: MODEL.into(),
     }
 }
 async fn open(
@@ -65,17 +72,33 @@ async fn open(
     m: &AcpManager,
     guard: Option<Arc<Prepared>>,
 ) -> (String, Arc<AtomicUsize>) {
+    reopen(f, m, guard, None).await
+}
+
+async fn reopen(
+    f: &Fixture,
+    m: &AcpManager,
+    guard: Option<Arc<Prepared>>,
+    previous: Option<(&str, Value)>,
+) -> (String, Arc<AtomicUsize>) {
     let row = f.row(A);
     let mut service = Some(f.selection(A, "X"));
     if let Some(g) = guard.as_ref() {
         g.open(&f.store, &row, &f.cwd, service.as_ref().unwrap())
             .unwrap();
     }
+    let id = previous.as_ref().map(|(id, _)| id.to_string());
+    let mut recorded_config = previous.map(|(_, v)| v);
+    let recorded =
+        crate::acp_client::service_connection::recorded_service(recorded_config.as_ref()).unwrap();
+    let previous_binding =
+        dispatch::restore(&f.store, &row, &f.cwd, recorded.as_ref(), &mut service).unwrap();
     let launch = before_launch(&f.store, &row, &f.cwd, &mut service, guard)
         .unwrap()
         .unwrap();
     let context = context(f);
-    let record = ServiceRecord::configured(context.identity.clone());
+    assert!(previous_binding.is_none_or(|binding| binding == launch.binding));
+    let record = recorded.unwrap_or_else(|| ServiceRecord::configured(context.identity.clone()));
     m.connect_launch_owned(
         &row,
         &f.cwd,
@@ -99,7 +122,13 @@ async fn open(
     .unwrap();
     let connection = m.lock().unwrap().values().next().unwrap().clone();
     assert!(connection.life.resource.set(Arc::new(launch)).is_ok());
-    let record = dispatch::bind_record(&f.store, &connection, Some(record)).unwrap();
+    let record = dispatch::bind_record(
+        &f.store,
+        &connection,
+        Some(record),
+        recorded_config.as_mut(),
+    )
+    .unwrap();
     let (result, receive) = tokio::sync::oneshot::channel();
     let ended = Arc::new(AtomicUsize::new(0));
     let sink = ended.clone();
@@ -107,16 +136,16 @@ async fn open(
         .send(ManagerCommand::OpenSession {
             fork_owned: false,
             purpose: OpenPurpose::Conversation,
-            native_session_id: None,
+            native_session_id: id,
             preview_token: None,
             opening_token: None,
-            recorded_config: None,
+            recorded_config,
             config_store: Box::new(ConfigStore {
                 store: f.store.clone(),
                 agent_id: A.into(),
                 cwd: f.cwd.to_string_lossy().into(),
                 service_record: record,
-                expected_model: Some(MODEL.into()),
+                expected_model: Some(connection.service.as_ref().unwrap().model_id.clone()),
                 verified_permission_option: false,
             }),
             config_options: vec![],
@@ -131,7 +160,12 @@ async fn open(
         })
         .unwrap();
     let opened = receive.await.unwrap().unwrap().accept().unwrap();
-    dispatch::observe_settings(&f.store, &connection, &opened.config_check);
+    assert_eq!(
+        opened.config_check.status, "ready",
+        "{:?}",
+        opened.config_check
+    );
+    dispatch::observe_settings(&f.store, A, &connection, &opened.config_check);
     (opened.session_id, ended)
 }
 async fn submit(
@@ -327,6 +361,7 @@ async fn conflicting_connected_settings_retire_only_the_proved_transport() {
     conflict["choices"][0]["value"] = json!("another/same-model");
     dispatch::observe_settings(
         &f.store,
+        A,
         &connection,
         &crate::acp_client::model_guard::ConfigCheck {
             status: "ready",
@@ -341,6 +376,132 @@ async fn conflicting_connected_settings_retire_only_the_proved_transport() {
     assert!(
         plan.open(&f.store, &f.row(A), &f.cwd, &plan.service)
             .is_err()
+    );
+    m.disconnect(A, &f.cwd).await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn same_source_cold_open_accepts_a_pre_binding_api_history_and_a_proved_rotation() {
+    for rotate in [false, true] {
+        let f = Fixture::new();
+        register_peer(&f);
+        let m = manager(&f);
+        if rotate {
+            resources::observe(&f.store, f.fact(A, "X")).unwrap();
+            f.grant(A, "X", Access::Manual);
+        }
+        let (session, ended) = open(&f, &m, None).await;
+        submit(&f, &m, &session, None, "original", false)
+            .await
+            .unwrap();
+        until_end(&ended, 1).await;
+        m.disconnect(A, &f.cwd).await.unwrap();
+        let mut saved = f
+            .store
+            .list_sessions()
+            .unwrap()
+            .into_iter()
+            .find(|row| row.native_session_id.as_deref() == Some(&session))
+            .unwrap();
+        let settings = saved.config_options.as_mut().unwrap();
+        assert_eq!(settings["_farfoldConfig"], 2);
+        if rotate {
+            let mut entries = f
+                .store
+                .get_setting(crate::credentials::SETTING)
+                .unwrap()
+                .unwrap();
+            entries[0]["retired"] = json!([entries[0]["secretRef"].clone()]);
+            entries[0]["secretRef"] = json!("different");
+            f.store
+                .set_setting(crate::credentials::SETTING, &entries)
+                .unwrap();
+            let fact = f.fact(A, "X");
+            resources::observe(&f.store, fact).unwrap();
+            f.grant(A, "X", Access::Manual);
+        } else {
+            assert!(
+                settings["_farfoldService"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("binding")
+                    .is_some()
+            );
+        }
+        f.store.upsert_session(&saved).unwrap();
+        let before = saved.config_options.clone().unwrap();
+        let (resumed, ended) = reopen(&f, &m, None, Some((&session, before.clone()))).await;
+        assert_eq!(session, resumed);
+        submit(&f, &m, &resumed, None, "after restart", false)
+            .await
+            .unwrap();
+        until_end(&ended, 1).await;
+        m.disconnect(A, &f.cwd).await.unwrap();
+        let after = f
+            .store
+            .get_session(&saved.id)
+            .unwrap()
+            .unwrap()
+            .config_options
+            .unwrap();
+        assert_eq!(after["choices"], before["choices"]);
+        let source = &after["_farfoldService"];
+        assert_eq!(source["identity"], before["_farfoldService"]["identity"]);
+        assert_eq!(
+            source["binding"]["revision"],
+            f.selection(A, "X").revision.unwrap()
+        );
+        if rotate {
+            assert_eq!(
+                source["binding"]["payer"],
+                before["_farfoldService"]["binding"]["payer"]
+            );
+        }
+        let events = std::fs::read_to_string(f.cwd.join("seen")).unwrap();
+        assert_eq!(
+            events.lines().collect::<Vec<_>>(),
+            [
+                "opened",
+                "selected-1 original",
+                "opened",
+                "loaded selected-1",
+                "selected-1 after restart"
+            ]
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn bare_model_echo_from_a_different_transport_never_confirms_a_provider() {
+    let f = Fixture::new();
+    register_peer(&f);
+    let m = manager(&f);
+    resources::observe(&f.store, f.fact(A, "X")).unwrap();
+    f.rank(A, "X", 1);
+    f.enable(true);
+    let (session, ended) = open(&f, &m, None).await;
+    submit(&f, &m, &session, None, "first", false)
+        .await
+        .unwrap();
+    until_end(&ended, 1).await;
+    assert!(f.get(A, "X").text_confirmed);
+    let mut connection = m.session_connection(A, &f.cwd, &session).unwrap();
+    connection.service.as_mut().unwrap().model_id = "same-model".into();
+    let unqualified = crate::acp_client::model_guard::ConfigCheck {
+        status: "ready",
+        issues: vec![],
+        current: current(),
+        protected_ids: vec![],
+        explicit_model_apply: false,
+    };
+    dispatch::observe_settings(&f.store, A, &connection, &unqualified);
+    let path = f.get(A, "X");
+    assert!(path.source_verified && !path.automatic_eligible && !path.text_confirmed);
+    assert!(
+        f.permit(A, "X", false, "manual")
+            .unwrap()
+            .settings
+            .is_empty()
     );
     m.disconnect(A, &f.cwd).await.unwrap();
 }

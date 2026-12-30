@@ -484,7 +484,7 @@ pub async fn session_open(
     } else {
         None
     };
-    super::compute_dispatch::observe_settings(&store, &connection, &opened.config_check);
+    super::compute_dispatch::observe_settings(&store, &row.id, &connection, &opened.config_check);
     let source = connection.service;
     let cwd_string = cwd.to_string_lossy().into_owned();
     if resumed {

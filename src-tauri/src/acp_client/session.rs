@@ -647,7 +647,7 @@ impl AcpManager {
                 return Err("此对话已打开，请返回正在查看的对话".into());
             }
         }
-        let recorded_config = if let Some(id) = &native_session_id {
+        let mut recorded_config = if let Some(id) = &native_session_id {
             let sdk_agent = super::recipes::public_sdk_package(agent).is_some();
             let scope = (
                 agent.id.clone(),
@@ -786,8 +786,12 @@ impl AcpManager {
             recorded
         };
         let (result_tx, result_rx) = oneshot::channel();
-        let service_record =
-            super::compute_dispatch::bind_record(store, &command_tx, service_record)?;
+        let service_record = super::compute_dispatch::bind_record(
+            store,
+            &command_tx,
+            service_record,
+            recorded_config.as_mut(),
+        )?;
         let _history_delivery = history.clone();
         command_tx.send_reserved_with_history(
             ManagerCommand::OpenSession {

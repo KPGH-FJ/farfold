@@ -182,7 +182,7 @@ pub(super) async fn send(
         (ctx.events)(serde_json::json!({"kind":"serviceUnavailable","message":error}));
         "SERVICE_UNAVAILABLE"
     })?;
-    config_store.validate_goose_provider(configuration.modern_options())?;
+    config_store.validate_provider(configuration.modern_options())?;
     let source_model_ok = config_store
         .expected_model
         .as_ref()
@@ -254,7 +254,7 @@ pub(super) async fn send(
         opening,
         mutation,
     );
-    config_store.validate_goose_provider(configuration.modern_options())?;
+    config_store.validate_provider(configuration.modern_options())?;
     if ctx.compactions.busy() {
         return Err("上下文整理尚未结束，请等待明确结果".into());
     }

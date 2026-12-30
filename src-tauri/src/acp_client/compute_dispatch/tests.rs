@@ -135,3 +135,26 @@ fn a_new_usage_reading_cannot_supply_a_missing_payer_to_a_conversation() {
     resources::invalidate(&f.store, "X", selected.revision.as_deref().unwrap()).unwrap();
     assert!(!restore_with(Some(fresh.binding)));
 }
+
+#[test]
+fn bare_model_is_not_a_provider_receipt_for_responses_or_cli() {
+    use crate::acp_client::service_config::{copilot, goose, provider_id};
+    let mut service = ServiceContext {
+        identity: ServiceIdentity {
+            id: "synthetic".into(),
+            model: "same".into(),
+            fingerprint: "source".into(),
+        },
+        revision: "current".into(),
+        model_id: "same".into(),
+    };
+    for agent in ["codex", "opencode", copilot::AGENT_ID] {
+        assert!(!proves_provider(agent, &service, false));
+    }
+    assert!(proves_provider(goose::AGENT_ID, &service, false));
+    assert!(proves_provider(copilot::AGENT_ID, &service, true));
+    service.model_id = format!("{}/same", provider_id(&service.identity));
+    assert!(proves_provider("opencode", &service, false));
+    service.identity.fingerprint = "other".into();
+    assert!(!proves_provider("opencode", &service, false));
+}

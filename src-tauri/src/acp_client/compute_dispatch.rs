@@ -221,7 +221,13 @@ pub(super) fn bind_record(
     store: &MetaStore,
     connection: &ManagedConnection,
     mut record: Option<ServiceRecord>,
+    recorded_config: Option<&mut Value>,
 ) -> Result<Option<ServiceRecord>, String> {
+    if recorded_config.is_some()
+        && super::service_connection::recorded_service(recorded_config.as_deref())? != record
+    {
+        return Err(CHANGED.into());
+    }
     if let Some(ServiceRecord::Configured {
         identity, binding, ..
     }) = record.as_mut()
@@ -239,6 +245,20 @@ pub(super) fn bind_record(
                 .is_some_and(|payer| Some(payer) != launch.binding.payer.as_ref())
         {
             return Err(CHANGED.into());
+        }
+        // Plan::new compares the full in-memory source. A version 2
+        // record can predate bindings, or carry the old revision after
+        // a proved same-payer rotation. Keep every other field untouched.
+        // This is a local copy. Opening alone never overwrites the index.
+        if let Some(value) = recorded_config
+            && value["_farfoldConfig"] == 2
+        {
+            if binding.as_ref().and_then(|old| old.payer.as_ref()) != launch.binding.payer.as_ref()
+            {
+                return Err(CHANGED.into());
+            }
+            value["_farfoldService"]["binding"] =
+                serde_json::to_value(&launch.binding).map_err(|_| CHANGED)?;
         }
         *binding = Some(launch.binding.clone());
     }
@@ -338,6 +358,11 @@ pub(super) fn check(
                 resources::authorize(store, &row, &selected, input.cwd, false, input.token)?
             };
             launch.check(&permit)?;
+            if permit.automatic()
+                && !proves_provider(input.agent, service, actual.copilot_sdk_origin.is_some())
+            {
+                return Err(CHANGED.into());
+            }
             Some(permit)
         }
         None => {
@@ -490,8 +515,31 @@ impl Drop for Reply {
     }
 }
 
+// A bare model ID can be echoed by multiple providers. Only the
+// qualified OpenCode model, or a scoped transport with an independent
+// provider guard, can establish a route for automatic text selection.
+fn proves_provider(agent: &str, service: &ServiceContext, sdk: bool) -> bool {
+    use super::service_config::{copilot, goose, provider_id};
+    match agent {
+        "opencode" => {
+            service.model_id
+                == format!(
+                    "{}/{}",
+                    provider_id(&service.identity),
+                    service.identity.model
+                )
+        }
+        // The relay and its fixed provider are checked on open and again
+        // immediately before handoff. The CLI has no SDK origin.
+        goose::AGENT_ID => service.model_id == service.identity.model,
+        copilot::AGENT_ID => sdk && service.model_id == service.identity.model,
+        _ => false,
+    }
+}
+
 pub(super) fn observe_settings(
     store: &MetaStore,
+    agent: &str,
     connection: &ManagedConnection,
     check: &super::model_guard::ConfigCheck,
 ) {
@@ -505,6 +553,7 @@ pub(super) fn observe_settings(
         return;
     };
     if check.status == "ready"
+        && proves_provider(agent, service, connection.copilot_sdk_origin.is_some())
         && selection(service, resource.binding.revision.clone(), &check.current)
             .is_ok_and(|selected| selected.model == service.identity.model)
     {

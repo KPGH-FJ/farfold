@@ -453,7 +453,7 @@ pub(crate) async fn open_session_on_connection(
         configuration.mark_loaded();
     }
     let mut config_state = configuration.options();
-    config_store.validate_goose_provider(configuration.modern_options())?;
+    config_store.validate_provider(configuration.modern_options())?;
     if config_options
         .iter()
         .any(|(id, _)| config_store.protects_provider_option(id))
@@ -600,7 +600,7 @@ pub(crate) async fn open_session_on_connection(
             model_guard.change_unknown();
         }
     }
-    config_store.validate_goose_provider(configuration.modern_options())?;
+    config_store.validate_provider(configuration.modern_options())?;
     let prompt_snapshot = Arc::new(Mutex::new(model_guard.current_value()));
     let events = super::super::active_prompt::observed_sink(events, prompt_snapshot.clone());
     let (ready_tx, ready_rx) = oneshot::channel();

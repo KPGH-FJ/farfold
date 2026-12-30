@@ -132,6 +132,47 @@ fn validate_selected_model(expected: &str, options: &Value) -> Result<(), String
     Ok(())
 }
 
+fn provider_suffix(identity: &crate::credentials::ServiceIdentity) -> String {
+    let mut digest = Sha256::new();
+    digest.update(identity.id.as_bytes());
+    digest.update([0]);
+    digest.update(identity.fingerprint.as_bytes());
+    digest
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+pub(super) fn provider_id(identity: &crate::credentials::ServiceIdentity) -> String {
+    format!("farfold_{}", provider_suffix(identity))
+}
+
+pub(super) fn provider_option(id: &str) -> bool {
+    matches!(id, "provider" | "model_provider" | "modelProvider")
+}
+
+/// Older adapters do not echo a separate provider. Absence is never
+/// positive evidence. An explicit contradiction blocks even manual use.
+pub(super) fn check_provider_echo(
+    identity: &crate::credentials::ServiceIdentity,
+    options: Option<&Value>,
+) -> Result<(), String> {
+    let mut entries = options
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|o| o["id"].as_str().is_some_and(provider_option));
+    if let Some(option) = entries.next()
+        && (entries.next().is_some()
+            || option["type"] != "select"
+            || option["currentValue"] != provider_id(identity))
+    {
+        return Err("Agent 当前使用的服务与所选 API 不一致，请核对后重新连接".into());
+    }
+    Ok(())
+}
+
 /// Return only additions/replacements to the inherited process environment.
 /// Existing inline configuration is preserved except for the explicit model
 /// selection and an independent Farfold-owned provider entry.
@@ -190,15 +231,7 @@ fn compile_with_names(
     }
     // A URL/API identity change gives a different provider and env name. Never
     // reuse a user provider ID or derive identity from a display name.
-    let mut digest = Sha256::new();
-    digest.update(service.identity.id.as_bytes());
-    digest.update([0]);
-    digest.update(service.identity.fingerprint.as_bytes());
-    let suffix = digest
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect::<String>();
+    let suffix = provider_suffix(&service.identity);
     let provider_id = format!("farfold_{suffix}");
     let env_name = format!("FARFOLD_SERVICE_KEY_{}", suffix.to_uppercase());
     if names
@@ -384,6 +417,22 @@ mod tests {
     }
 
     #[test]
+    fn reported_provider_must_match_the_launch_and_be_unambiguous() {
+        let identity = service("responses").identity;
+        let id = provider_id(&identity);
+        let option = json!({"id":"model_provider","type":"select","currentValue":id});
+        assert!(check_provider_echo(&identity, None).is_ok());
+        assert!(check_provider_echo(&identity, Some(&json!([option]))).is_ok());
+        for options in [
+            json!([option, option]),
+            json!([{"id":"provider","currentValue":id}]),
+            json!([{"id":"modelProvider","type":"select","currentValue":"other"}]),
+        ] {
+            assert!(check_provider_echo(&identity, Some(&options)).is_err());
+        }
+    }
+
+    #[test]
     fn codex_retains_user_settings_but_selects_independent_provider_and_env_key() {
         let inherited = HashMap::from([(
             "CODEX_CONFIG".into(),
@@ -559,10 +608,7 @@ mod tests {
         for (pointer, value) in [
             ("/options/baseURL", json!("https://other.test/v1")),
             ("/options/authToken", json!("different-fixture-token")),
-            (
-                "/options/headers",
-                json!({"X-Api-Key":"different-fixture-key"}),
-            ),
+            ("/options/headers", json!({"X-Api-Key":"sample"})),
             ("/models/custom-model/id", json!("other-api-model")),
             ("/models/custom-model/provider/npm", json!("@ai-sdk/openai")),
             (
