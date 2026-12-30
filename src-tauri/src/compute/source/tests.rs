@@ -755,3 +755,45 @@ fn account_layers_are_never_added_to_key_allowance_or_assumed_reconciled() {
     value["data"]["budgets"][0]["include_byok"] = json!(true);
     assert!(openrouter::report(&value, 86_399_000).is_none());
 }
+
+#[test]
+fn key_windows_follow_one_saved_credential_while_shared_windows_follow_the_issuer() {
+    let f = Fixture::new();
+    let first = selected(&f.all()).clone();
+    let mut data = capped();
+    for scope in [
+        "api_key",
+        "workspace_default_key",
+        "member",
+        "workspace_default_member",
+        "workspace",
+    ] {
+        let mut layer = data["data"]["budgets"][0].clone();
+        layer["scope"] = json!(scope);
+        if scope == "workspace" {
+            layer["budget_id"] = json!("workspace-budget");
+        } else {
+            layer["guardrail_id"] = json!("shared-guard");
+        }
+        data["data"]["budgets"].as_array_mut().unwrap().push(layer);
+    }
+    let report = openrouter::report(&data, 1_000).unwrap();
+    let x = report.fact(&first);
+    let mut other = first.clone();
+    other.agent_id = "second-agent".into();
+    other.model = "second-model".into();
+    assert_eq!(x.windows, report.fact(&other).windows);
+    other.service_id = "another".into();
+    for revision in [first.service_revision.clone(), "rotated".into()] {
+        other.service_revision = revision;
+        let independent = report.fact(&other);
+        assert_eq!(x.entitlement, independent.entitlement);
+        assert_eq!(x.billing_project, independent.billing_project);
+        assert_eq!(x.windows.len(), 6);
+        for (idx, (original, second)) in x.windows.iter().zip(independent.windows).enumerate() {
+            assert_eq!(original.pool == second.pool, idx >= 3, "layer {idx}");
+            assert!(!second.reconciled && second.bound.is_none());
+        }
+        other.service_id = first.service_id.clone();
+    }
+}

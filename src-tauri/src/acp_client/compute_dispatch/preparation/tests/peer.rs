@@ -902,3 +902,44 @@ async fn existing_agent_checks_explicit_exclusions_at_submission_without_a_manua
         "opened\n"
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_relay_retires_only_its_connection_before_the_next_prompt() {
+    let f = Fixture::new();
+    register_peer(&f);
+    let m = manager(&f);
+    let (session, _) = open(&f, &m, None).await;
+    let connection = m.session_connection(A, &f.cwd, &session).unwrap();
+    let launch = connection.life.resource.get().unwrap();
+    let failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    launch.watch_relay(failed.clone()).unwrap();
+    assert!(matches!(
+        manual_review(&f, &m, A, &session, "first"),
+        Ok(Response::Current { .. })
+    ));
+    failed.store(true, Ordering::Release);
+    let next = manual_review(&f, &m, A, &session, "after failure");
+    assert!(matches!(
+        next,
+        Ok(Response::Hold {
+            action: "reconnect"
+        })
+    ));
+    let mut submitted = false;
+    let result = dispatch::commit(Some(launch), None, None, || {
+        submitted = true;
+        Ok(())
+    });
+    assert!(result.is_err() && !submitted);
+    assert!(
+        offer(&f, &m, A, &session, (None, None), "not delivered", || ())
+            .await
+            .is_err()
+    );
+    assert!(!f.get(A, "X").paused);
+    m.disconnect(A, &f.cwd).await.unwrap();
+    assert_eq!(
+        std::fs::read_to_string(f.cwd.join("seen")).unwrap(),
+        "opened\n"
+    );
+}

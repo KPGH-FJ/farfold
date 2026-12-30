@@ -485,7 +485,11 @@ impl AcpManager {
                 .and_then(|p| p.relay.as_ref())
                 .or_else(|| copilot.as_ref().map(|(_, launch)| &launch.relay));
             if let Some(relay) = relay {
-                relay.observe_denial(store, &authority.service_id, &authority.binding.revision)?;
+                authority.watch_relay(relay.observe_denial(
+                    store,
+                    &authority.service_id,
+                    &authority.binding.revision,
+                )?)?;
             }
         }
         let key = ConnectionKey {

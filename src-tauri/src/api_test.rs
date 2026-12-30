@@ -93,6 +93,7 @@ fn http_error(code: u16) -> String {
     match code {
         300..=399 => "服务返回跳转，请核对基础地址；为保护密钥，本次没有跟随跳转".into(),
         401 => "服务未接受密钥，请在账号与服务中核实后再继续。".into(),
+        402 => "本次可用额度不足，请在账号与服务中核实后再继续。".into(),
         403 => "服务拒绝访问，请检查账号权限或模型权限".into(),
         404 => "服务未找到此接口或模型，请核对地址、接口格式和模型".into(),
         408 | 504 => "服务响应超时，请稍后重试".into(),
@@ -114,20 +115,28 @@ pub(crate) async fn response_json(mut response: reqwest::Response) -> Result<Val
     if !response.status().is_success() {
         return Err(http_error(response.status().as_u16()));
     }
+    let body = response_bytes(&mut response, BODY_LIMIT).await?;
+    serde_json::from_slice(&body).map_err(|_| "服务没有返回可识别的结果，请检查接口格式".into())
+}
+
+pub(crate) async fn response_bytes(
+    response: &mut reqwest::Response,
+    limit: usize,
+) -> Result<Vec<u8>, String> {
     if response
         .content_length()
-        .is_some_and(|size| size > BODY_LIMIT as u64)
+        .is_some_and(|size| size > limit as u64)
     {
         return Err("服务返回的内容过大，本次检查已停止".into());
     }
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(network_error)? {
-        if body.len().saturating_add(chunk.len()) > BODY_LIMIT {
+        if body.len().saturating_add(chunk.len()) > limit {
             return Err("服务返回的内容过大，本次检查已停止".into());
         }
         body.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&body).map_err(|_| "服务没有返回可识别的结果，请检查接口格式".into())
+    Ok(body)
 }
 
 fn request(
@@ -289,16 +298,17 @@ async fn complete(
     store: &MetaStore,
     config: &ApiConfiguration,
     model: Option<&str>,
-    response: reqwest::Response,
+    mut response: reqwest::Response,
 ) -> Result<(Vec<String>, Option<String>), String> {
-    // Act on the direct response before any body read or cancellation point.
-    // A body, timeout or local failure is not an upstream denial.
-    if matches!(response.status().as_u16(), 401 | 429)
-        && let Some((id, revision)) = &config.saved
+    if let Some((id, revision)) = &config.saved
+        && crate::compute::source::service_refused(&mut response).await
     {
         crate::compute::resources::suspend(store, id, revision)?;
+        if response.status() == reqwest::StatusCode::FORBIDDEN {
+            return Err("服务额度已用尽，请在账号与服务中核实后再继续。".into());
+        }
     }
-    if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
+    if matches!(response.status().as_u16(), 402 | 429)
         && let Some(seconds) = retry_seconds(&response, &config.secret)
     {
         return Err(format!(

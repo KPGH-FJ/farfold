@@ -370,6 +370,14 @@ pub(super) async fn send(
             "SERVICE_UNAVAILABLE"
         })?
         .map_err(|error| match error {
+            _ if resource_launch.is_some_and(|launch| launch.needs_reconnect()) => {
+                *service_revision_rejected = true;
+                (ctx.events)(serde_json::json!({
+                    "kind": "serviceUnavailable",
+                    "message": "服务连接已中断，请核对上次结果后重新连接。原内容已保留。"
+                }));
+                "SERVICE_UNAVAILABLE"
+            }
             super::super::history_admission::Failure::Timeout => "PROMPT_QUEUE_TIMEOUT",
             _ => "PROMPT_QUEUE_CANCELLED",
         })?;

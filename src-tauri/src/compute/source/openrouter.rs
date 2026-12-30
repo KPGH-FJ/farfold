@@ -10,12 +10,46 @@ use crate::{
     },
     credentials::digest,
 };
+use serde::Deserialize;
 use serde_json::Value;
 use std::collections::BTreeSet;
 
 const MAX_AGE: u64 = 5 * 60 * 1000;
 const DAY: u64 = 86_400_000;
 const SAFE_INTEGER: u64 = (1 << 53) - 1;
+
+// A 403 can also mean a regional or content restriction. Only the exact
+// upstream budget discriminator is authoritative. A duplicate field or
+// conflicting code fails deserialization or does not count as a denial.
+pub(super) fn budget_denied(body: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    struct Response {
+        error: Error,
+    }
+    #[derive(Deserialize)]
+    struct Error {
+        code: u16,
+        metadata: Metadata,
+    }
+    #[derive(Deserialize)]
+    struct Metadata {
+        limit_source: String,
+    }
+    serde_json::from_slice::<Response>(body).is_ok_and(|reply| {
+        reply.error.code == 403
+            && matches!(
+                reply.error.metadata.limit_source.as_str(),
+                "openrouter_guardrail_budget"
+                    | "openrouter_workspace_budget"
+                    | "openrouter_key_limit"
+            )
+    })
+}
+
+struct Budget {
+    window: Limit,
+    per_key: bool,
+}
 
 // Only opaque references survive parsing. In particular neither the label
 // (which may contain parts of a key) nor any user-supplied labels are read.
@@ -27,19 +61,33 @@ pub(super) struct Report {
     delivery_policy: Option<String>,
     expires: u64,
     usage: Usage,
-    budgets: Vec<Limit>,
+    budgets: Vec<Budget>,
     free_requests: Limit,
 }
 
 impl Report {
-    pub(super) fn windows(&self, model: &str) -> impl Iterator<Item = &Limit> {
-        self.budgets
-            .iter()
-            .chain(model.ends_with(":free").then_some(&self.free_requests))
+    pub(super) fn has_windows(&self, model: &str) -> bool {
+        !self.budgets.is_empty() || model.ends_with(":free")
     }
 
     pub(super) fn fact(&self, path: &ResourcePath) -> SourceFact {
-        let windows: Vec<_> = self.windows(&path.model).cloned().collect();
+        let mut windows: Vec<_> = self
+            .budgets
+            .iter()
+            .map(|budget| {
+                let mut window = budget.window.clone();
+                if budget.per_key {
+                    // Key-scoped readings belong to this saved credential revision.
+                    // Sharing it across Agents does not create a second allowance.
+                    // A local revision is not evidence of a different entitlement.
+                    window.pool = digest(&(&window.pool, &path.service_id, &path.service_revision));
+                }
+                window
+            })
+            .collect();
+        if path.model.ends_with(":free") {
+            windows.push(self.free_requests.clone());
+        }
         let expires_at_ms = windows
             .iter()
             .fold(self.expires, |expiry, w| expiry.min(w.reset_at_ms));
@@ -195,7 +243,7 @@ fn free_requests(key: &Value, now: u64, expires: u64) -> Option<Limit> {
     Some(window)
 }
 
-fn budget(layer: &Value, subject: &str, now: u64, expires: u64) -> Option<(Limit, String)> {
+fn budget(layer: &Value, subject: &str, now: u64, expires: u64) -> Option<(Budget, String)> {
     let scope = layer.get("scope")?.as_str()?;
     let guard = layer.get("guardrail_id")?;
     let budget = layer.get("budget_id")?;
@@ -237,7 +285,13 @@ fn budget(layer: &Value, subject: &str, now: u64, expires: u64) -> Option<(Limit
         return None;
     }
     let rule = digest(&(&window.pool, limit, layer.get("include_byok")?.as_bool()?));
-    Some((window, rule))
+    Some((
+        Budget {
+            window,
+            per_key: matches!(scope, "key_limit" | "api_key" | "workspace_default_key"),
+        },
+        rule,
+    ))
 }
 
 // A short name, automatic router, preset or modifier cannot establish
@@ -330,13 +384,13 @@ pub(super) fn report(response: &Value, now: u64) -> Option<Report> {
     let mut budgets = Vec::new();
     let mut rules = BTreeSet::new();
     for layer in layers {
-        let (window, rule) = budget(layer, &subject, now, expires)?;
+        let (budget, rule) = budget(layer, &subject, now, expires)?;
         if layer.get("scope")? == "key_limit" {
             if key_limit
                 || layer.get("limit_usd")?.as_f64()? != limit.as_f64()?
                 || layer.get("reset_interval")? != interval
                 || layer.get("include_byok")?.as_bool()? != byok
-                || window.remaining != Some(minor(remaining)?)
+                || budget.window.remaining != Some(minor(remaining)?)
             {
                 return None;
             }
@@ -345,7 +399,7 @@ pub(super) fn report(response: &Value, now: u64) -> Option<Report> {
         if !rules.insert(rule) {
             return None;
         }
-        budgets.push(window);
+        budgets.push(budget);
     }
     if !(key_limit || (limit.is_null() && remaining.is_null() && interval.is_null())) {
         return None;

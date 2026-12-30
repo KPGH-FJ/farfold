@@ -115,7 +115,7 @@ impl Target {
         first: &ResourcePath,
     ) -> Result<(), String> {
         resources::restrict_read(store, &report.fact(first), |model| {
-            report.windows(model).next().is_some()
+            report.has_windows(model)
         })
     }
 
@@ -196,6 +196,27 @@ type Read = Result<openrouter::Report, ReadError>;
 enum ReadError {
     Refused,
     Unverified(String),
+}
+
+// Use the direct HTTP response only. Do not parse peer text or chase a
+// redirect. A definitive status takes effect before any body read.
+pub(crate) async fn service_refused(response: &mut reqwest::Response) -> bool {
+    match response.status().as_u16() {
+        401 | 402 | 429 => true,
+        403 if matches!(
+            response
+                .url()
+                .as_str()
+                .strip_prefix("https://openrouter.ai/api/v1/"),
+            Some("chat/completions" | "responses" | "messages" | "models")
+        ) =>
+        {
+            api_test::response_bytes(response, 32 * 1024)
+                .await
+                .is_ok_and(|body| openrouter::budget_denied(&body))
+        }
+        _ => false,
+    }
 }
 
 fn status(code: u16) -> Result<(), ReadError> {

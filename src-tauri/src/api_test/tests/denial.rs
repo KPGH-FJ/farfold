@@ -207,3 +207,96 @@ async fn only_an_actual_upstream_status_can_suspend_the_configuration() {
     assert!(offered(&f, "X", &pending));
     assert_eq!(vault.reads.into_inner(), ["X"]);
 }
+
+#[tokio::test]
+async fn payment_required_retires_both_queues_even_without_an_error_body() {
+    queued_denial(402, Some("same-model")).await;
+    queued_denial(402, None).await;
+}
+
+fn provider_forbidden(url: &str, body: String) -> reqwest::Response {
+    use reqwest::ResponseBuilderExt;
+    hyper::Response::builder()
+        .status(403)
+        .url(url.parse().unwrap())
+        .body(reqwest::Body::from(body))
+        .unwrap()
+        .into()
+}
+
+#[tokio::test]
+async fn only_the_official_budget_response_suspends_a_shared_service() {
+    const ENDPOINT: &str = "https://openrouter.ai/api/v1";
+    let official = format!("{ENDPOINT}/responses");
+    let budget = |kind: &str| {
+        json!({"error":{"code":403,"message":"private-canary","metadata":{"limit_source":kind}}})
+            .to_string()
+    };
+    let sample = budget("openrouter_workspace_budget");
+    for (url, body, denied) in [
+        (official.as_str(), sample.clone(), true),
+        (
+            official.as_str(),
+            budget("openrouter_guardrail_budget"),
+            true,
+        ),
+        (official.as_str(), budget("openrouter_key_limit"), true),
+        (official.as_str(), budget("content_filter"), false),
+        (
+            official.as_str(),
+            budget("openrouter_guardrail_rate_limit"),
+            false,
+        ),
+        (official.as_str(), sample.replace("403", "401"), false),
+        (
+            official.as_str(),
+            sample.replace("private-canary", &"x".repeat(1_048_577)),
+            false,
+        ),
+        (
+            official.as_str(),
+            sample.replace(
+                "\"limit_source\"",
+                "\"limit_source\":\"other\",\"limit_source\"",
+            ),
+            false,
+        ),
+        (
+            "https://openrouter.ai.fixture.test/api/v1/responses",
+            sample.clone(),
+            false,
+        ),
+        (
+            "https://openrouter.ai/api/v1/responses/extra",
+            sample,
+            false,
+        ),
+    ] {
+        let f = Fixture::new();
+        let mut all = f.store.get_setting(credentials::SETTING).unwrap().unwrap();
+        all[0]["endpoint"] = json!(url.strip_suffix("/responses").unwrap_or(ENDPOINT));
+        f.store.set_setting(credentials::SETTING, &all).unwrap();
+        for (agent, service) in [(A, "X"), (B, "X"), (A, "Y")] {
+            resources::observe(&f.store, f.fact(agent, service)).unwrap();
+            f.grant(agent, service, Access::Manual);
+        }
+        let shared = f.permit(B, "X", false, "shared").unwrap();
+        let independent = f.permit(A, "Y", false, "separate").unwrap();
+        let config = TestVault::default()
+            .diagnostic(&f.store, &saved(&f))
+            .unwrap();
+        let message = complete(
+            &f.store,
+            &config,
+            Some("same-model"),
+            provider_forbidden(url, body),
+        )
+        .await
+        .unwrap_err();
+        assert!(!message.contains("private-canary"));
+        assert_eq!(f.get(A, "X").paused, denied);
+        assert_eq!(offered(&f, "X", &shared), !denied);
+        assert!(offered(&f, "Y", &independent));
+        assert_eq!(message.contains("额度"), denied);
+    }
+}

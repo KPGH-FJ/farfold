@@ -63,9 +63,20 @@ pub(super) struct Launch {
     confirm: bool,
     prepared: Option<Arc<Prepared>>,
     text: Mutex<TextEvidence>,
+    relay_failure: std::sync::OnceLock<Arc<AtomicBool>>,
 }
 
 impl Launch {
+    pub(super) fn watch_relay(&self, failure: Arc<AtomicBool>) -> Result<(), String> {
+        self.relay_failure.set(failure).map_err(|_| CHANGED.into())
+    }
+
+    pub(super) fn needs_reconnect(&self) -> bool {
+        self.relay_failure
+            .get()
+            .is_some_and(|failed| failed.load(Ordering::Acquire))
+    }
+
     pub(super) fn display(&self) -> DisplayBinding {
         DisplayBinding {
             revision: self.binding.revision.clone(),
@@ -120,7 +131,8 @@ impl Launch {
     }
 
     fn check(&self, permit: &Permit) -> Result<(), String> {
-        if self.instance != permit.instance_id
+        if self.needs_reconnect()
+            || self.instance != permit.instance_id
             || !self.binding.allows(permit)
             || self.binding.revision != permit.service_revision
         {
@@ -214,6 +226,7 @@ pub(super) fn before_launch(
         source: review.display,
         prepared,
         text: Default::default(),
+        relay_failure: Default::default(),
     }))
 }
 
@@ -495,6 +508,9 @@ pub(super) fn commit<T>(
     send: impl FnOnce() -> Result<T, super::history_admission::Failure>,
 ) -> Result<T, super::history_admission::Failure> {
     use super::history_admission::Failure;
+    if launch.is_some_and(Launch::needs_reconnect) {
+        return Err(Failure::Cancelled);
+    }
     let prepared = launch.and_then(|launch| launch.prepared.as_deref());
     if permit.is_some_and(Permit::automatic) {
         let original = prepared.ok_or(Failure::Cancelled)?;
