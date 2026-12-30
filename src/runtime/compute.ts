@@ -1,5 +1,8 @@
 import { invoke } from "@tauri-apps/api/core";
-import { subscribeCredentialChanges } from "./credentials";
+import {
+  computeChangeEvent as changed,
+  subscribeCredentialChanges,
+} from "./credentials";
 
 export type ComputeRule = "deny" | "ask" | "allow";
 export interface ComputeLimits {
@@ -54,7 +57,6 @@ export type ComputeAccessInput = Expected &
     combinationPriority: number | null;
   };
 
-const changed = "compute-resources-changed";
 export function subscribeComputeChanges(refresh: () => void): () => void {
   const off = subscribeCredentialChanges(refresh);
   window.addEventListener(changed, refresh);

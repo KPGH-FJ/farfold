@@ -2,11 +2,14 @@ use super::*;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 
+mod denial;
+
 fn configuration(api: &str) -> ApiConfiguration {
     ApiConfiguration {
         endpoint: "https://example.test/v1".into(),
         api_type: api.into(),
         secret: "test-secret".into(),
+        saved: None,
     }
 }
 
@@ -150,7 +153,9 @@ async fn local_diagnostic(
     let mut config = configuration(api);
     // Only this test bypasses public HTTPS validation to exercise actual HTTP handling.
     config.endpoint = format!("http://{addr}");
-    let result = perform(config, model).await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = MetaStore::open(&dir.path().join("diagnostic.db")).unwrap();
+    let result = perform(&store, config, model).await;
     worker.join().unwrap();
     result
 }

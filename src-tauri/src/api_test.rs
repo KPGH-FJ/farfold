@@ -92,11 +92,11 @@ pub(crate) fn client() -> Result<reqwest::Client, String> {
 fn http_error(code: u16) -> String {
     match code {
         300..=399 => "服务返回跳转，请核对基础地址；为保护密钥，本次没有跟随跳转".into(),
-        401 => "API Key 未被接受，请检查密钥".into(),
+        401 => "服务未接受密钥，请在账号与服务中核实后再继续。".into(),
         403 => "服务拒绝访问，请检查账号权限或模型权限".into(),
         404 => "服务未找到此接口或模型，请核对地址、接口格式和模型".into(),
         408 | 504 => "服务响应超时，请稍后重试".into(),
-        429 => "服务当前限流或额度不足，请检查账号后重试".into(),
+        429 => "服务当前限流或额度不足，请在账号与服务中核实后再继续。".into(),
         500..=599 => "模型服务暂时不可用，请稍后重试".into(),
         _ => format!("服务未接受请求（HTTP {code}），请核对配置"),
     }
@@ -260,6 +260,7 @@ fn parse_text(value: &Value, api: &str, secret: &str) -> Result<String, String> 
 }
 
 async fn perform(
+    store: &MetaStore,
     config: ApiConfiguration,
     model: Option<String>,
 ) -> Result<(Vec<String>, Option<String>), String> {
@@ -268,6 +269,42 @@ async fn perform(
         .send()
         .await
         .map_err(network_error)?;
+    complete(store, &config, model.as_deref(), response).await
+}
+
+// A single server-specified delay is guidance, never proof of a quota reset.
+fn retry_seconds(response: &reqwest::Response, secret: &str) -> Option<u32> {
+    let mut values = response
+        .headers()
+        .get_all(reqwest::header::RETRY_AFTER)
+        .iter();
+    let raw = values.next()?.to_str().ok()?.trim();
+    if values.next().is_some() || raw.contains(secret) || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    raw.parse().ok().filter(|seconds| *seconds > 0)
+}
+
+async fn complete(
+    store: &MetaStore,
+    config: &ApiConfiguration,
+    model: Option<&str>,
+    response: reqwest::Response,
+) -> Result<(Vec<String>, Option<String>), String> {
+    // Act on the direct response before any body read or cancellation point.
+    // A body, timeout or local failure is not an upstream denial.
+    if matches!(response.status().as_u16(), 401 | 429)
+        && let Some((id, revision)) = &config.saved
+    {
+        crate::compute::resources::suspend(store, id, revision)?;
+    }
+    if response.status() == reqwest::StatusCode::TOO_MANY_REQUESTS
+        && let Some(seconds) = retry_seconds(&response, &config.secret)
+    {
+        return Err(format!(
+            "服务建议等待 {seconds} 秒，请在账号与服务中核实后再继续。"
+        ));
+    }
     let value = response_json(response).await?;
     match model {
         None => {
@@ -337,7 +374,7 @@ async fn execute(store: MetaStore, input: ApiInput, test: bool) -> Result<ApiRes
                 }
             })
             .await?;
-        perform(config, model).await
+        perform(&store, config, model).await
     };
     run_operation(input.request_id, test, operation).await
 }
