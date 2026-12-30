@@ -70,22 +70,31 @@ export function useThreadServiceLabel(thread: ThreadState) {
 export function promptProgress(thread: ThreadState) {
   const submission = thread.promptSubmission;
   if (
-    !thread.submitting ||
-    !submission ||
     !thread.connectionId ||
-    submission.connectionId !== thread.connectionId ||
+    thread.connectionLost ||
+    thread.historyUnavailable ||
+    thread.reconnecting ||
+    (submission && submission.connectionId !== thread.connectionId) ||
     thread.uncertainPrompt ||
     thread.connectionOutcomeUnknown ||
     thread.stopUnconfirmed ||
     thread.stopping
   )
     return null;
-  const phase = thread.promptAdmission?.phase;
-  if (submission.deliveryConfirmed)
+  const view = thread.promptAdmission;
+  const sending = thread.submitting && submission;
+  if (view?.phase === "offered") {
+    if (view.offeredOn && view.offeredOn !== thread.connectionId) return null;
+    if (!sending && (!thread.running || !view.offeredOn)) return null;
+    return view.processing || submission?.deliveryConfirmed
+      ? STRINGS.compute.processing
+      : STRINGS.compute.confirming;
+  }
+  if (!sending) return null;
+  if (sending.deliveryConfirmed)
     return thread.running ? STRINGS.compute.processing : null;
-  if (phase === "offered") return STRINGS.compute.confirming;
-  if (thread.promptAdmission?.cancelling) return STRINGS.compute.withdrawing;
-  return phase === "waiting"
+  if (view?.cancelling) return STRINGS.compute.withdrawing;
+  return view?.phase === "waiting"
     ? STRINGS.compute.waiting
     : STRINGS.compute.preparing;
 }

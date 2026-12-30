@@ -68,7 +68,13 @@ export function configChangeBusyReason(
   if (thread.connectionOutcomeUnknown) return "connectionOutcomeUnknown";
   if (
     thread.uncertainPrompt ||
-    (thread.historicalOutcomeUnknown && thread.queued.length > 0)
+    (thread.historicalOutcomeUnknown &&
+      (thread.queued.length > 0 ||
+        thread.items.some(
+          (entry) =>
+            entry.kind === "tool" &&
+            entry.call.resultUnconfirmed === "background",
+        )))
   )
     return "uncertainPrompt";
   if (thread.openError) return "openError";

@@ -22,7 +22,11 @@ import { historyBlocksContinuation, pauseQueue, removeQueued } from "./queue";
 import { STRINGS } from "./strings";
 import { forgetSessionIdentity } from "./session_identity_types";
 import { receiveSessionUsage } from "./session_usage_notification";
-import type { ThreadState, ToolContent } from "./session_types";
+import {
+  recordUnconfirmedHistoricalOutcome,
+  type ThreadState,
+  type ToolContent,
+} from "./session_types";
 import type { PromptRequestOwner } from "./prompt_admission";
 import {
   applyUpdate,
@@ -126,7 +130,7 @@ export function applySessionEvent(
       (!live || !effects || effects.owns()) &&
       (activityConnectionId === undefined ||
         activityConnectionId === s.connectionId) &&
-      receiveReportedToolOutcome(s, e, kind)
+      receiveReportedToolOutcome(s, e, kind, live && !!effects)
     )
       effects?.emit();
     return;
@@ -276,6 +280,8 @@ export function applySessionEvent(
       failedWorkCloseAvailable:
         live && owner && e.failedWorkCloseAvailable === true ? true : undefined,
     });
+    if (live && effects?.owns() && owner && result === "background_unknown")
+      recordUnconfirmedHistoricalOutcome(s);
     if (owner) {
       if (delivered) {
         // A known terminal reason confirms delivery before IPC settles.
@@ -365,28 +371,23 @@ export function applySessionEvent(
   } else if (kind === "session_history_complete") {
     if (!isHistoryMarkerShape(e)) pushRaw(s, e);
   } else if (updateEnvelope || e.update !== undefined) {
+    const update = e.update as DisplayUpdate | null;
     if (
       [
         "config_option_update",
         "current_model_update",
         "current_mode_update",
-      ].includes(
-        String((e.update as { sessionUpdate?: unknown } | null)?.sessionUpdate),
-      )
+      ].includes(String(update?.sessionUpdate))
     )
       effects?.configurationOptionsReceived?.();
-    if (
-      (e.update as { sessionUpdate?: unknown } | null)?.sessionUpdate ===
-      "config_option_update"
-    ) {
+    if (update?.sessionUpdate === "config_option_update") {
       if (!isKnownConfigUpdate(e.update))
         pushRaw(s, e.update, "config_option_update");
       retainReportedDetails(s, e.update, e);
       effects?.emit();
       return;
     }
-    const updateCallId = (e.update as { toolCallId?: unknown } | null)
-      ?.toolCallId;
+    const updateCallId = update?.toolCallId;
     const previousTool =
       typeof updateCallId === "string"
         ? s.items.find(
@@ -407,19 +408,30 @@ export function applySessionEvent(
         previousContent,
       );
       if (
-        call &&
         live &&
         effects?.owns() &&
         e.sessionId === s.nativeSessionId &&
         canReceiveConnectionTail(s) &&
         (activityConnectionId === undefined ||
           activityConnectionId === s.connectionId)
-      )
-        conversationReadState.receiveToolMedia(
-          s.key,
-          previousContent,
-          call.content,
-        );
+      ) {
+        if (call)
+          conversationReadState.receiveToolMedia(
+            s.key,
+            previousContent,
+            call.content,
+          );
+        if (
+          s.promptAdmission?.phase === "offered" &&
+          !s.promptAdmission.processing &&
+          (freshReplyText(s, update) ||
+            (call &&
+              !previousTool &&
+              update?.sessionUpdate === "tool_call" &&
+              call.toolCallId.trim()))
+        )
+          effects.promptOwner()?.observeProcessing();
+      }
     } catch (error) {
       // A local conversion of ordinary Agent JSON must not strand Tauri's
       // ordered Channel index. Keep the entire envelope as opaque data.
@@ -431,15 +443,7 @@ export function applySessionEvent(
       return;
     }
     if (effects && live) conversationReadState.receiveUpdate(s.key, e.update);
-    if (
-      (e.update as { sessionUpdate?: unknown } | undefined)?.sessionUpdate ===
-      "tool_call_update"
-    )
-      effects?.finishActivity();
-    const update = e.update as {
-      sessionUpdate?: unknown;
-      content?: { type?: unknown; text?: unknown };
-    } | null;
+    if (update?.sessionUpdate === "tool_call_update") effects?.finishActivity();
     if (
       [
         "user_message_chunk",
@@ -457,10 +461,39 @@ export function applySessionEvent(
   effects?.emit();
 }
 
+interface DisplayUpdate {
+  sessionUpdate?: unknown;
+  messageId?: unknown;
+  toolCallId?: unknown;
+  content?: { type?: unknown; text?: unknown };
+}
+function freshReplyText(s: ThreadState, update: DisplayUpdate | null): boolean {
+  if (
+    update?.sessionUpdate !== "agent_message_chunk" ||
+    update.content?.type !== "text" ||
+    typeof update.content.text !== "string" ||
+    !update.content.text.trim()
+  )
+    return false;
+  const id = update.messageId;
+  return (
+    id === undefined ||
+    (typeof id === "string" &&
+      !!id.trim() &&
+      !s.items.some(
+        (entry, i) =>
+          i < s.roundItemBase &&
+          entry.kind === "agent" &&
+          entry.messageId === id,
+      ))
+  );
+}
+
 function receiveReportedToolOutcome(
   thread: ThreadState,
   event: Record<string, unknown>,
   kind: "toolResultUnconfirmed" | "toolResultInterrupted",
+  live: boolean,
 ): boolean {
   const { connectionId, sessionId, toolCallId } = event;
   const background =
@@ -490,6 +523,23 @@ function receiveReportedToolOutcome(
     item.call.resultUnconfirmed = background
       ? "background"
       : (item.call.resultUnconfirmed ?? true);
+    // The matching tool can report its background launch just after turnEnd.
+    // A replayed step has no live ending and cannot park a new round.
+    if (
+      live &&
+      background &&
+      !thread.running &&
+      thread.items.some(
+        (ended, i) =>
+          i >= thread.roundItemBase &&
+          ended.kind === "settled" &&
+          ended.replyReceived !== undefined &&
+          ended.artifactToolItemIds?.includes(item.id),
+      )
+    ) {
+      recordUnconfirmedHistoricalOutcome(thread);
+      if (!thread.queuePaused) pauseQueue(thread, "stopped");
+    }
     return true;
   }
   if (

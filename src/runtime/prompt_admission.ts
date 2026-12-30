@@ -13,6 +13,8 @@ import { PROMPT_ADMISSION as S } from "./prompt_admission_strings";
 export interface PromptAdmissionView {
   phase: "waiting" | "preparing" | "offered";
   cancelling: boolean;
+  offeredOn?: string;
+  processing?: true;
   notice?: string;
 }
 type CancelReply = { receiptId: number; outcome: string };
@@ -460,11 +462,38 @@ export class PromptRequestOwner {
   accepted(): void {
     if (this.ended || this.endingObserved || !this.current()) return;
     this.offered = true;
-    this.thread.promptAdmission = { phase: "offered", cancelling: false };
+    if (this.thread.promptAdmission?.phase !== "offered")
+      this.thread.promptAdmission = {
+        phase: "offered",
+        offeredOn: this.connectionId,
+        cancelling: false,
+      };
     this.thread.running = true;
     if (this.unconfirmedWaitingStop) this.preserveUnconfirmedWaitingStop();
     this.onOffer();
     this.emit();
+  }
+  /** Presentation only. A live update cannot retire the input or its stop owner. */
+  observeProcessing(): void {
+    const s = this.thread;
+    const view = s.promptAdmission;
+    if (
+      !this.ended &&
+      !this.endingObserved &&
+      this.current() &&
+      this.offered &&
+      this.receipt !== null &&
+      this.connectionId &&
+      this.connectionId === s.connectionId &&
+      view?.phase === "offered" &&
+      view.offeredOn === this.connectionId &&
+      s.running &&
+      !s.connectionLost &&
+      !s.historyUnavailable &&
+      this.submission?.item &&
+      this.submission.item === s.items[s.roundItemBase - 1]
+    )
+      view.processing = true;
   }
   private preserveUnconfirmedWaitingStop(): void {
     // A waiting prompt can still be definitively rejected. Only promote the

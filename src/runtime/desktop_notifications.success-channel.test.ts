@@ -7,7 +7,17 @@ vi.mock("@tauri-apps/api/core", () => ({
   },
 }));
 import { threads } from "./sessions";
-import { draftPersistence } from "./drafts";
+import { draftPersistence, draftQueues } from "./drafts";
+import { showUnknownOutcome, threadNeedsAttention } from "./thread_attention";
+import { configChangeBusyReason } from "./protected_config";
+import { archiveBlockReason } from "./archive_admission";
+import { conversationKey } from "./conversation_key";
+import { emitOpeningHeader } from "./session_open_test_fixture";
+import { restoreQueue } from "./session_recovery";
+import { inheritOpeningWork } from "./session_open_state";
+import { freshThreadState } from "./session_projection";
+import { STRINGS } from "./strings";
+import { promptProgress } from "../components/useThreadServiceLabel";
 import { archiveActivity } from "./archive_activity";
 
 type PromptArgs = {
@@ -79,10 +89,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
   invoke.mockReset();
 });
-function setup() {
+function setup(canonicalKey = false) {
   const id = `success-${++serial}`;
   const s = threads.markOpenFailed(
-    id,
+    canonicalKey ? conversationKey("fixture", "/controlled", id) : id,
     "fixture",
     "/controlled",
     id,
@@ -395,11 +405,7 @@ it.each(["next-send", "connection-lost", "close", "tool-unconfirmed"])(
   },
 );
 
-it("does not notify success or advance pending work after a background launch receipt", async () => {
-  const f = setup();
-  await threads.send(f.s.key, [{ type: "text", text: "Request" }]);
-  const pending = [{ type: "text" as const, text: "Keep queued" }];
-  f.s.queued.push(pending);
+function backgroundLaunch(f: ReturnType<typeof setup>) {
   f.event({
     update: {
       sessionUpdate: "tool_call",
@@ -423,6 +429,13 @@ it("does not notify success or advance pending work after a background launch re
     connectionId: f.s.connectionId,
     background: true,
   });
+}
+it("does not notify success or advance pending work after a background launch receipt", async () => {
+  const f = setup();
+  await threads.send(f.s.key, [{ type: "text", text: "Request" }]);
+  const pending = [{ type: "text" as const, text: "Keep queued" }];
+  f.s.queued.push(pending);
+  backgroundLaunch(f);
   f.reply();
   f.event({ kind: "turnEnd", stopReason: "end_turn" });
   await tick();
@@ -432,4 +445,208 @@ it("does not notify success or advance pending work after a background launch re
     invoke.mock.calls.filter(([name]) => name === "session_prompt"),
   ).toHaveLength(1);
   expect(f.submissions()).toHaveLength(0);
+});
+
+it.each(["end_turn", "cancelled"])(
+  "keeps an unconfirmed background launch through an empty queue and a new view (%s)",
+  async (stopReason) => {
+    const f = setup();
+    const { key, agentId, cwd, nativeSessionId } = f.s;
+    await threads.send(key, [{ type: "text", text: "Background" }]);
+    backgroundLaunch(f);
+    f.reply();
+    f.event({ kind: "turnEnd", stopReason });
+    await tick();
+    expect(f.s.queued).toEqual([]);
+    expect(f.s.activeToolCallIds).toEqual([]);
+    expect(f.s.running).toBe(false);
+    expect.soft(showUnknownOutcome(f.s)).toBe(true);
+    expect.soft(configChangeBusyReason(f.s)).toBe("uncertainPrompt");
+    expect
+      .soft(archiveBlockReason(key, f.s, threadNeedsAttention))
+      .toBe("unconfirmed");
+    const saved = draftQueues.read(key);
+    expect
+      .soft(saved)
+      .toEqual({ blocks: [], uncertainIndex: null, outcomeUnknown: true });
+    const reopened = freshThreadState(key, agentId, cwd, nativeSessionId);
+    inheritOpeningWork(reopened, undefined, (state) =>
+      restoreQueue(state, saved),
+    );
+    expect.soft(showUnknownOutcome(reopened)).toBe(true);
+    expect.soft(reopened.historicalOutcomeRestored).toBe("idle");
+    expect(reopened.queued).toEqual([]);
+    expect(f.submissions()).toHaveLength(0);
+    expect(
+      invoke.mock.calls.filter(([name]) => name === "session_prompt"),
+    ).toHaveLength(1);
+  },
+);
+
+it.each(["text", "tool"])(
+  "shows confirmation after local IPC until an owned live %s update, independent of delivery",
+  async (mode) => {
+    const f = setup();
+    const { key, nativeSessionId: sessionId, connectionId } = f.s;
+    const S = STRINGS.compute;
+    await threads.send(key, [{ type: "text", text: "Observe" }]);
+    expect(f.s.promptSubmission).toBeUndefined();
+    expect(f.s.running).toBe(true);
+    expect.soft(promptProgress(f.s)).toBe(S.confirming);
+    const reply = {
+      sessionId,
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: "Readable" },
+      },
+    };
+    f.event(reply, false);
+    f.event({ ...reply, sessionId: "other" });
+    f.event({
+      sessionId,
+      update: {
+        sessionUpdate: "agent_thought_chunk",
+        content: reply.update.content,
+      },
+    });
+    f.event({
+      sessionId,
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        content: { type: "text", text: " " },
+      },
+    });
+    f.event({
+      sessionId,
+      update: { sessionUpdate: "session_info_update", title: "Meta" },
+    });
+    expect.soft(promptProgress(f.s)).toBe(S.confirming);
+    f.s.connectionId = "replacement";
+    f.event(reply);
+    expect(promptProgress(f.s)).toBeNull();
+    f.s.connectionId = connectionId;
+    expect.soft(promptProgress(f.s)).toBe(S.confirming);
+    f.event(
+      mode === "text"
+        ? reply
+        : {
+            sessionId,
+            update: {
+              sessionUpdate: "tool_call",
+              kind: "read",
+              toolCallId: "read",
+              status: "in_progress",
+            },
+          },
+    );
+    expect.soft(promptProgress(f.s)).toBe(S.processing);
+    const args = invoke.mock.calls.find(
+      ([name]) => name === "session_prompt",
+    )![1] as PromptArgs;
+    offer(args);
+    expect.soft(promptProgress(f.s)).toBe(S.processing);
+    expect(draftQueues.read(key)?.outcomeUnknown).toBe(true);
+    expect(f.submissions()).toHaveLength(0);
+    f.event({ kind: "turnEnd", stopReason: "end_turn" });
+    expect(promptProgress(f.s)).toBeNull();
+  },
+);
+
+it("protects a late background result for the original ended round without treating replay as live", async () => {
+  const f = setup();
+  await threads.send(f.s.key, [{ type: "text", text: "Request" }]);
+  const hint = { ...completeCommand(f), background: true };
+  f.reply();
+  f.event({ kind: "turnEnd", stopReason: "end_turn" });
+  expect(draftQueues.read(f.s.key)).toBeNull();
+  f.event(hint, false);
+  expect(draftQueues.read(f.s.key)).toBeNull();
+  f.event({ ...hint, connectionId: "old" });
+  expect(draftQueues.read(f.s.key)).toBeNull();
+  f.event(hint);
+  expect(draftQueues.read(f.s.key)?.outcomeUnknown).toBe(true);
+  expect(showUnknownOutcome(f.s)).toBe(true);
+  expect(f.s.queuePaused).toBe("stopped");
+  expect(f.s.queued).toEqual([]);
+  expect(f.s.activeToolCallIds).toEqual([]);
+});
+
+it("persists only uncertainty after a background launch, then opens the original ID without replaying input", async () => {
+  const storage = new Map<string, unknown>();
+  const normal = invoke.getMockImplementation()!;
+  invoke.mockImplementation(async (name, args) => {
+    if (name === "settings_set") {
+      storage.set(args.key, structuredClone(args.value));
+      return;
+    }
+    if (name === "settings_get")
+      return structuredClone(storage.get(args.key) ?? null);
+    if (name === "agent_work_get") return { cwd: args.cwd };
+    if (name === "session_open") {
+      const result = {
+        cwd: args.cwd,
+        nativeSessionId: args.nativeSessionId,
+        connectionId: "resumed",
+        resumed: true,
+        service: null,
+        configOptions: [],
+        configCheck: { status: "ready", issues: [], current: { choices: [] } },
+      };
+      emitOpeningHeader(args, result);
+      args.channel.onmessage({
+        sessionId: args.nativeSessionId,
+        update: {
+          sessionUpdate: "user_message_chunk",
+          content: { type: "text", text: "Read from history" },
+        },
+      });
+      args.channel.onmessage({
+        kind: "session_history_complete",
+        openToken: args.openToken,
+      });
+      return result;
+    }
+    return normal(name, args);
+  });
+  vi.mocked(draftPersistence.flush).mockRestore();
+  await draftPersistence.load();
+  const f = setup(true);
+  const { key, agentId, cwd, nativeSessionId } = f.s;
+  await threads.send(key, [{ type: "text", text: "Original command request" }]);
+  backgroundLaunch(f);
+  f.event({ kind: "turnEnd", stopReason: "cancelled" });
+  await draftPersistence.flush();
+  const saved = storage.get("unsentWork.v1");
+  expect(saved).toMatchObject({
+    queues: {
+      [key]: { blocks: [], uncertainIndex: null, outcomeUnknown: true },
+    },
+  });
+  expect(JSON.stringify(saved)).not.toContain("Original command request");
+  vi.resetModules();
+  const nextDrafts = await import("./drafts");
+  await nextDrafts.draftPersistence.load();
+  const next = (await import("./sessions")).threads;
+  expect(next.thread(key)).toBeUndefined();
+  expect(next.archiveBlockReason(key)).toBe("unconfirmed");
+  expect(
+    next.archiveBlockReason(conversationKey(agentId, cwd, "other")),
+  ).toBeNull();
+  const reopened = await next.open({ agentId, cwd, nativeSessionId });
+  expect(reopened).toMatchObject({
+    key,
+    historicalOutcomeUnknown: true,
+    historicalOutcomeRestored: "idle",
+    queued: [],
+    running: false,
+  });
+  expect(reopened.items.filter((item) => item.kind === "user")).toMatchObject([
+    { text: "Read from history" },
+  ]);
+  next.acknowledgeHistoricalOutcome(reopened);
+  await nextDrafts.draftPersistence.flush();
+  expect(nextDrafts.draftQueues.read(key)).toBeNull();
+  expect(
+    invoke.mock.calls.filter(([name]) => name === "session_prompt"),
+  ).toHaveLength(1);
 });
