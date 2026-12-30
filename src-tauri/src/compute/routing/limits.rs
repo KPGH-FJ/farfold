@@ -128,6 +128,7 @@ fn identify(
     snapshot: &Snapshot,
     named: &mut Named,
     limits: &mut Limits,
+    model_class: &str,
 ) -> Result<bool, Action> {
     // The noun is the subject of a comparison, not an execution directive.
     if ["比较", "对比", "介绍", "说明", "compare ", "explain "]
@@ -230,6 +231,15 @@ fn identify(
             rest = tail.trim_start_matches([' ', ':', '：']);
             break;
         }
+    }
+    // A generic selection can begin with a registered label, e.g. the
+    // article in "use only a local model" and an Agent named A.
+    if expected.is_none()
+        && !exclude
+        && (!model_class.is_empty() && rest == model_class
+            || limits.local_only && rest.starts_with('在') && device_processing(rest))
+    {
+        return Ok(false);
     }
     let addressed = next.starts_with('写') || next.starts_with("帮我");
     if !directive && !addressed && !any(s, &["帮我", "执行", "负责"]) {
@@ -861,7 +871,7 @@ fn stop_requested(s: &str) -> bool {
     })
 }
 
-fn gated(s: &str, next: &str, adjacent: &str, data: Subject, cost: Subject) -> bool {
+fn gated(s: &str, next: &str, adjacent: &str, data: Subject, cost: Subject, scoped: bool) -> bool {
     let conditional = any(
         s,
         &[
@@ -878,7 +888,8 @@ fn gated(s: &str, next: &str, adjacent: &str, data: Subject, cost: Subject) -> b
             "if ",
         ],
     );
-    let sensitive = data != Subject::Absent
+    let sensitive = scoped
+        || data != Subject::Absent
         || cost != Subject::Absent
         || any(
             s,
@@ -913,7 +924,146 @@ fn gated(s: &str, next: &str, adjacent: &str, data: Subject, cost: Subject) -> b
     disclosure(related) != Subject::Absent || payment(related) != Subject::Absent
 }
 
+// The modifier may refer to the content ("内容仅限…") or the model class.
+fn exclusive(lead: &str) -> bool {
+    let lead = lead.trim_end();
+    let prefix = ["使用", "用", "选择", "选", "留在", "在", "由"]
+        .iter()
+        .find_map(|p| lead.strip_suffix(p))
+        .unwrap_or(lead)
+        .trim_end();
+    prefix.ends_with(['只', '仅'])
+        || prefix == "限"
+        || ["仅限", "只限", "内容限", "资料限", "数据限"]
+            .iter()
+            .any(|p| prefix.ends_with(p))
+        || ["只能", "只允许", "仅允许", "仅可", "只可", "只准", "必须"]
+            .iter()
+            .any(|p| prefix.ends_with(p))
+}
+
+#[derive(Default)]
+struct ModelClass<'a> {
+    local: bool,
+    free: bool,
+    phrase: &'a str,
+}
+
+// Keep the exact generic phrase so a separate named selection in the
+// same sentence still has to resolve.
+fn model_scope(s: &str) -> Result<ModelClass<'_>, Action> {
+    for (at, marker) in s.match_indices("模型").chain(s.match_indices(" model")) {
+        let mut tail = &s[at + marker.len()..];
+        if marker == " model" {
+            tail = tail.strip_prefix('s').unwrap_or(tail);
+        }
+        let class = model_at(s, at, tail)?;
+        if class.local || class.free {
+            return Ok(class);
+        }
+    }
+    Ok(ModelClass::default())
+}
+
+fn model_at<'a>(s: &'a str, at: usize, tail: &str) -> Result<ModelClass<'a>, Action> {
+    let mut lead = &s[..at];
+    let (mut local, mut free) = (false, false);
+    loop {
+        let mut part = lead.trim_end_matches([' ', '的']);
+        if local || free {
+            part = part
+                .strip_suffix(" and")
+                .unwrap_or(part)
+                .trim_end_matches(['且', '和']);
+        }
+        if let Some(rest) = ["免费", "零费用", "零成本", "不收费", "free", "zero-cost"]
+            .iter()
+            .find_map(|v| part.strip_suffix(v))
+        {
+            free = true;
+            lead = rest;
+        } else if let Some(rest) = ["本地", "本机", "local", "on-device"]
+            .iter()
+            .find_map(|v| part.strip_suffix(v))
+        {
+            local = true;
+            lead = rest;
+        } else {
+            break;
+        }
+    }
+    if !(free || local) {
+        return Ok(ModelClass::default());
+    }
+    let tail = tail.trim();
+    let lead = lead.trim_end();
+    let lead = lead
+        .strip_suffix(" a")
+        .or_else(|| lead.strip_suffix(" an"))
+        .unwrap_or(lead);
+    let phrase = s[lead.len()..].trim_start();
+    if exclusion(s) == Some(phrase) {
+        return Err(Action::ClarifyLimits);
+    }
+    let suffix = matches!(tail, "only" | "exclusively" | "限定");
+    let restricted = exclusive(lead)
+        || matches!(lead, "用" | "使用" | "use")
+        || ["only", "only use", "only allow", "must use"]
+            .iter()
+            .any(|p| lead.ends_with(p))
+        || lead.is_empty() && suffix;
+    if !restricted {
+        return Ok(ModelClass::default());
+    }
+    if !suffix
+        && !matches!(
+            tail,
+            "" | "allowed" | "are allowed" | "is allowed" | "may be used"
+        )
+        && !["写", "来", "执行", "处理", "完成", "回答", "生成", "to "]
+            .iter()
+            .any(|p| tail.starts_with(p))
+        && !tail
+            .strip_prefix(['且', '并'])
+            .is_some_and(|rest| local_only(rest) && device_processing(rest))
+    {
+        return Err(Action::ClarifyLimits);
+    }
+    Ok(ModelClass {
+        local,
+        free,
+        phrase,
+    })
+}
+
+const DEVICES: &[&str] = &["本机", "本地", "这台电脑", "此设备"];
+
+fn device_processing(s: &str) -> bool {
+    let place = ["处理", "运行", "执行"]
+        .iter()
+        .find_map(|p| s.strip_suffix(p))
+        .unwrap_or(s);
+    DEVICES.iter().any(|device| place.ends_with(device))
+}
+
 fn local_only(s: &str) -> bool {
+    let device = DEVICES.iter().any(|place| {
+        s.match_indices(place).any(|(at, _)| {
+            let lead = &s[..at];
+            let topic = lead
+                .rsplit_once("关于")
+                .is_some_and(|(_, part)| !part.contains('的') && s[at..].contains('的'));
+            exclusive(lead) && !topic
+        })
+    });
+    if device
+        || any(s, &["this device", "this computer", "on-device"])
+            && (word(s, &["only", "must", "keep"]) || s.contains("restricted to "))
+        || word(s, &["locally"]) && (word(s, &["only", "must"]) || s.starts_with("process "))
+        || s.starts_with("keep ") && s.ends_with(" local")
+    {
+        return true;
+    }
     any(
         s,
         &[
@@ -941,6 +1091,8 @@ fn local_only(s: &str) -> bool {
             "数据不出",
             "local only",
             "local-only",
+            "local processing only",
+            "must stay local",
             "offline only",
             "strictly offline",
             "on device only",
@@ -963,13 +1115,15 @@ pub(super) fn read(
     let denied = prohibition(s);
     let data = disclosure(s);
     let cost = payment(s);
-    if gated(s, next, adjacent, data, cost) {
+    let class = model_scope(s)?;
+    let local = local_only(s) || class.local || denied && data == Subject::Explicit;
+    if gated(s, next, adjacent, data, cost, local || class.free) {
         return Err(Action::ClarifyLimits);
     }
-    let local = local_only(s) || denied && data == Subject::Explicit;
     let no_tools =
         denied && any(s, &["用工具", "任何工具", "tools"]) || any(s, &["不调用工具", "禁止工具"]);
     let free = s == "免费"
+        || class.free
         || denied && cost == Subject::Explicit
         || any(
             s,
@@ -1000,7 +1154,7 @@ pub(super) fn read(
         }
         found = true;
     }
-    let target = identify(s, next, snapshot, &mut task.named, k)?;
+    let target = identify(s, next, snapshot, &mut task.named, k, class.phrase)?;
     found |= target;
     // A recognized restriction must not hide an unresolved second one.
     let unresolved = denied

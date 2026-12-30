@@ -65,6 +65,7 @@ import { ZERO_SEND_STRINGS as S } from "../runtime/conversation_access";
 import { ERROR_STRINGS } from "../runtime/error_strings";
 
 type Props = Parameters<typeof useNewConversationCheck>[0];
+let draftChoice: Props["draftChoice"];
 const agent = {
   id: "codex-acp",
   programPath: "/installed/codex",
@@ -108,7 +109,9 @@ const opened = {
 
 function render(overrides: Partial<Props> = {}) {
   h.cursor = 0;
+  draftChoice.agentId = (overrides.agent ?? agent).id;
   const view = useNewConversationCheck({
+    draftChoice,
     agent,
     cwd: "/project",
     eligible: true,
@@ -136,6 +139,12 @@ function action(view: ReturnType<typeof render>) {
 }
 
 beforeEach(() => {
+  draftChoice = {
+    agentId: agent.id,
+    cwd: "/project",
+    service: null,
+    config: {},
+  };
   h.slots = [];
   h.current = undefined;
   h.invoke.mockReset();

@@ -1,6 +1,6 @@
 # 2026-12-31 邀请内测候选的证据复核
 
-截至本地源码 `873d450ed`，相对 [#255](https://github.com/KPGH-FJ/farfold/pull/255) 的 `d73548302`。本次仅有工程和受控新增观察。两端均无本轮正式安装或真实任务，尚未冻结交付包。按[交付判断](../../development-delivery.md#邀请内测的交付判断)计数。
+原证复核已到本地源码 `5e28dcc2e`，相对 [#255](https://github.com/KPGH-FJ/farfold/pull/255) 的 `d73548302`。本次仅有工程和受控新增观察。两端均无本轮正式安装或真实任务，尚未冻结交付包。按[交付判断](../../development-delivery.md#邀请内测的交付判断)计数。
 
 | 平台        | 有真实工作原件的身份              | 已确认可抵本包的成功分项涉及身份 | 仍缺真实观察 | 整条成立 |
 | ----------- | --------------------------------- | -------------------------------- | ------------ | -------- |
@@ -49,12 +49,13 @@
 
 ## Windows 差额
 
-- OpenCode 2.5.1 / MiMo 的[原始接入](../2026-12-14-windows-desktop/README.md)、[单侧停止与重开](../2026-12-16-alpha/README.md)、[#215](https://github.com/KPGH-FJ/farfold/pull/215) 的网页和邀请函各限原包。首次未知未重试。另有新任务首答、追问、中文附件和成果读回。补核原目标、审批后果、后台停止和冷开提示。
+- OpenCode 2.5.1 / MiMo 的[原始接入](../2026-12-14-windows-desktop/README.md)、[取消回执及重开后缺少停止标记](../2026-12-16-alpha/README.md#普通账户首发)、[#215](https://github.com/KPGH-FJ/farfold/pull/215) 的网页和邀请函各限原包。首次未知未重试。另有新任务首答、追问、中文附件和成果读回。补核原目标、审批后果、后台停止和冷开提示。
 - Pi 0.0.36 / 1.10.0、MiMo 关闭思考。安装失败、连接结束、`cee677c7f` 提交一次未知、`1d0e976ec` 原稿保留分别查[原记录](../../status.md#接入路径)。先查路径修正后的准备与独立新样本，旧请求不补发。
-- 其余 19 家未定位到本平台真实答复，按上表 ID 扣除这两家。先核可实际安装的程序与官方接法，再沿共同缺项取证。Mac 专用入口不跨端计数。缺两个获准且能核实同一权益的执行者时，G3 三组和 G4 多组合真实选择均未成立。
+- 其余 19 家未定位到本平台真实答复，按上表 ID 扣除这两家。先核可实际安装的程序与官方接法，再沿共同缺项取证。Mac 专用入口不跨端计数。G3 缺两家能核实共用权益的执行者。G4 缺多组合真实选择，需有多个合格执行组合，不能用同组合的多个来源替代。
 
 ## 本轮受控新增观察
 
+- `5e28dcc2e` 的 Mac 七项工程检查通过，独立冷接手和源码审查发现首版问题。后续已在本地分别修正[组合与来源顺序](../../../src-tauri/src/acp_client/compute_dispatch/preparation/tests.rs)、[服务拒绝后的暂停](../../../src-tauri/src/api_test/tests/denial.rs)、[新稿模型及思考选项](../../../src/components/EmptyState.official-model.test.tsx)和[本机与免费限制](../../../src-tauri/src/acp_client/compute_dispatch/preparation/tests/peer.rs)。旧版本成功不替代修订后的检查。
 - `36a9a045c` [逐家手选](../../../src/components/EmptyState.first-send-return.test.tsx)用已准备的合成配置，核每个身份进入既有发送入口一次。[独立新稿](../../../src/runtime/sessions.draft-intent.test.ts)分别撤回，原稿、队首与后写内容分开保留。
 - `53433129c` [本机合成进程](../../../src-tauri/src/acp_client/compute_dispatch/preparation/tests/peer/distribution.rs)核 A+X、B+X、A+Y 和原会话回到 X，B 撤权后不取钥。后续补核自动等待期间选择变化、费用与外发限制、断开重连和停止归属。真实付款主体、额度、扣费及三组正式交付仍缺。
 - `b1935876e` macOS 工作树隔离版 0.1.11 五次正常启退。纯文字双稿切换并冷读、无配置时手选搜索和返回、自动未授权时取消与回到设置。未建真实对话。该版 Windows x64 只做交叉静态检查。

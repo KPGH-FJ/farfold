@@ -1121,6 +1121,92 @@ fn zero_spending_and_on_device_limits_require_verified_facts() {
 }
 
 #[test]
+fn processing_only_on_device_requires_verified_local_execution() {
+    for q in [
+        "写一封邮件，内容仅限本机处理",
+        "资料只允许在本地运行，写信",
+        "写一封邮件，数据必须留在本机",
+        "Write a note. Process only on this device.",
+        "Write a memo. Use only a local model.",
+    ] {
+        assert_scope(q, |p| p.external == Some(false));
+    }
+}
+
+#[test]
+fn free_models_require_a_verified_zero_cost_bound() {
+    for q in [
+        "写一封邮件，只允许免费模型",
+        "只用免费的模型，写一封邮件",
+        "写信，仅限免费模型",
+        "写信，模型选择只允许免费模型",
+        "Write a memo. Only use free models.",
+        "Write a note. Free models only.",
+    ] {
+        assert_scope(q, |p| p.cost_bound == Some(money(0)));
+    }
+    for q in [
+        "写信，内容仅限本机处理，只允许免费模型",
+        "写信，只能使用免费且本地的模型",
+        "写信，只允许免费模型且仅限本机处理",
+        "Write a memo. Use only free local models.",
+    ] {
+        assert_scope(q, |p| {
+            p.external == Some(false) && p.cost_bound == Some(money(0))
+        });
+    }
+    for q in [
+        "写信，只允许免费模型 Missing",
+        "写信，只允许免费模型且仅限本机模型 Missing 处理",
+        "写信，用在本机的模型 Missing 执行",
+        "写信，用 Missing 写并且只允许免费模型",
+        "写信，别用本地模型",
+        "Write a memo. Only use free model Missing.",
+        "Write an email. If it can only run on this device, stop.",
+    ] {
+        assert_scope(q, |_| false);
+    }
+    for q in [
+        "写信，引用“内容仅限本机处理”",
+        "写一封邮件，正文：只允许免费模型",
+        "比较免费模型和付费模型的区别",
+        "Write a note about local models.",
+        "Write a memo about the benefits of processing locally.",
+        "Translate \"Only use free models.\"",
+    ] {
+        assert_scope(q, |_| true);
+    }
+}
+
+fn assert_scope(text: &str, permitted: fn(&Candidate) -> bool) {
+    let mut s = snapshot();
+    s.paths.truncate(1);
+    for (external, cost) in [
+        (Some(true), None),
+        (Some(false), Some(0)),
+        (Some(true), Some(0)),
+        (Some(false), Some(1)),
+        (None, Some(0)),
+    ] {
+        s.paths[0].external = external;
+        s.paths[0].cost_bound = cost.map(money);
+        let p = &s.paths[0];
+        let expected = permitted(p);
+        let actual = run(&s, text, &[]);
+        if expected {
+            assert_eq!(actual, plan(&s, &p.path_ref), "{text}");
+        } else {
+            assert!(matches!(actual, Hold(_)), "{text} {external:?} {cost:?}");
+        }
+        assert_eq!(
+            allows(&s, text, &[], p),
+            expected,
+            "{text} {external:?} {cost:?}"
+        );
+    }
+}
+
+#[test]
 fn conversational_directives_and_quoted_material_do_not_switch_targets() {
     let mut s = snapshot();
     s.policy.defaults[0].kind = None;

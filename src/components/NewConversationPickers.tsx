@@ -515,10 +515,12 @@ export function NewConversationModelDialog({
         choice.service.revision === selection.service.revision
       : !selection.service && choice.modelValue === selection.modelValue,
   );
-  // Losing a selected or highlighted API model must not redirect Enter to another source.
+  // A lost selection must not redirect Enter to a different model or source.
   const defaultIndex = term
     ? 0
-    : selection.service
+    : selection.service ||
+        selection.modelValue !== null ||
+        existingModelsUnavailable
       ? selectedIndex
       : Math.max(selectedIndex, 0);
   const hiIndex = keyboardKey === null ? defaultIndex : (keyboardIndex ?? -1);

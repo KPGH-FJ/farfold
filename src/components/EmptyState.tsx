@@ -287,6 +287,7 @@ export function EmptyState({
   const preparationBlocked =
     archiveBlocked || (!automatic && selectionNeedsReview);
   const officialOpen = useNewConversationCheck({
+    draftChoice: newConversationChoice,
     agent: currentAgent,
     cwd: requestCwd,
     eligible: active && candidateSelected && !service && preparationComplete,

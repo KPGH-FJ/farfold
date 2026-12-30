@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import type { AgentCardModel } from "../runtime/agents";
 import { preparationProgram } from "../runtime/agent_preparation";
 import { subscribeAuthenticationChanges } from "../runtime/authentication";
+import { composerDrafts, type ConversationChoice } from "../runtime/drafts";
 import {
   officialReadOnlyTarget,
   savedOfficialReadOnlyTarget,
@@ -41,6 +42,14 @@ const openPurpose = {
   work: "codex-official-work",
 } as const;
 type Opening = keyof typeof openPurpose;
+
+function offers(option: ConfigOptionView | undefined, value: string) {
+  return (
+    option?.type === "select" &&
+    Array.isArray(option.options) &&
+    option.options.some((item) => item.value === value)
+  );
+}
 
 function matchesOpening(
   kind: Opening,
@@ -98,6 +107,7 @@ function matchesOpening(
 
 /** A deliberate open from the ordinary new-conversation page, independent of sending. */
 export function useNewConversationCheck({
+  draftChoice,
   agent,
   cwd,
   eligible,
@@ -105,6 +115,7 @@ export function useNewConversationCheck({
   readModels = false,
   onOpenIntent,
 }: {
+  draftChoice: ConversationChoice;
   agent?: AgentCardModel;
   cwd: string | null;
   eligible: boolean;
@@ -128,6 +139,20 @@ export function useNewConversationCheck({
   const blocksOrdinaryPreparation = readFailed || Boolean(check);
   const selection = check && setupStorage.confirmedSelection(agentId);
   const savedConfig = selection && !selection.service ? selection.config : {};
+  // Only an unconfigured draft can start from the setup defaults. Never fill
+  // one half of an existing model/effort pair from another selection.
+  const generation = composerDrafts.generation("new");
+  const { config: draftConfig, cwd: folder } = draftChoice;
+  const hasChoice = Object.keys(draftConfig).length > 0;
+  const config = hasChoice ? draftConfig : savedConfig;
+  const ownsChoice = () =>
+    composerDrafts.generation("new") === generation &&
+    draftChoice.agentId === agentId &&
+    draftChoice.cwd === folder &&
+    !draftChoice.service &&
+    !draftChoice.reviewRequired &&
+    draftChoice.config === draftConfig;
+  const [, refreshChoice] = useState(0);
   const latestAuthentication = useRef(0);
   const [authenticationRevision, setAuthenticationRevision] = useState(0);
   useEffect(() => {
@@ -140,6 +165,7 @@ export function useNewConversationCheck({
     });
   }, [agentId, enabled]);
   const catalogKey = JSON.stringify([
+    generation,
     agentId,
     program,
     cwd,
@@ -158,14 +184,8 @@ export function useNewConversationCheck({
     scope: typeof catalogScope;
     options: ConfigOptionView[] | null;
   }>();
-  const [pickedModel, setPickedModel] = useState<{
-    scope: typeof catalogScope;
-    config: Record<string, unknown>;
-  }>();
   const catalog =
     catalogResult?.scope === catalogScope ? catalogResult : undefined;
-  const config =
-    pickedModel?.scope === catalogScope ? pickedModel.config : savedConfig;
   const discoverModels = Boolean(
     readModels && check && cwd && allowed && !catalog,
   );
@@ -176,6 +196,7 @@ export function useNewConversationCheck({
       !abort.signal.aborted &&
       latestAuthentication.current === authenticationRevision &&
       modelReadAllowed.current &&
+      ownsChoice() &&
       catalogOwner.current === catalogScope;
     // The setup connection advertises model choices. The official open still
     // verifies the selected model and effort on the same account before handoff.
@@ -218,20 +239,34 @@ export function useNewConversationCheck({
       }
     })();
     return () => abort.abort();
-  }, [agentId, catalogScope, cwd, discoverModels]);
+  }, [agentId, catalogScope, cwd, discoverModels, draftConfig]);
   const declaredModels = catalog?.options?.filter(
     (option) => option.id === check?.modelOptionId,
   );
   const model = declaredModels?.length === 1 ? declaredModels[0] : undefined;
   const modelOption =
-    model?.type === "select" && model.options.length
+    model?.type === "select" &&
+    Array.isArray(model.options) &&
+    model.options.length
       ? { ...model, currentValue: config[model.id] }
       : null;
-  const target =
-    cwd && check
+  const efforts = catalog?.options?.filter(
+    (option) => option.id === check?.reasoningOptionId,
+  );
+  const available = (candidate: OfficialReadOnlyTarget) =>
+    !catalog ||
+    (offers(model, candidate.model) &&
+      (!efforts?.length ||
+        (efforts.length === 1 &&
+          offers(efforts[0], candidate.reasoningEffort))));
+  const requested =
+    cwd && check && ownsChoice()
       ? savedOfficialReadOnlyTarget(agentId, cwd, check, config)
       : null;
+  const target =
+    requested && !discoverModels && available(requested) ? requested : null;
   const scopeKey = JSON.stringify([
+    generation,
     agentId,
     program,
     cwd,
@@ -263,6 +298,7 @@ export function useNewConversationCheck({
   const current = () =>
     mounted.current &&
     live.current === scope &&
+    (!check || ownsChoice()) &&
     latestAuthentication.current === authenticationRevision;
 
   const open = async (kind: Opening) => {
@@ -355,22 +391,24 @@ export function useNewConversationCheck({
         running.current ||
         !check ||
         !cwd ||
-        !modelOption?.options.some((item) => item.value === value)
+        !offers(modelOption ?? undefined, value)
       )
         return false;
       const effort =
-        config[check.reasoningOptionId] ??
-        catalog?.options?.find(
-          (option) => option.id === check.reasoningOptionId,
-        )?.currentValue;
+        hasChoice || Object.hasOwn(config, check.reasoningOptionId)
+          ? config[check.reasoningOptionId]
+          : efforts?.[0]?.currentValue;
       const next = {
+        ...draftConfig,
         [check.modelOptionId]: value,
         [check.reasoningOptionId]: effort,
       };
-      if (!savedOfficialReadOnlyTarget(agentId, cwd, check, next)) return false;
+      const selected = savedOfficialReadOnlyTarget(agentId, cwd, check, next);
+      if (!selected || !available(selected)) return false;
       // A button still on screen may be invoked before React commits this selection.
       live.current = { key: scopeKey };
-      setPickedModel({ scope: catalogScope, config: next });
+      draftChoice.config = next;
+      refreshChoice((revision) => revision + 1);
       return true;
     },
     blocksOrdinaryPreparation,
@@ -441,7 +479,7 @@ export function useNewConversationCheck({
           : failure?.scope === scope
             ? `${failure.message} ${limits}`
             : check && cwd
-              ? pickedModel?.scope === catalogScope
+              ? hasChoice
                 ? `${limits} ${S.modelSelectionPending}`
                 : limits
               : null,

@@ -670,6 +670,10 @@ async fn binding_limits_hold_both_before_selection_and_at_the_real_prompt_bounda
         "不要交给 OpenCode，写一封邮件",
         "写一封邮件，不能花一分钱",
         "写一封邮件，任何资料都不能离开本机",
+        "写一封邮件，内容仅限本机处理",
+        "写一封邮件，只允许免费模型",
+        "Write a letter. Only use free models.",
+        "Write a letter. Process on this device only.",
     ];
     for text in held {
         assert!(
@@ -872,6 +876,10 @@ async fn existing_agent_checks_explicit_exclusions_at_submission_without_a_manua
         "不准用 OpenCode，帮我改一下措辞",
         "写一封邮件，不能花一分钱",
         "写一封邮件，任何资料都不能离开本机",
+        "写一封邮件，内容仅限本机处理",
+        "写一封邮件，只允许免费模型",
+        "Write a letter. Only use free models.",
+        "Write a letter. Process on this device only.",
     ] {
         let result = offer(&f, &m, A, &state.session_id, (None, None), text, || ()).await;
         assert_eq!(result, Err(dispatch::LIMITS.to_owned()), "{text}");
