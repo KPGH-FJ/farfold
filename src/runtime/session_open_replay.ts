@@ -13,7 +13,7 @@ import {
 import type { OpenResult } from "./session_open_types";
 import type { ThreadState } from "./session_types";
 import {
-  applyHistoricalReplyStopped,
+  applyHistoricalReplyOutcome,
   pushRawSessionEvent,
 } from "./session_projection";
 import { isProgramStatusNotification } from "./program_status";
@@ -83,7 +83,7 @@ export function isOwnerHistoryMarker(event: unknown, token: string): boolean {
 
 /** The native loader forwards the source immediately before its local marker.
  * A notification alone never establishes that a reply stopped. */
-function stopSourceId(event: unknown, sessionId: string) {
+function outcomeSource(event: unknown, sessionId: string) {
   if (!event || typeof event !== "object" || Array.isArray(event)) return;
   const source = event as Record<string, unknown>;
   if (
@@ -99,10 +99,16 @@ function stopSourceId(event: unknown, sessionId: string) {
   if (
     Object.keys(params).length === 3 &&
     params.sessionId === sessionId &&
-    params.stopReason === "aborted" &&
+    (params.stopReason === "aborted" || params.stopReason === "failed") &&
     typeof params.userMessageId === "string"
   )
-    return params.userMessageId;
+    return {
+      id: params.userMessageId,
+      kind:
+        params.stopReason === "aborted"
+          ? "historicalReplyStopped"
+          : "historicalReplyFailed",
+    };
 }
 
 /** One private state consumes the original queue once and transfers on success.
@@ -116,7 +122,7 @@ export class SessionOpenReplay {
   private delivered: (() => void) | null = null;
   private endWait?: () => void;
   private permissionChanges = 0;
-  private precedingStopId?: string;
+  private precedingOutcome?: ReturnType<typeof outcomeSource>;
 
   constructor(
     private input: OpenInput,
@@ -136,7 +142,7 @@ export class SessionOpenReplay {
         this.baseline?.observe(event, phase);
         if (
           phase === "history" &&
-          applyHistoricalReplyStopped(state, event, this.precedingStopId)
+          applyHistoricalReplyOutcome(state, event, this.precedingOutcome)
         )
           return;
         applySessionEvent(state, event, phase === "following");
@@ -149,7 +155,7 @@ export class SessionOpenReplay {
     if (!isOwnerHistoryMarker(event, this.token)) return false;
     if (!this.projection.mark(this.token, Boolean(this.input.nativeSessionId)))
       return false;
-    this.precedingStopId = undefined;
+    this.precedingOutcome = undefined;
     this.delivered?.();
     return true;
   }
@@ -158,12 +164,12 @@ export class SessionOpenReplay {
     // Advance on every input, including events with no transcript item.
     const result = this.project(event);
     const sessionId = this.input.nativeSessionId;
-    this.precedingStopId =
+    this.precedingOutcome =
       result === "consumed" &&
       this.projection.phase === "history" &&
       sessionId &&
       sessionId === this.projection.state?.nativeSessionId
-        ? stopSourceId(event, sessionId)
+        ? outcomeSource(event, sessionId)
         : undefined;
     return result;
   }
@@ -267,7 +273,7 @@ export class SessionOpenReplay {
     return this.projection.complete;
   }
   clear(): void {
-    this.precedingStopId = undefined;
+    this.precedingOutcome = undefined;
     this.projection.clear();
     this.baseline = undefined;
     this.permissionChanges = 0;

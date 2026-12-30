@@ -302,17 +302,18 @@ export function pushNotification(s: ThreadState, update: unknown): void {
   );
 }
 
-/** Original history displays a stopped reply without settling any live work. */
-export function applyHistoricalReplyStopped(
+/** An official history outcome never settles any live work. */
+export function applyHistoricalReplyOutcome(
   s: ThreadState,
   event: unknown,
-  precedingStopId?: string,
+  preceding?: { id: string; kind: string },
 ): boolean {
   if (!event || typeof event !== "object" || Array.isArray(event)) return false;
   const marker = event as Record<string, unknown>;
   if (
     Object.keys(marker).length !== 4 ||
-    marker.kind !== "historicalReplyStopped" ||
+    (marker.kind !== "historicalReplyStopped" &&
+      marker.kind !== "historicalReplyFailed") ||
     !s.nativeSessionId ||
     !s.connectionId ||
     marker.nativeSessionId !== s.nativeSessionId ||
@@ -327,27 +328,31 @@ export function applyHistoricalReplyStopped(
   if (user?.kind !== "user" || user.messageId !== marker.userMessageId)
     return false;
   const source = lastItem(s);
+  const paired =
+    preceding?.id === marker.userMessageId && preceding.kind === marker.kind;
+  const failed = marker.kind === "historicalReplyFailed";
+  if (failed && !paired) return false;
+  const message = failed
+    ? STRINGS.thread.historyReplyFailure
+    : STRINGS.thread.stopped;
   if (
-    precedingStopId === marker.userMessageId &&
+    paired &&
     source?.kind === "raw" &&
     source.streamNeutral &&
     source.label === "notification"
   )
-    source.label = "historicalReplyStopped";
+    source.label = marker.kind;
   if (
     s.items
       .slice(userIndex + 1)
-      .some(
-        (item) =>
-          item.kind === "notice" && item.message === STRINGS.thread.stopped,
-      )
+      .some((item) => item.kind === "notice" && item.message === message)
   )
     return true;
   sealStreams(s);
   s.items.push({
     kind: "notice",
     id: nextItemId(),
-    message: STRINGS.thread.stopped,
+    message,
     time: Date.now(),
   });
   return true;

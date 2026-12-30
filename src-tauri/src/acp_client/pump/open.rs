@@ -31,13 +31,14 @@ impl Drop for OpeningRoute {
 }
 
 // Authority comes from the existing official connection, never a peer field.
-fn allows_stopped_history(
+fn allows_worker_history(
     pi_sdk: bool,
     copilot_sdk: bool,
+    official_work: bool,
     purpose: crate::acp_client::open_purpose::OpenPurpose,
     preview_token: Option<&str>,
 ) -> bool {
-    (pi_sdk || copilot_sdk)
+    (pi_sdk || copilot_sdk || official_work)
         && purpose == crate::acp_client::open_purpose::OpenPurpose::Conversation
         && preview_token.is_none()
 }
@@ -142,12 +143,16 @@ pub(crate) async fn open_session_on_connection(
     let resumed = native_session_id.is_some();
     let mut received =
         load_notifications::Opening::new(native_session_id.as_deref(), &ops, pending);
-    if allows_stopped_history(pi_sdk, copilot_sdk, purpose, preview_token.as_deref())
-        && let Some(prefix) = received.as_mut()
+    if allows_worker_history(
+        pi_sdk,
+        copilot_sdk,
+        ops.official_work,
+        purpose,
+        preview_token.as_deref(),
+    ) && let Some(prefix) = received.as_mut()
     {
-        // Both official workers use the existing Pi history notification.
-        // Limit its interpretation to this original load, never a live update.
-        prefix.pi_sdk_history = true;
+        // Interpret a worker outcome only in its original load, never live.
+        prefix.worker_history = true;
     }
     let wire_cwd = ops.configuration_dialect.wire_cwd(cwd)?;
     let mut set_starting_title = false;
@@ -567,7 +572,7 @@ pub(crate) async fn open_session_on_connection(
         // in the route inbox. Their projection belongs to this open only.
         if purpose == super::super::open_purpose::OpenPurpose::Conversation
             && (recorded_config.is_none()
-                || received.pi_sdk_history
+                || received.worker_history
                 || matches!(
                     ops.tool_outcome_source,
                     super::super::live_status::ToolOutcomeSource::Devin
@@ -588,7 +593,7 @@ pub(crate) async fn open_session_on_connection(
                 (&ops, &presentation),
             );
         }
-        received.pi_sdk_history = false;
+        received.worker_history = false;
         let (models, invalid) = std::mem::take(&mut received.deferred).apply(&mut configuration);
         deferred_models.extend(models);
         config_state = configuration.options();
@@ -753,28 +758,30 @@ async fn set_draft_title(
 
 #[cfg(test)]
 mod tests {
-    use super::allows_stopped_history;
+    use super::allows_worker_history;
 
     #[test]
     fn stopped_history_requires_the_original_sdk_conversation_prefix() {
         use crate::acp_client::open_purpose::OpenPurpose::*;
-        for (pi, copilot, allowed) in [
-            (true, false, true),
-            (false, true, true),
-            (false, false, false),
+        for (pi, copilot, work, allowed) in [
+            (true, false, false, true),
+            (false, true, false, true),
+            (false, false, true, true),
+            (false, false, false, false),
         ] {
             assert_eq!(
-                allows_stopped_history(pi, copilot, Conversation, None),
+                allows_worker_history(pi, copilot, work, Conversation, None),
                 allowed
             );
-            assert!(!allows_stopped_history(
+            assert!(!allows_worker_history(
                 pi,
                 copilot,
+                work,
                 Conversation,
                 Some("preview")
             ));
             for purpose in [ImportPreview, SearchReadOnly] {
-                assert!(!allows_stopped_history(pi, copilot, purpose, None));
+                assert!(!allows_worker_history(pi, copilot, work, purpose, None));
             }
         }
     }

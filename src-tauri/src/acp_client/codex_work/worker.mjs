@@ -556,6 +556,13 @@ export function createCodexWork(target, native, host, fail) {
       .then(async () => {
         if (!current()) return;
         const sessionId = source.id;
+        if (update.sessionUpdate === "history_outcome") {
+          const { userMessageId, stopReason } = update;
+          return host({
+            method: "_farfold/session/history_outcome",
+            params: { sessionId, userMessageId, stopReason },
+          });
+        }
         if (update.sessionUpdate === "codex_native_event") {
           return host({
             method: "_farfold/session/native_event",
@@ -815,7 +822,7 @@ export function createCodexWork(target, native, host, fail) {
           return;
         accountEpoch += 1;
         if (owner) owner.valid = false;
-        if (active?.sent) fail();
+        if (active?.sent || (owner?.ready && !active)) fail();
         return;
       }
       if (
@@ -852,6 +859,9 @@ export function createCodexWork(target, native, host, fail) {
               )
               .then(fail, fail);
           }
+          fail();
+        } else if (owner?.ready && !run) {
+          // Retire the displayed verification as soon as the idle owner drifts.
           fail();
         }
         return;

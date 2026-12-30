@@ -64,12 +64,24 @@ native(
     });
     await f.worker.request("session/load", loadParams);
     assert.deepEqual(
-      f.events.map((e) => [e.params.sessionId, e.params.update.content.text]),
+      f.events
+        .slice(0, 2)
+        .map((e) => [e.params.sessionId, e.params.update.content.text]),
       [
         [threadId, "First question"],
         [threadId, "Partial answer"],
       ],
     );
+    assert.deepEqual(f.events.slice(2), [
+      {
+        method: "_farfold/session/history_outcome",
+        params: {
+          sessionId: threadId,
+          userMessageId: "previous-turn:question",
+          stopReason: "aborted",
+        },
+      },
+    ]);
     assert.ok(!methods(f).includes("turn/start"));
     f.worker.notification("thread/settings/updated", {
       threadId,
@@ -204,6 +216,7 @@ native(
           threadId,
           threadSettings: { ...update, ...drift },
         });
+      assert.equal(f.failed(), 1);
       await assert.rejects(f.worker.request("session/prompt", promptParams));
       assert.ok(!methods(f).includes("turn/start"));
     }
@@ -272,5 +285,39 @@ native(
     ]);
     await assert.rejects(f.worker.request("session/prompt", promptParams));
     assert.equal(methods(f).filter((m) => m === "turn/start").length, 1);
+  },
+);
+
+native(
+  "keeps a failed partial answer with its actual question and never closes a successful one",
+  async () => {
+    const f = await readWorker((method) => {
+      if (method === "thread/turns/list")
+        return {
+          data: [
+            { ...interrupted, status: "failed" },
+            { ...interrupted, id: "other-turn", status: "completed" },
+          ],
+          nextCursor: null,
+        };
+    });
+    await f.worker.request("session/load", loadParams);
+    assert.deepEqual(
+      f.events.map((e) => e.method),
+      [
+        "session/update",
+        "session/update",
+        "_farfold/session/history_outcome",
+        "session/update",
+        "session/update",
+      ],
+    );
+    assert.deepEqual(f.events[2].params, {
+      sessionId: threadId,
+      userMessageId: "previous-turn:question",
+      stopReason: "failed",
+    });
+    assert.equal(f.failed(), 0);
+    assert.ok(!methods(f).includes("turn/start"));
   },
 );

@@ -24,6 +24,7 @@ fn ops() -> SessionOps {
         configuration_dialect: Default::default(),
         session_title_supported: false,
         live_status_enabled: true,
+        official_work: false,
         tool_outcome_source: Default::default(),
         tool_media_enabled: true,
         history_supplement_source: None,

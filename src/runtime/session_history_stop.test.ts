@@ -473,3 +473,49 @@ it("preserves unpaired, extended and live notifications alongside a trusted pair
   ]);
   expect(state.items.filter((item) => item.kind === "notice")).toHaveLength(1);
 });
+
+it.each([
+  "same",
+  "wrong connection",
+  "different question",
+  "unmarked",
+  "only live",
+])(
+  "keeps failed replies distinct from interrupted or live work (%s)",
+  (mode) => {
+    const replay = startReplay();
+    replay.push(question("first"));
+    replay.push({
+      update: {
+        sessionUpdate: "agent_message_chunk",
+        messageId: "before-error",
+        content: { type: "text", text: "Partial answer" },
+      },
+    });
+    if (mode === "only live") finishReplay(replay);
+    replay.push({
+      ...stopSource,
+      params: { ...stopSource.params, stopReason: "failed" },
+    });
+    if (mode !== "unmarked")
+      replay.push({
+        ...firstStop,
+        kind: "historicalReplyFailed",
+        ...(mode === "wrong connection" && { connectionId: "other" }),
+        ...(mode === "different question" && { userMessageId: "other" }),
+      });
+    if (mode !== "only live") finishReplay(replay);
+    const state = replay.accept(replayResult, null);
+    expect(state.items.find((i) => i.kind === "agent")).toMatchObject({
+      text: "Partial answer",
+    });
+    const notices = state.items.filter((i) => i.kind === "notice");
+    if (mode === "same") {
+      expect(notices).toMatchObject([
+        { message: "这次回复失败，已收到的内容可能不完整。" },
+      ]);
+      expect(diagnostics(state)).toContain("历史失败记录");
+    } else expect(notices).toHaveLength(0);
+    expect(state.connectionOutcomeUnknown).toBeFalsy();
+  },
+);

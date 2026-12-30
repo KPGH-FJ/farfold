@@ -197,6 +197,7 @@ async fn exercise(mode: &str, expected_polls: usize) {
     let ops = super::SessionOps {
         session_tools: crate::acp_client::session_tools::Availability::unavailable(),
         live_status_enabled: false,
+        official_work: false,
         tool_outcome_source: Default::default(),
         tool_media_enabled: false,
         history_supplement_source: None,

@@ -3,7 +3,12 @@ use serde_json::json;
 
 #[test]
 fn local_approval_output_and_history_kinds_are_not_notification_discriminators() {
-    for kind in ["permissionRequest", "toolOutput", "historicalReplyStopped"] {
+    for kind in [
+        "permissionRequest",
+        "toolOutput",
+        "historicalReplyStopped",
+        "historicalReplyFailed",
+    ] {
         let raw = json!({"sessionId":"owned","kind":kind,"futureField":true});
         assert_eq!(
             guard_notification(raw.clone()),

@@ -214,6 +214,7 @@ export function historyUpdates(threadId, turns, cwd = null) {
       throw new Error("未能核对对话历史");
     turnIds.add(turn.id);
     const itemIds = new Set();
+    let userMessageId;
     for (const item of turn.items) {
       if (!id(item?.id) || itemIds.has(item.id))
         throw new Error("未能核对对话历史");
@@ -223,6 +224,7 @@ export function historyUpdates(threadId, turns, cwd = null) {
         case "userMessage":
           if (!Array.isArray(item.content))
             throw new Error("未能完整读取对话中的消息内容");
+          if (item.content.length) userMessageId = key;
           for (const block of item.content) {
             updates.push(
               message("user_message_chunk", key, recordedInput(block)),
@@ -260,6 +262,21 @@ export function historyUpdates(threadId, turns, cwd = null) {
             sessionUpdate: "codex_native_event",
             history: { threadId, turnId: turn.id, item },
           });
+      }
+    }
+    if (turn.status !== "completed") {
+      if (userMessageId) {
+        updates.push({
+          sessionUpdate: "history_outcome",
+          userMessageId,
+          stopReason: turn.status === "interrupted" ? "aborted" : "failed",
+        });
+      } else {
+        // No attributable user question. Do not mark a different reply.
+        updates.push({
+          sessionUpdate: "codex_native_event",
+          history: { threadId, turnId: turn.id, status: turn.status },
+        });
       }
     }
   }

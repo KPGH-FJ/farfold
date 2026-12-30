@@ -125,6 +125,7 @@ pub(crate) struct SessionOps {
     pub(crate) configuration_dialect: super::session_config::Dialect,
     pub(crate) session_title_supported: bool,
     pub(crate) live_status_enabled: bool,
+    pub(super) official_work: bool,
     pub(super) tool_outcome_source: super::live_status::ToolOutcomeSource,
     pub(crate) tool_media_enabled: bool,
     pub(super) history_supplement_source: Option<super::history_supplement::OpeningSource>,

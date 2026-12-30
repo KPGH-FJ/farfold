@@ -804,6 +804,7 @@ impl AcpManager {
             configuration_dialect: Default::default(),
             session_title_supported: false,
             live_status_enabled,
+            official_work: single_session_worker,
             tool_outcome_source: Default::default(),
             tool_media_enabled: super::tool_media::enabled(agent),
             history_supplement_source: super::history_supplement::OpeningSource::capture(

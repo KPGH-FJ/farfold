@@ -116,6 +116,7 @@ pub(super) fn guard_notification(value: Value) -> Value {
                 | "permissionRequest"
                 | "toolOutput"
                 | "historicalReplyStopped"
+                | "historicalReplyFailed"
                 | super::live_status::TOOL_RESULT_UNCONFIRMED
                 | super::live_status::TOOL_RESULT_INTERRUPTED
         )
