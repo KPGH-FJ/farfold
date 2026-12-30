@@ -202,3 +202,92 @@ async fn three_manual_pairs_resume_the_original_after_switching_and_revoke_only_
         seen
     );
 }
+
+// Recreate both owners. Only the SQLite history and service permissions
+// survive. Neither the live cost reading nor a prior reply is copied.
+#[tokio::test(flavor = "multi_thread")]
+async fn reopening_the_store_requires_the_original_payer_before_loading_or_sending() {
+    let mut f = Fixture::new();
+    setup(&f);
+    let vault = TestVault::default();
+    let original = {
+        let m = manager(&f);
+        let (session, ended) = connect(&f, &m, &vault, (A, "X"), None).await.unwrap();
+        assert_eq!(session, "A-X");
+        submit(&f, &m, &session, None, "first", false)
+            .await
+            .unwrap();
+        until_end(&ended, 1).await;
+        m.disconnect(A, &f.cwd).await.unwrap();
+        assert!(f.get(A, "X").text_confirmed);
+        saved(&f, A, &session, "X")
+    };
+    f.store = crate::meta_store::MetaStore::open(&f.cwd.join("metadata.db")).unwrap();
+    let m = manager(&f);
+    let history = || {
+        let row = f
+            .store
+            .list_sessions()
+            .unwrap()
+            .into_iter()
+            .find(|row| row.agent_id == A && row.native_session_id.as_deref() == Some("A-X"))
+            .unwrap();
+        row.config_options.unwrap()
+    };
+    let seen = || {
+        std::fs::read_to_string(f.cwd.join("seen"))
+            .unwrap()
+            .lines()
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let before = seen();
+    assert_eq!(before, ["start A", "A-X first"]);
+    assert!(!f.get(A, "X").source_verified);
+    assert!(!f.get(A, "X").text_confirmed);
+    for other_payer in [false, true] {
+        if other_payer {
+            let mut wrong = f.fact(A, "X");
+            wrong.settings.clear();
+            wrong.billing_project = "different-project".into();
+            resources::observe(&f.store, wrong).unwrap();
+            // Even a fresh manual grant for this other project is not
+            // authority to rebind this conversation.
+            f.grant(A, "X", Access::Manual);
+            assert!(f.get(A, "X").available);
+        }
+        assert_eq!(history(), original);
+        assert!(
+            connect(&f, &m, &vault, (A, "X"), Some(("A-X", history())))
+                .await
+                .is_err()
+        );
+        assert_eq!(seen(), before);
+        assert_eq!(*vault.reads.borrow(), ["X"]);
+        assert_eq!(history(), original);
+    }
+    let mut fresh = f.fact(A, "X");
+    fresh.settings.clear();
+    resources::observe(&f.store, fresh).unwrap();
+    f.grant(A, "X", Access::Manual);
+    assert!(f.get(A, "X").source_verified);
+    assert!(!f.get(A, "X").text_confirmed);
+    let (resumed, ended) = connect(&f, &m, &vault, (A, "X"), Some(("A-X", history())))
+        .await
+        .unwrap();
+    assert_eq!(resumed, "A-X");
+    assert!(!f.get(A, "X").text_confirmed);
+    submit(&f, &m, &resumed, None, "next", false).await.unwrap();
+    until_end(&ended, 1).await;
+    m.disconnect(A, &f.cwd).await.unwrap();
+    assert!(f.get(A, "X").text_confirmed);
+    assert_eq!(
+        saved(&f, A, &resumed, "X")["_farfoldService"],
+        original["_farfoldService"]
+    );
+    assert_eq!(vault.reads.into_inner(), ["X", "X"]);
+    assert_eq!(
+        seen(),
+        ["start A", "A-X first", "start A", "loaded A-X", "A-X next"]
+    );
+}
