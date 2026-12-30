@@ -1451,7 +1451,7 @@ mod declaration_transport_tests;
 mod route_diagnostics_tests;
 
 #[cfg(test)]
-mod copilot_tests;
+pub(crate) mod copilot_tests;
 
 #[cfg(test)]
 mod transport_selection_tests;

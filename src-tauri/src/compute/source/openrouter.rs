@@ -24,6 +24,7 @@ pub(super) struct Report {
     tenant: String,
     project: String,
     entitlement: String,
+    delivery_policy: Option<String>,
     expires: u64,
     usage: Usage,
     budgets: Vec<Limit>,
@@ -53,6 +54,10 @@ impl Report {
             tenant: self.tenant.clone(),
             billing_project: self.project.clone(),
             entitlement: self.entitlement.clone(),
+            delivery_policy: self
+                .delivery_policy
+                .clone()
+                .filter(|_| dated_model(&path.model)),
             settings: String::new(),
             observed_at_ms: self.usage.observed_at_ms,
             expires_at_ms,
@@ -235,6 +240,53 @@ fn budget(layer: &Value, subject: &str, now: u64, expires: u64) -> Option<(Limit
     Some((window, rule))
 }
 
+// A short name, automatic router, preset or modifier cannot establish
+// an identical execution model across separately billed workspaces.
+fn dated_model(model: &str) -> bool {
+    let Some((provider, name)) = model.split_once('/') else {
+        return false;
+    };
+    let plain = |part: &str| {
+        !part.is_empty()
+            && part.bytes().all(|b| {
+                b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'.' | b'_')
+            })
+    };
+    if !plain(provider) || provider == "openrouter" || !plain(name) || name.len() <= 11 {
+        return false;
+    }
+    let (base, suffix) = name.split_at(name.len() - 11);
+    let Some(date) = suffix.strip_prefix('-') else {
+        return false;
+    };
+    !base
+        .split(['.', '-', '_'])
+        .any(|s| matches!(s, "auto" | "latest" | "router" | "preview"))
+        && utc(&Value::String(format!("{date}T00:00:00Z"))).is_some()
+}
+
+// Only comparable receipts can share an execution group. A missing field
+// does not invalidate an otherwise useful reading of the payer and balance.
+fn delivery_policy(key: &Value) -> Option<String> {
+    let regions = key.get("allowed_data_regions")?.as_array()?;
+    if regions.is_empty()
+        || regions.len() > 3
+        || regions
+            .iter()
+            .any(|r| !matches!(r.as_str(), Some("global" | "europe" | "us")))
+    {
+        return None;
+    }
+    let policy = key.get("data_policy")?;
+    policy.get("free_model_training_disabled")?.as_bool()?;
+    policy.get("paid_model_training_disabled")?.as_bool()?;
+    let retention = policy.get("zdr_required")?;
+    for provider in ["anthropic", "google", "openai", "other", "xai"] {
+        retention.get(provider)?.as_bool()?;
+    }
+    Some(digest(&(regions, policy)))
+}
+
 pub(super) fn report(response: &Value, now: u64) -> Option<Report> {
     if response.get("error").is_some() {
         return None;
@@ -312,6 +364,7 @@ pub(super) fn report(response: &Value, now: u64) -> Option<Report> {
         subject,
         tenant,
         project,
+        delivery_policy: delivery_policy(key),
         entitlement: digest(&(
             "openrouter-credits",
             key.get("is_free_tier")?.as_bool()?,

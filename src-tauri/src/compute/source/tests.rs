@@ -22,6 +22,74 @@ fn body() -> Value {
     }})
 }
 
+fn scoped_body(region: &str) -> Value {
+    let mut value = body();
+    value["data"]["data_policy"] = json!({
+        "free_model_training_disabled":true,
+        "paid_model_training_disabled":true,
+        "zdr_required":{"anthropic":true,"google":true,"openai":true,"other":true,"xai":true}
+    });
+    value["data"]["allowed_data_regions"] = json!([region]);
+    value
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(crate) fn text_fact(path: &ResourcePath, region: &str) -> resources::SourceFact {
+    let mut value = scoped_body(region);
+    value["data"]["workspace_id"] = json!(path.service_id);
+    openrouter::report(&value, resources::now().unwrap())
+        .unwrap()
+        .fact(path)
+}
+
+#[test]
+fn only_matching_data_controls_and_an_explicit_model_can_supply_delivery_evidence() {
+    let f = Fixture::new();
+    let mut path = selected(&f.all()).clone();
+    let now = resources::now().unwrap();
+    let policy = |key: &Value, path: &ResourcePath| {
+        openrouter::report(key, now)
+            .unwrap()
+            .fact(path)
+            .delivery_policy
+    };
+    let value = scoped_body("global");
+    for name in [
+        "same",
+        "vendor/text",
+        "openrouter/auto",
+        "vendor/text-2026-03-12:free",
+        "vendor/text-2026-02-29",
+        "vendor/latest-2026-11-11",
+        "vendor/auto-2026-10-12",
+        "vendor/a/other-2026-10-12",
+        "vendor/🙂-2026-10-12",
+    ] {
+        path.model = name.into();
+        assert!(policy(&value, &path).is_none(), "{name}");
+    }
+    path.model = "vendor/text-2026-03-12".into();
+    let proof = policy(&value, &path).unwrap();
+    for mut missing in [body(), scoped_body("unknown"), scoped_body("us")] {
+        missing["data"]["data_policy"]["zdr_required"]["anthropic"] = Value::Null;
+        assert!(policy(&missing, &path).is_none());
+    }
+    assert!(policy(&body(), &path).is_none());
+    assert!(policy(&scoped_body("unknown"), &path).is_none());
+    assert_ne!(policy(&scoped_body("us"), &path).unwrap(), proof);
+    for field in [
+        "paid_model_training_disabled",
+        "free_model_training_disabled",
+    ] {
+        let mut other = value.clone();
+        other["data"]["data_policy"][field] = json!(false);
+        assert_ne!(policy(&other, &path).unwrap(), proof);
+    }
+    let mut other = value;
+    other["data"]["data_policy"]["zdr_required"]["openai"] = json!(false);
+    assert_ne!(policy(&other, &path).unwrap(), proof);
+}
+
 fn capped() -> Value {
     let mut value = body();
     let key = &mut value["data"];
@@ -428,6 +496,7 @@ async fn completing_another_turn_cannot_hide_a_new_budget_or_preserve_a_failed_r
             &path.service_revision,
             path.source_id.as_deref().unwrap(),
             "confirmed",
+            None,
         )
         .unwrap();
         let in_flight = f.permit(path).unwrap();

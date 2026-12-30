@@ -37,6 +37,7 @@ fn confirm(f: &Fixture, settings: &str) -> Result<(), String> {
         &path.service_revision,
         path.source_id.as_ref().unwrap(),
         settings,
+        None,
     )
 }
 

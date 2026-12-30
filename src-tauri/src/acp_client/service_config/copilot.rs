@@ -25,6 +25,18 @@ pub(in crate::acp_client) fn registered(agent: &AgentRow) -> bool {
     agent.source == "registry" && agent.id == AGENT_ID
 }
 
+// The SDK prefixes the raw wire model with the exact service identity.
+// Matching only the suffix would accept a different saved service.
+pub(in crate::acp_client) fn registered_text_model(
+    identity: &crate::credentials::ServiceIdentity,
+) -> String {
+    format!(
+        "farfold-{}/{}",
+        super::provider_suffix(identity),
+        identity.model
+    )
+}
+
 fn reviewed_api_types(name: Option<&str>, version: Option<&str>) -> &'static [&'static str] {
     if name != Some("Copilot") {
         return &[];

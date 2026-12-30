@@ -71,3 +71,6 @@
 - `53433129c` [本机合成进程](../../../src-tauri/src/acp_client/compute_dispatch/preparation/tests/peer/distribution.rs)核 A+X、B+X、A+Y 和原会话回到 X，B 撤权后不取钥。后续补核自动等待期间选择变化、费用与外发限制、断开重连和停止归属。真实付款主体、额度、扣费及三组正式交付仍缺。
 - `b1935876e` macOS 工作树隔离版 0.1.11 五次正常启退。纯文字双稿切换并冷读、无配置时手选搜索和返回、自动未授权时取消与回到设置。未建真实对话。该版 Windows x64 只做交叉静态检查。
 - Codex 官方接法核发前权限漂移、未发回执、保留原稿及同号空历史。曾复现执行占用未归还。`873d450ed` [本机模拟官方连接](../../../src-tauri/src/acp_client/session/official_reconnect.rs)复验原请求匹配时归还并可恢复。仍需符合[现行专项许可](../../../AGENTS.md#当前有效的授权与限制)及实际费用条件。
+- `dc6f80a64` [合成 OpenCode 连接](../../../src-tauri/src/acp_client/active_prompt_background_tests.rs)核后台命令回执在等待容量和保存配置期间迟到，未交出的内容只保留一次，已交出的独立请求不被撤回。[旧回复隔离](../../../src/runtime/desktop_notifications.success-channel.test.ts)另核等待期间的无编号正文和取消后重复编号，不据此自动放行后续内容。未证明工具进程实际退出。
+- `a83cc6968` [原生提交对照](../../../src-tauri/src/acp_client/compute_dispatch/preparation/tests/peer.rs)先复现「零新增费用」被忽略。修复后另核主题问号后要求不外发、介绍时限本机处理，覆盖选择前与原对话提交。
+- [同一程序的双来源](../../../src-tauri/src/acp_client/compute_dispatch/preparation/tests/origins.rs)用 Apple 芯片 Mac 的合成托管安装、OpenRouter 回执和已确认配置。仅比较同一安装、Responses 接口、带日期的明确模型、生效设置和工作文件夹，两条路径均有独立的近期纯文字答复，主体、租户、权益、数据区域、训练和保留策略相符。付款项目、许可与占用分别核对。交换顺序改变选择，同序或区域不同暂停，撤权后仅余获准项目。未启动真实 SDK 或拿取凭据。没有固定下游厂商的证据，也不计为两个执行组合。

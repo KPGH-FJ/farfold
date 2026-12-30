@@ -56,6 +56,7 @@ pub(crate) struct SourceFact {
     pub tenant: String,
     pub billing_project: String,
     pub entitlement: String,
+    pub delivery_policy: Option<String>,
     pub settings: String,
     pub observed_at_ms: u64,
     pub expires_at_ms: u64,
@@ -82,6 +83,7 @@ struct Transport {
     expires_at_ms: u64,
     text_workspace: Option<PathBuf>,
     last_text_ms: u64,
+    equivalence: Option<String>,
 }
 
 impl Transport {
@@ -92,6 +94,7 @@ impl Transport {
             expires_at_ms,
             text_workspace: None,
             last_text_ms: 0,
+            equivalence: None,
         }
     }
 
@@ -126,6 +129,7 @@ pub(super) struct Evidence {
     payer: String,
     pub display: String,
     transport: Option<Transport>,
+    delivery: Option<String>,
     model: String,
     pub maximum: Option<Charge>,
     pub usage: Option<Usage>,
@@ -340,6 +344,7 @@ pub(crate) fn observe_reconciled(
         &source_id,
         &fact.service_revision,
         &fact.settings,
+        &fact.delivery_policy,
         fact.observed_at_ms,
         fact.expires_at_ms,
         &fact.maximum,
@@ -357,6 +362,22 @@ pub(crate) fn observe_reconciled(
         if path != fact.path_id || service.revision != fact.service_revision {
             return Err(CHANGED.into());
         }
+        // Deliberately omit only the billing project. Distinct payer
+        // permissions, usage and reservations remain bound to each path.
+        let delivery = fact
+            .delivery_policy
+            .as_ref()
+            .filter(|_| service.api_type == "responses")
+            .map(|policy| {
+                digest(&(
+                    &fact.issuer,
+                    &fact.tenant,
+                    &fact.subject,
+                    &fact.entitlement,
+                    &service.fingerprint,
+                    policy,
+                ))
+            });
         let mut policy = Policy::read(raw)?;
         let access = policy.effective(
             &path,
@@ -387,7 +408,11 @@ pub(crate) fn observe_reconciled(
             } else {
                 let previous = state
                     .evidence(&path, &service.revision, now)
-                    .filter(|old| old.service_id == service.id && old.source_id == source_id)
+                    .filter(|old| {
+                        old.service_id == service.id
+                            && old.source_id == source_id
+                            && old.delivery == delivery
+                    })
                     .and_then(|old| old.transport.as_ref());
                 Transport::refresh(
                     previous,
@@ -410,6 +435,7 @@ pub(crate) fn observe_reconciled(
                     display: format!("{} · {}", fact.issuer, &billing[..8]),
                     source_id,
                     payer,
+                    delivery,
                     transport,
                     model: fact.model,
                     maximum: fact.maximum,
@@ -478,12 +504,14 @@ pub(crate) fn confirm_settings(
     service_revision: &str,
     source_id: &str,
     settings: &str,
+    verified_text_installation: Option<(&str, &str)>,
 ) -> Result<(), String> {
     if settings.trim().is_empty() || settings.len() > 1024 || settings.chars().any(char::is_control)
     {
         return Err(CHANGED.into());
     }
-    store.with_resource_settings(None, |_, _, values, raw| {
+    let agent = verified_text_installation.map(|(agent, _)| agent);
+    store.with_resource_settings(agent, |row, sdk, values, raw| {
         let services = resource::services(values)?;
         let policy = Policy::read(raw)?;
         live(store, |state| {
@@ -508,13 +536,36 @@ pub(crate) fn confirm_settings(
             {
                 return Err(VERIFY.into());
             }
-            if !source
-                .transport
-                .as_ref()
-                .is_some_and(|proof| proof.current(now) && proof.settings.as_ref() == settings)
+            if let Some((agent, installation)) = verified_text_installation
+                && (installation.is_empty()
+                    || source.agent_id != agent
+                    || sdk.as_ref().and_then(Value::as_str) != Some(installation)
+                    || row.is_none_or(|row| {
+                        path_id
+                            != super::paths::path_id(
+                                &instance_id(&row, Some(installation)),
+                                &source.service_id,
+                                &source.model,
+                            )
+                    }))
             {
-                source.revision = digest(&(&source.revision, settings, now));
-                source.transport = Some(Transport::new(settings, now, source.expires_at_ms));
+                source.transport = None;
+                return Err(VERIFY.into());
+            }
+            let equivalence = source
+                .delivery
+                .as_ref()
+                .zip(verified_text_installation)
+                .map(|scope| digest(&scope));
+            if !source.transport.as_ref().is_some_and(|proof| {
+                proof.current(now)
+                    && proof.settings.as_ref() == settings
+                    && proof.equivalence == equivalence
+            }) {
+                source.revision = digest(&(&source.revision, settings, &equivalence, now));
+                let mut proof = Transport::new(settings, now, source.expires_at_ms);
+                proof.equivalence = equivalence;
+                source.transport = Some(proof);
             }
             Ok(((), None))
         })
@@ -646,6 +697,7 @@ pub(super) struct Review<'a> {
     pub evidence: Option<&'a Evidence>,
     pub settings: Option<&'a Arc<str>>,
     pub text_confirmed: bool,
+    pub equivalence: Option<&'a str>,
     pub revision: String,
     pub allowed: Result<(), String>,
 }
@@ -705,6 +757,7 @@ pub(super) fn review<'a>(policy: &Policy, state: &'a Live, request: Request<'_>)
                 proof.observed_at_ms,
                 proof.expires_at_ms,
                 &proof.text_workspace,
+                &proof.equivalence,
             )
         }),
         &scope,
@@ -775,6 +828,7 @@ pub(super) fn review<'a>(policy: &Policy, state: &'a Live, request: Request<'_>)
         restricted,
         ask,
         evidence.and_then(|e| e.maximum.as_ref()),
+        evidence.and_then(|e| e.delivery.as_ref()),
     ));
     Review {
         queue_revision,
@@ -783,6 +837,9 @@ pub(super) fn review<'a>(policy: &Policy, state: &'a Live, request: Request<'_>)
         evidence,
         settings,
         text_confirmed,
+        equivalence: transport
+            .filter(|_| text_confirmed)
+            .and_then(|p| p.equivalence.as_deref()),
         revision,
         allowed,
     }

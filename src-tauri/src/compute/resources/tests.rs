@@ -64,6 +64,23 @@ impl Fixture {
         Self { store, root, cwd }
     }
 
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    pub(crate) fn text_services(model: &str) -> Self {
+        let (store, root, cwd) = crate::auth::copilot_tests::text_installation();
+        let saved = |id: &str| {
+            json!({
+                "id":id,"label":"synthetic","provider":"synthetic",
+                "endpoint":"https://openrouter.ai/api/v1","apiType":"responses",
+                "models":[model],"secretRef":format!("private-reference-{id}"),
+                "retired":[],"grants":[],"deleting":false,
+            })
+        };
+        store
+            .set_setting(SETTING, &json!([saved("X"), saved("Y")]))
+            .unwrap();
+        Self { store, root, cwd }
+    }
+
     fn all(&self) -> Snapshot {
         paths::snapshot(&self.store, &self.cwd).unwrap()
     }
@@ -199,9 +216,13 @@ impl Fixture {
     }
 
     pub(crate) fn launch(&self, service: &str) -> (ServiceIdentity, String) {
+        self.launch_model(service, MODEL)
+    }
+
+    pub(crate) fn launch_model(&self, service: &str, model: &str) -> (ServiceIdentity, String) {
         let current =
-            resource::selected(self.store.get_setting(SETTING).unwrap(), service, MODEL).unwrap();
-        let identity = current.identity(MODEL);
+            resource::selected(self.store.get_setting(SETTING).unwrap(), service, model).unwrap();
+        let identity = current.identity(model);
         let revision = selected_service_revision(&identity, &current.revision);
         (identity, revision)
     }
@@ -228,6 +249,7 @@ impl Fixture {
             tenant: "private-tenant".into(),
             billing_project: format!("private-project-{service}"),
             entitlement: "private-entitlement".into(),
+            delivery_policy: None,
             settings: "verified-settings".into(),
             observed_at_ms,
             expires_at_ms: observed_at_ms + 60_000,
@@ -562,7 +584,7 @@ fn trusted_settings_require_the_same_billing_source_service_and_live_reading() {
     let path = f.get(AGENT_A, "X");
     let source = path.source_id.as_ref().unwrap();
     let update = |version: &str, payer: &str, settings: &str| {
-        confirm_settings(&f.store, &path.path_id, version, payer, settings)
+        confirm_settings(&f.store, &path.path_id, version, payer, settings, None)
     };
     assert!(update(&path.service_revision, source, "").is_err());
     assert!(update(&path.service_revision, "different", "reasoning").is_err());

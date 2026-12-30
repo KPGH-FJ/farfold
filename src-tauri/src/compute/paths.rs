@@ -61,6 +61,8 @@ pub(crate) struct ResourcePath {
     pub ask: Option<resources::Consent>,
     #[serde(skip)]
     pub text_confirmed: bool,
+    #[serde(skip)]
+    pub equivalence: Option<String>,
 }
 
 #[derive(PartialEq, Serialize)]
@@ -222,6 +224,7 @@ fn collect(store: &MetaStore, data: &Path, workspace: Option<&Path>) -> Result<S
                         automatic_eligible: *installed && auto.allowed.is_ok(),
                         ask: auto.ask.filter(|_| *installed),
                         text_confirmed: manual.text_confirmed,
+                        equivalence: manual.equivalence.map(str::to_owned),
                     }
                 };
                 paths.push(path);

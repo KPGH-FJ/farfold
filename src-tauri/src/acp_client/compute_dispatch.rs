@@ -652,11 +652,44 @@ pub(super) fn observe_settings(
     let Some(service) = &connection.service else {
         return;
     };
+    record_settings(
+        store,
+        agent,
+        resource,
+        service,
+        connection.copilot_sdk_origin.as_ref().map(|o| &o.program),
+        check,
+    );
+}
+
+fn record_settings(
+    store: &MetaStore,
+    agent: &str,
+    resource: &Launch,
+    service: &ServiceContext,
+    program: Option<&super::copilot_sdk::origin::Origin>,
+    check: &super::model_guard::ConfigCheck,
+) {
     let Some(payer) = &resource.binding.payer else {
         return;
     };
+    // This worker verifies the registered model and an empty tool set on
+    // the live connection. Ordinary CLI settings cannot make that assertion.
+    use super::service_config::copilot;
+    let installation = program
+        .filter(|origin| {
+            agent == copilot::AGENT_ID
+                && service.identity.id == resource.service_id
+                && service.revision
+                    == credentials::selected_service_revision(
+                        &service.identity,
+                        &resource.binding.revision,
+                    )
+                && origin.registered_model() == copilot::registered_text_model(&service.identity)
+        })
+        .map(|origin| (agent, origin.installation_id()));
     if check.status == "ready"
-        && proves_provider(agent, service, connection.copilot_sdk_origin.is_some())
+        && proves_provider(agent, service, installation.is_some())
         && selection(service, resource.binding.revision.clone(), &check.current)
             .is_ok_and(|selected| selected.model == service.identity.model)
     {
@@ -666,6 +699,7 @@ pub(super) fn observe_settings(
             &resource.binding.revision,
             payer,
             &credentials::digest(&check.current),
+            installation,
         );
     } else {
         let _ =

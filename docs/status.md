@@ -32,7 +32,7 @@ G3 [资源、聚合和分发](specs/compute-resources.md)已在本地接回[兼�
 
 ### NEW-33
 
-G4 [智能路由规格](specs/compute-routing.md)已完成首批固定输入的本地纯决策对照和自动新稿受控交接。原生提交与执行反馈已受控联验，核零、一、多项、等待中换权和未知时不重发。已区分[组合默认与等效来源顺序](../src-tauri/src/acp_client/compute_dispatch/preparation/tests.rs)，旧来源顺序不决定跨组合选择。实际自动路径只纳入在原工作位置有文字回答依据的接法。缺能力或费用依据仍须停发。真实交付依赖 G3 的有效组合与实测授权。手选旧样本不能代证自动派发。
+G4 [智能路由规格](specs/compute-routing.md)已完成首批固定输入的本地纯决策对照和自动新稿受控交接。原生提交与执行反馈已受控联验，核零、一、多项、等待中换权和未知时不重发。已区分[组合默认与等效来源顺序](../src-tauri/src/acp_client/compute_dispatch/preparation/tests.rs)，旧来源顺序不决定跨组合选择。[来源顺序的受控对照](../src-tauri/src/acp_client/compute_dispatch/preparation/tests/origins.rs)限 Apple 芯片 Mac 上同一托管 Copilot SDK 的 Responses 纯文字路径，分别核 OpenRouter 付款项目和交付条件。尚无两个真实项目的等效交付证据。实际自动路径只纳入在原工作位置有文字回答依据的接法。缺能力或费用依据仍须停发。真实交付依赖 G3 的有效组合与实测授权。手选旧样本不能代证自动派发。
 <!-- /task-current -->
 
 ## 之前的版本与实测

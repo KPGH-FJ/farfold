@@ -65,6 +65,7 @@ fn candidate(path: &ResourcePath, cwd: &str) -> Candidate {
         instance_id: path.instance_id.clone(),
         model: path.model.clone(),
         settings: path.settings.clone(),
+        equivalence: path.equivalence.clone(),
         source: path.source_id.clone().unwrap_or_default(),
         workspace: cwd.into(),
         automatic: path_gate(path),

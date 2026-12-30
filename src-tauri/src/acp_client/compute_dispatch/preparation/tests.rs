@@ -8,11 +8,17 @@ use crate::compute::{
 };
 use serde_json::{Value, json};
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+mod origins;
+
 const A: &str = "opencode";
 const B: &str = "codex";
 const TEXT: &str = "写一封邮件";
 fn current() -> Value {
-    json!({"choices":[{"category":"model","id":"model","type":"select","value":"same-model"}]})
+    settings_for("same-model")
+}
+fn settings_for(model: &str) -> Value {
+    json!({"choices":[{"category":"model","id":"model","type":"select","value":model}]})
 }
 fn wire(text: &str) -> Value {
     json!([{"type":"text","text":text}])
@@ -77,6 +83,7 @@ fn observed(f: &Fixture, agent: &str, service: &str, rank: u16) {
 fn waiting(f: &Fixture, p: &Arc<Prepared>) -> (Launch, Permit) {
     let row = f.row(&p.agent);
     let s = &p.service;
+    let current = || settings_for(&s.model);
     p.open(&f.store, &row, &f.cwd, s).unwrap();
     assert!(p.open(&f.store, &row, &f.cwd, s).is_err());
     let launch = before_launch(
@@ -107,7 +114,7 @@ fn waiting(f: &Fixture, p: &Arc<Prepared>) -> (Launch, Permit) {
     (launch, permit)
 }
 fn handoff(f: &Fixture, launch: &Launch, permit: &Permit, offered: &mut Vec<String>) -> bool {
-    let (identity, revision) = f.launch(&launch.service_id);
+    let (identity, revision) = f.launch_model(&launch.service_id, &permit.model);
     matches!(
         resources::with_permit(&f.store, permit, &identity, &revision, || commit(
             Some(launch),

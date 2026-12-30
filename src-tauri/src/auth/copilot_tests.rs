@@ -132,6 +132,19 @@ for line in sys.stdin:
     }
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(crate) fn text_installation() -> (MetaStore, tempfile::TempDir, PathBuf) {
+    let f = Fixture::with_layout(true, "1.0.112");
+    let receipt = f.store.get_setting("installations.v1").unwrap().unwrap();
+    let id = receipt[0]["id"].as_str().unwrap();
+    let key = format!("conversation.sdkInstallation.v1:{}", f.row.id);
+    f.store.set_setting(&key, &json!(id)).unwrap();
+    assert!(crate::acp_client::copilot_sdk::can_check_installation(
+        &f.row, &f.store, &f.data, id
+    ));
+    (f.store, f._temp, f.data)
+}
+
 #[test]
 fn copilot_selected_flat_package_offers_the_registered_loader_login() {
     let f = Fixture::new();

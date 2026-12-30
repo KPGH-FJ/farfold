@@ -273,4 +273,4 @@ pub(crate) async fn compute_verify_source(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
