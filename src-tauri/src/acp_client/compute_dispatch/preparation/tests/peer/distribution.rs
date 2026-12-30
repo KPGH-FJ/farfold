@@ -36,7 +36,7 @@ def initialize():
  return role+"-"+target
 "#;
 
-fn setup(f: &Fixture) {
+fn setup(f: &Fixture, known_payer: bool) {
     register(f, A, "A", CONFIGURED);
     register(f, B, "B", CONFIGURED);
     let mut pool = f
@@ -49,9 +49,11 @@ fn setup(f: &Fixture) {
         .set_setting(crate::credentials::SETTING, &pool)
         .unwrap();
     for (agent, service) in [(A, "X"), (B, "X"), (A, "Y")] {
-        let mut fact = f.fact(agent, service);
-        fact.settings.clear();
-        resources::observe(&f.store, fact).unwrap();
+        if known_payer {
+            let mut fact = f.fact(agent, service);
+            fact.settings.clear();
+            resources::observe(&f.store, fact).unwrap();
+        }
         f.grant(agent, service, Access::Manual);
     }
     assert!(
@@ -105,7 +107,12 @@ fn saved(f: &Fixture, agent: &str, session: &str, service: &str) -> Value {
     let path = f.get(agent, service);
     assert_eq!(source["identity"], json!(f.launch(service).0));
     assert_eq!(source["binding"]["revision"], path.service_revision);
-    assert_eq!(source["binding"]["payer"], path.source_id.unwrap());
+    assert_eq!(
+        source["binding"]
+            .get("payer")
+            .map(|value| value.as_str().unwrap()),
+        path.source_id.as_deref()
+    );
     assert!(!config.to_string().contains("synthetic-"));
     assert!(!config.to_string().contains("private-"));
     config
@@ -113,9 +120,18 @@ fn saved(f: &Fixture, agent: &str, session: &str, service: &str) -> Value {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn three_manual_pairs_resume_the_original_after_switching_and_revoke_only_one_agent() {
-    let f = Fixture::new();
-    setup(&f);
-    let m = manager(&f);
+    exercise_manual_pairs(true).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn explicit_manual_use_with_unknown_payer_can_resume_but_cannot_enable_automatic_or_rotate() {
+    exercise_manual_pairs(false).await;
+}
+
+async fn exercise_manual_pairs(known_payer: bool) {
+    let mut f = Fixture::new();
+    setup(&f, known_payer);
+    let mut m = manager(&f);
     let vault = TestVault::default();
     let mut reads = Vec::new();
     let mut seen = Vec::new();
@@ -154,11 +170,28 @@ async fn three_manual_pairs_resume_the_original_after_switching_and_revoke_only_
     let other = saved(&f, A, "A-Y", "Y");
     assert_eq!(original["_farfoldService"], shared["_farfoldService"]);
     assert_ne!(
-        original["_farfoldService"]["binding"]["payer"],
-        other["_farfoldService"]["binding"]["payer"]
+        original["_farfoldService"]["binding"]["revision"],
+        other["_farfoldService"]["binding"]["revision"]
     );
-    assert!(f.get(A, "X").text_confirmed && f.get(A, "Y").text_confirmed);
-    assert!(!f.get(B, "X").text_confirmed);
+    if known_payer {
+        assert_ne!(
+            original["_farfoldService"]["binding"]["payer"],
+            other["_farfoldService"]["binding"]["payer"]
+        );
+        assert!(f.get(A, "X").text_confirmed && f.get(A, "Y").text_confirmed);
+        assert!(!f.get(B, "X").text_confirmed);
+    } else {
+        for (agent, service) in [(A, "X"), (B, "X"), (A, "Y")] {
+            let path = f.get(agent, service);
+            assert!(path.available && path.access == Access::Manual);
+            assert!(!path.source_verified && path.source_id.is_none());
+            assert!(!path.automatic_eligible);
+            assert!(
+                f.access(agent, service, Access::Automatic, Rule::Allow, Rule::Allow)
+                    .is_err()
+            );
+        }
+    }
 
     // Revoke after the initial submission check, before admission. Neither
     // this pending prompt nor new work can use B's old authority.
@@ -175,7 +208,19 @@ async fn three_manual_pairs_resume_the_original_after_switching_and_revoke_only_
     assert!(connect(&f, &m, &vault, (B, "X"), None).await.is_err());
     assert_eq!(*vault.reads.borrow(), reads);
 
-    // Y stays connected. Only the saved history selects the original X.
+    // Check a switch while Y stays connected, and an actual store reopen
+    // without any live payer information or remembered connection.
+    if !known_payer {
+        for agent in [A, B] {
+            m.disconnect(agent, &f.cwd).await.unwrap();
+        }
+        drop(m);
+        f.store = crate::meta_store::MetaStore::open(&f.cwd.join("metadata.db")).unwrap();
+        m = manager(&f);
+        assert_eq!(f.get(B, "X").access, Access::Revoked);
+        assert_eq!(saved(&f, A, "A-X", "X"), original);
+        assert!(!f.get(A, "X").source_verified);
+    }
     let (resumed, ended) = connect(&f, &m, &vault, (A, "X"), Some(("A-X", original.clone())))
         .await
         .unwrap();
@@ -188,9 +233,20 @@ async fn three_manual_pairs_resume_the_original_after_switching_and_revoke_only_
         saved(&f, A, &resumed, "X")["_farfoldService"],
         original["_farfoldService"]
     );
-    assert!(m.session_connection(A, &f.cwd, "A-Y").is_ok());
-    for agent in [A, B] {
-        m.disconnect(agent, &f.cwd).await.unwrap();
+    if known_payer {
+        assert!(m.session_connection(A, &f.cwd, "A-Y").is_ok());
+        m.disconnect(B, &f.cwd).await.unwrap();
+    }
+    m.disconnect(A, &f.cwd).await.unwrap();
+    if !known_payer {
+        rotate_x(&f);
+        f.grant(A, "X", Access::Manual);
+        // Even explicit approval of the new key cannot prove the old payer.
+        assert!(
+            connect(&f, &m, &vault, (A, "X"), Some(("A-X", original)))
+                .await
+                .is_err()
+        );
     }
     assert_eq!(vault.reads.into_inner(), ["X", "X", "Y", "X"]);
     seen.extend(["start A", "loaded A-X", "A-X follow up"].map(str::to_string));
@@ -208,7 +264,7 @@ async fn three_manual_pairs_resume_the_original_after_switching_and_revoke_only_
 #[tokio::test(flavor = "multi_thread")]
 async fn reopening_the_store_requires_the_original_payer_before_loading_or_sending() {
     let mut f = Fixture::new();
-    setup(&f);
+    setup(&f, true);
     let vault = TestVault::default();
     let original = {
         let m = manager(&f);
