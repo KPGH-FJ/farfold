@@ -15,6 +15,7 @@ import {
   type GeneralSettingsRequest,
 } from "./GeneralSettings";
 import { CredentialSettings } from "./CredentialSettings";
+import type { ComputeDraftActions } from "./ComputeSettings";
 import { LifeModelSettings } from "./LifeModelSettings";
 import "../settings-library-redesign.css";
 import { ResumeDraftButton } from "./ResumeDraftButton";
@@ -32,7 +33,7 @@ const TABS = [
   { key: "agents", label: STRINGS.settings.tabs.agents, icon: CompassIcon },
 ] as const;
 
-interface SettingsPageProps {
+interface SettingsPageProps extends ComputeDraftActions {
   onReturn: () => void;
   onManageAgent: (agentId: string) => void;
   onOpenAgents: () => void;
@@ -58,6 +59,8 @@ export function SettingsPage({
   onReturn,
   onManageAgent,
   onOpenAgents,
+  onUseService,
+  readyForConversation,
   onResumeDraft,
   onOpenConversation,
   onOpenArchived,
@@ -121,6 +124,8 @@ export function SettingsPage({
               <div hidden={!active || tab !== "keys"}>
                 <CredentialSettings
                   cards={agents.cards}
+                  onUseService={onUseService}
+                  readyForConversation={readyForConversation}
                   onManageAgent={(agentId) =>
                     agentId ? onManageAgent(agentId) : onOpenAgents()
                   }

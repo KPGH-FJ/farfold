@@ -9,48 +9,88 @@ import { listCredentials, type Credential } from "../runtime/credentials";
 import type { AgentCardModel } from "../runtime/agents";
 import { STRINGS } from "../runtime/strings";
 
+export async function readComputeResources() {
+  const [snapshot, services] = await Promise.all([
+    getComputeResources(),
+    listCredentials(),
+  ]);
+  return { snapshot, services };
+}
+
+/** A refreshed row must identify the same program, payer and permission. */
+export function sameComputePath(item: ComputePath, path: ComputePath) {
+  return (
+    item.pathId === path.pathId &&
+    item.pathRevision === path.pathRevision &&
+    item.instanceId === path.instanceId &&
+    item.agentId === path.agentId &&
+    item.model === path.model &&
+    item.serviceId === path.serviceId &&
+    item.serviceRevision === path.serviceRevision &&
+    item.source === path.source &&
+    item.sourceVerified === path.sourceVerified &&
+    item.access === path.access &&
+    item.external === path.external &&
+    item.paid === path.paid &&
+    item.priority === path.priority &&
+    item.paused === path.paused &&
+    item.available === path.available
+  );
+}
+
 /** Read only the two non-secret views. A credential list is never a grant. */
 export function useComputeResources(active: boolean, context = "") {
-  type View = { snapshot: ComputeSnapshot; services: Credential[] };
-  const [data, setData] = useState<View | null>(null);
-  const [failed, setFailed] = useState(false);
-  const [loading, setLoading] = useState(active);
+  // Retire the previous program before its effect cleanup or the next paint.
+  const owner = useRef({ active, context });
+  if (owner.current.active !== active || owner.current.context !== context)
+    owner.current = { active, context };
+  const scope = owner.current;
+  const [result, setResult] = useState<{
+    scope: typeof scope;
+    data: { snapshot: ComputeSnapshot; services: Credential[] } | null;
+  } | null>(null);
+  const [refreshing, setRefreshing] = useState(false);
+  const latest = result?.scope === scope ? result : null;
+  const loading = active && (!latest || refreshing);
+  const failed = !!latest && !latest.data;
   const ticket = useRef(0);
+  const mounted = useRef(false);
   const read = () => {
+    if (!mounted.current || !active || owner.current !== scope) return;
     const request = ++ticket.current;
-    setFailed(false);
-    setLoading(true);
-    void Promise.all([getComputeResources(), listCredentials()])
-      .then(([snapshot, services]) => {
-        if (ticket.current === request) {
-          setData({ snapshot, services });
-          setLoading(false);
-        }
-      })
-      .catch(() => {
-        if (ticket.current === request) {
-          setFailed(true);
-          setLoading(false);
-          setData(null);
-        }
+    setRefreshing(true);
+    void readComputeResources()
+      .catch(() => null)
+      .then((data) => {
+        if (ticket.current !== request || owner.current !== scope) return;
+        setResult({ scope, data });
+        setRefreshing(false);
       });
   };
   useEffect(() => {
     if (!active) return;
+    mounted.current = true;
     const stop = subscribeComputeChanges(read);
     read();
     return () => {
+      mounted.current = false;
       ticket.current++;
       stop();
     };
-  }, [active, context]);
+  }, [scope]);
   const revision = ticket.current;
   return {
-    data,
-    failed,
+    data: latest?.data ?? null,
+    failed: failed && !loading,
     loading,
     read,
-    current: () => !loading && revision === ticket.current,
+    current: () =>
+      mounted.current &&
+      active &&
+      !!latest?.data &&
+      !loading &&
+      owner.current === scope &&
+      revision === ticket.current,
   };
 }
 
@@ -63,6 +103,17 @@ export function serviceFor(path: ComputePath, services: Credential[]) {
       service.complete &&
       service.purpose !== "authentication" &&
       service.models.includes(path.model),
+  );
+}
+
+export function hasVerifiedSource(
+  path: ComputePath,
+): path is ComputePath & { sourceVerified: true; source: string } {
+  return (
+    path.sourceVerified === true &&
+    typeof path.source === "string" &&
+    !!path.source.trim() &&
+    !/[\p{Cc}\p{Bidi_Control}]/u.test(path.source)
   );
 }
 
@@ -81,10 +132,7 @@ export function describePath(
       path.model,
       service?.label ?? STRINGS.service.unavailable,
     ].join(" · "),
-    source:
-      path.sourceVerified && path.source
-        ? path.source
-        : STRINGS.compute.unknown,
+    source: hasVerifiedSource(path) ? path.source : STRINGS.compute.unknown,
   };
 }
 

@@ -13,7 +13,13 @@ import type { AgentCardModel } from "../runtime/agents";
 import type { Credential } from "../runtime/credentials";
 import { STRINGS } from "../runtime/strings";
 import { useComputeWrite } from "./AutomaticScopeDialog";
-import { describePath, serviceOrigin } from "./useComputeResources";
+import { safeDestination } from "./useComputeConsent";
+import {
+  describePath,
+  hasVerifiedSource,
+  sameComputePath,
+  serviceOrigin,
+} from "./useComputeResources";
 import { WorkspaceDialog } from "./WorkspaceDialog";
 import { ComputeUsage } from "./ComputeUsage";
 
@@ -79,6 +85,10 @@ export function ComputePermissionDialog({
   const path = "path" in change ? change.path : null;
   const scope = change.kind === "scope" ? change.scope : null;
   const grant = path && describePath(path, services, cards);
+  const matches =
+    path && snapshot?.paths.filter((item) => item.pathId === path.pathId);
+  const owner = matches?.length === 1 ? matches[0] : null;
+  const sourceKnown = path && hasVerifiedSource(path);
   const writer = useComputeWrite();
   const previous =
     path?.access === "automatic" || path?.access === "manual" ? path : null;
@@ -115,7 +125,8 @@ export function ComputePermissionDialog({
           : title;
   const stale =
     change.revision !== snapshot?.revision ||
-    (scope && folder !== scope.workspace);
+    (scope && folder !== scope.workspace) ||
+    (path && (!owner || !sameComputePath(owner, path)));
   const blocked =
     writer.busy ||
     writer.failed ||
@@ -129,53 +140,106 @@ export function ComputePermissionDialog({
       )) ||
     (change.kind === "access" &&
       (!grant?.service ||
+        safeDestination(grant.service) === S.unknown ||
         !grant.agent ||
         (automatic && !validOrder) ||
-        (automatic && !change.path.sourceVerified)));
+        (automatic && !sourceKnown)));
+  async function checked(
+    action: Promise<ComputeSnapshot>,
+    matches: (snapshot: ComputeSnapshot) => boolean,
+  ) {
+    const result = await action.catch((error) => {
+      // A failed write may still have changed the policy. Do not repeat it.
+      onRefresh();
+      throw error;
+    });
+    if (!result.revision || !matches(result)) throw new Error(S.writeFailed);
+    return result;
+  }
   const save = () => {
     if (blocked || !current()) return;
     const { revision } = change;
     void writer.run(() => {
       if (change.kind === "verify")
-        return verifyComputeSource({ revision, serviceId: change.service.id })
-          .then((result) => {
-            const checked = result.paths.filter(
+        return checked(
+          verifyComputeSource({ revision, serviceId: change.service.id }),
+          (result) => {
+            const verified = result.paths.filter(
               (item) =>
                 item.serviceId === change.service.id &&
                 item.serviceRevision === change.service.revision,
             );
-            if (
-              !checked.length ||
-              !checked.every((item) => item.sourceVerified)
-            )
-              throw new Error(S.verifyError);
-            return result;
-          })
-          .catch((error) => {
-            onRefresh();
-            throw error;
-          });
+            return verified.length > 0 && verified.every(hasVerifiedSource);
+          },
+        );
       if (change.kind === "scope")
-        return setComputeScope({
-          revision,
-          workspace: change.scope.workspace,
-          paid,
-          external,
-        });
+        return checked(
+          setComputeScope({
+            revision,
+            workspace: change.scope.workspace,
+            paid,
+            external,
+          }),
+          (result) => {
+            const saved = result.scopes.find(
+              (item) => item.workspace === change.scope.workspace,
+            );
+            return (
+              (saved?.paid ?? "allow") === paid &&
+              (saved?.external ?? "allow") === external
+            );
+          },
+        );
       if (change.kind === "pause")
-        return setComputePaused({
-          revision,
-          serviceId: change.service.id,
-          paused: !change.paused,
-        });
+        return checked(
+          setComputePaused({
+            revision,
+            serviceId: change.service.id,
+            paused: !change.paused,
+          }),
+          (result) => {
+            const paths = result.paths.filter(
+              (item) => item.serviceId === change.service.id,
+            );
+            return (
+              paths.length > 0 &&
+              paths.every(
+                (item) =>
+                  item.serviceRevision === change.service.revision &&
+                  item.paused === !change.paused,
+              )
+            );
+          },
+        );
       const revoke = change.kind === "revoke";
-      return setComputeAccess({
+      const input = {
         revision,
         pathId: change.path.pathId,
         access: revoke ? "revoked" : automatic ? "automatic" : "manual",
         paid: revoke || !automatic ? "deny" : paid,
         external: revoke ? "deny" : external,
         priority: revoke || !automatic ? null : priority,
+      } as const;
+      return checked(setComputeAccess(input), (result) => {
+        const matches = result.paths.filter(
+          (item) => item.pathId === input.pathId,
+        );
+        const updated = matches[0];
+        return (
+          matches.length === 1 &&
+          updated.agentId === change.path.agentId &&
+          updated.instanceId === change.path.instanceId &&
+          updated.model === change.path.model &&
+          updated.serviceId === change.path.serviceId &&
+          updated.serviceRevision === change.path.serviceRevision &&
+          updated.access === input.access &&
+          updated.paid === input.paid &&
+          updated.external === input.external &&
+          updated.priority === input.priority &&
+          (input.access !== "automatic" ||
+            (updated.sourceVerified === true &&
+              updated.source === change.path.source))
+        );
       });
     }, onSaved);
   };
@@ -254,15 +318,12 @@ export function ComputePermissionDialog({
                     }
                   >
                     <option value="manual">{S.accessLabels.manual}</option>
-                    <option
-                      value="automatic"
-                      disabled={!change.path.sourceVerified}
-                    >
+                    <option value="automatic" disabled={!sourceKnown}>
                       {S.accessLabels.automatic}
                     </option>
                   </select>
                 </label>
-                {!change.path.sourceVerified && <p>{S.verifySource}</p>}
+                {!sourceKnown && <p>{S.verifySource}</p>}
               </>
             )}
             <Rule

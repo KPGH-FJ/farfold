@@ -1,5 +1,6 @@
 import type { ComputePath } from "../runtime/compute";
 import { STRINGS } from "../runtime/strings";
+import { hasVerifiedSource } from "./useComputeResources";
 
 const S = STRINGS.compute;
 
@@ -18,11 +19,13 @@ function money(value: number | null, currency: string) {
     value < 0
   )
     return S.unknown;
-  return value === 0 ? "< USD 0.01" : "USD " + (value / 100).toFixed(2);
+  if (value === 0) return "< USD 0.01";
+  const digits = String(value).padStart(3, "0");
+  return "USD " + digits.slice(0, -2) + "." + digits.slice(-2);
 }
 
 function usageOf(path: ComputePath) {
-  const usage = path.sourceVerified && path.usage;
+  const usage = hasVerifiedSource(path) && path.usage;
   if (!usage || !observed(usage.observedAtMs)) return S.usageUnknown;
   const used = money(usage.minor, usage.currency);
   return used === S.unknown ? S.usageUnknown : S.usage + " " + used;
@@ -35,7 +38,7 @@ export function usageSummary(paths: ComputePath[]) {
     first?.source &&
     paths.every(
       (path) =>
-        path.sourceVerified &&
+        hasVerifiedSource(path) &&
         path.serviceId === first.serviceId &&
         path.serviceRevision === first.serviceRevision &&
         path.source === first.source &&
@@ -50,8 +53,9 @@ export function usageSummary(paths: ComputePath[]) {
 }
 
 export function ComputeUsage({ path }: { path: ComputePath }) {
-  const usage = path.sourceVerified && path.usage;
-  const quota = path.sourceVerified ? (path.quota ?? []) : [];
+  const verified = hasVerifiedSource(path);
+  const usage = verified && path.usage;
+  const quota = verified ? (path.quota ?? []) : [];
   return (
     <>
       {usage && observed(usage.observedAtMs) ? (

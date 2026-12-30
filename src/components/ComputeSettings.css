@@ -1,5 +1,7 @@
 .compute-settings {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 16px;
   margin-bottom: 28px;
   border-bottom: 1px solid var(--line);
@@ -48,12 +50,31 @@
   min-width: 0;
   flex: 1 1 210px;
 }
+.compute-actions {
+  min-width: 0;
+  max-width: 100%;
+  justify-content: flex-start;
+}
+.compute-settings .btn,
+.compute-view button,
+.compute-review + footer .btn {
+  max-width: 100%;
+  min-width: 0;
+  min-height: 32px;
+  height: auto;
+  padding-block: 6px;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .compute-settings .compute-folder {
   justify-self: start;
   text-align: start;
-  max-width: 100%;
-  white-space: normal;
-  overflow-wrap: anywhere;
+  white-space: break-spaces;
+}
+.compute-detail :is(p, strong),
+.compute-group summary strong,
+.compute-review :is(span, strong) {
+  white-space: break-spaces;
 }
 .compute-view {
   display: flex;
@@ -112,7 +133,8 @@
   border-top: 1px solid var(--line);
 }
 .compute-settings :is(summary, button):focus-visible,
-.compute-review :is(select, input):focus-visible {
+.compute-review :is(select, input):focus-visible,
+.compute-review + footer button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
 }
@@ -141,6 +163,15 @@
   border: 1px solid var(--line);
   border-radius: 8px;
 }
+.compute-review :is(label, input, select, ul) {
+  min-width: 0;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+.workspace-dialog:has(> .compute-review) {
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
 .compute-review + footer {
   flex-wrap: wrap;
 }
@@ -154,11 +185,19 @@
 }
 @media (max-width: 760px) {
   .compute-group summary {
-    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-columns: auto minmax(0, 1fr) minmax(0, auto);
     gap: 6px 10px;
   }
   .compute-group summary span:nth-of-type(2) {
     grid-column: 2;
+  }
+  .compute-path {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+  .compute-path > div:first-child {
+    flex: 0 1 auto;
+    max-width: 100%;
   }
 }
 .compute-service-access {

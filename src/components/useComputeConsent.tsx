@@ -9,6 +9,7 @@ import {
   type ComputeRule,
 } from "../runtime/compute";
 import { listCredentials, type Credential } from "../runtime/credentials";
+import { credentialEndpointIssue } from "../runtime/credential_editor";
 import {
   composerDrafts,
   draftPersistence,
@@ -20,7 +21,11 @@ import {
 } from "../runtime/file_paths";
 import { STRINGS } from "../runtime/strings";
 import type { sendAutomaticConversation } from "../runtime/task_intent";
-import { describePath, serviceOrigin } from "./useComputeResources";
+import {
+  describePath,
+  hasVerifiedSource,
+  serviceOrigin,
+} from "./useComputeResources";
 import { WorkspaceDialog } from "./WorkspaceDialog";
 
 const S = STRINGS.compute;
@@ -97,16 +102,17 @@ function identified(value: unknown) {
   );
 }
 
-function safeDestination(service: Credential) {
+export function safeDestination(service: Credential) {
   const destination = serviceOrigin(service);
   if (
     destination === S.unknown ||
     !identified(service.endpoint) ||
-    /[\\?#]/.test(service.endpoint)
+    !/^https:\/\//i.test(service.endpoint) ||
+    service.endpoint.includes("\\") ||
+    credentialEndpointIssue(service.endpoint)
   )
     return S.unknown;
-  const url = new URL(service.endpoint);
-  return url.username || url.password ? S.unknown : destination;
+  return destination;
 }
 
 /** Review the declared grant. Only the execution layer can prove the cost
@@ -128,18 +134,16 @@ export function reviewComputePath(
           external: stricter(path.external, folder.external),
         }
       : null;
-  const usable =
+  const configured =
     !!rules &&
     rules.external !== "deny" &&
     (path.access === "automatic" || (manual && path.access === "manual")) &&
     path.paused === false &&
-    path.sourceVerified === true &&
     [
       path.agentId,
       path.serviceId,
       path.model,
       path.instanceId,
-      path.source,
       path.pathId,
       path.pathRevision,
       path.serviceRevision,
@@ -152,7 +156,19 @@ export function reviewComputePath(
     services.filter((item) => item.id === path.serviceId).length === 1 &&
     (path.available === true ||
       (path.available === false && rules.external === "ask"));
-  return { ...view, destination, rules, usable };
+  const usable = configured && hasVerifiedSource(path);
+  // A manual grant may cover a service without verified billing data.
+  // It cannot satisfy a one-time question or grant automatic access.
+  const selectable =
+    usable ||
+    (configured &&
+      manual &&
+      path.access === "manual" &&
+      path.sourceVerified === false &&
+      path.available &&
+      rules.external === "allow" &&
+      rules.paid === "allow");
+  return { ...view, destination, rules, usable, selectable };
 }
 
 /** Only the executor can nominate a target. A second unanswered rule,
