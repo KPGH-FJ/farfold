@@ -182,7 +182,7 @@ G4 [智能路由规格](specs/compute-routing.md)已定义，产品未开发、�
 
 **21 个精确身份，非通过计数。** `corepack pnpm acceptance:index --axis paths` 定位每家原件，加 `--agent <精确 ID>` 查一家。新增入口从[原逐家记录](evidence/2026-11-15-cycle12-continuation/acceptance-roster.json)定位，表内的 ACP、服务和旧样本仅描述待核路径。逐条先读旧观察、剩余项与后续修正，再按[当前候选](development-delivery.md#变更影响与证据复用)判断。未写平台时不推断跨端有效。已批准后置只描述特定操作，仍计入 G1 分母。
 
-原表 S7 的四个失败要回看 Autohand 的子进程、Copilot 的工具终态、Mistral Vibe 的回收和 OpenCode 的后台 Shell。[Autohand 后续源码核对](evidence/2026-11-22-cycle12-official-return/README.md#autohand-停止回执)和 [Copilot SDK 观察](evidence/2026-11-22-cycle12-sdk-and-goose-isolation/README.md#copilot-sdk-的历史审批停止与恢复)另列，不能替代原接法实测。前台通过不能抹去后台反例，旧失败也不能直接判当前版本失败。先查同一风险能否从拟开放路径触发。
+原表 S7 的四个失败要回看 Autohand 的子进程、Copilot 的工具终态、Mistral Vibe 的回收和 OpenCode 的后台 Shell。[Autohand 后续源码核对](evidence/2026-11-22-cycle12-official-return/README.md#autohand-停止回执)和 [Copilot SDK 观察](evidence/2026-11-22-cycle12-sdk-and-goose-isolation/README.md#copilot-sdk-的历史审批停止与恢复)另列，不能替代原接法实测。前台通过不能抹去后台反例，旧失败也不能直接判当前版本失败。先查同一风险能否从拟开放路径触发。[Mistral Vibe 原中断样本](evidence/2026-11-20-cycle12-mistral-queue-recovery/README.md#两次读取都触发厂商在原轮继续推理)中加载曾触发继续推理，不能把预览或重开当作无副作用的只读查证。
 
 **Windows 准备 Pi。** [#215](https://github.com/KPGH-FJ/farfold/pull/215)（`0183f1e0f`）的普通用户安装版在安装 pi-acp 0.0.36 时失败，尚未进入 Pi 真实任务。用 npm 10.9.3 的同一目录解析函数对照，普通盘符路径解析成功，同一目录的扩展路径引发递归溢出。本批仅在核实同一安装目录后调整传给 npm 的路径写法。见[两条安装入口的回归用例](../src-tauri/src/node_runtime/windows_tests.rs)和[准备与取消](specs/infra-journeys.md#ac-infra-02)。正式安装复验、Pi 程序兼容性及真实续答仍待核对，旧配置的结果仅适用于下列原样本。
 
@@ -207,7 +207,7 @@ G4 [智能路由规格](specs/compute-routing.md)已定义，产品未开发、�
 | grok-build/acp         | Grok Build 原服务                                        | 待补证 | 缺少验证条件，旧停止及恢复有样本，核实际文件与工具终态                                 | [real-agent](evidence/2026-11-17-cycle12-history-and-stop/README.md)                               |
 | kilo/acp               | Kilo 原官方入口                                          | 待补证 | 缺少验证条件，有双任务和冷开分项，核结果、换行及原始工具状态                           | [real-agent](evidence/2026-11-18-cycle12-kilo-stop-display/README.md)                              |
 | minimax-code/acp       | MiniMax Code 原 MiMo                                     | 待补证 | 缺少验证条件，有后台停止与冷续答，核正文后延迟的终态                                   | [real-agent](evidence/2026-11-19-cycle12-minimax-077/README.md)                                    |
-| mistral-vibe/acp       | Mistral Vibe 原服务和模型                                | 待补证 | 缺少验证条件，有前台停止与待发恢复，核异常时原工具回收及终态                           | [real-agent](evidence/2026-11-20-cycle12-mistral-queue-recovery/README.md)                         |
+| mistral-vibe/acp       | Mistral Vibe 原服务和模型                                | 待补证 | 缺少验证条件，旧中断样本加载可触发推理，不用预览补查                                   | [real-agent](evidence/2026-11-20-cycle12-mistral-queue-recovery/README.md)                         |
 | qoder/acp              | Qoder 官方 Custom / MiMo                                 | 待补证 | 缺少验证条件，有原任务停止与冷续答，核工具回执和实际服务                               | [real-agent](evidence/2026-11-18-cycle12-qoder-stop-receipt/README.md)                             |
 
 **Windows 启动 Pi。** [#215](https://github.com/KPGH-FJ/farfold/pull/215) 的 `f043b1115` 已完成 pi-acp 0.0.36 的 npm 安装，随后连接结束。Windows 上用 Node 22.20.0 运行自有模块，普通盘符路径成功，同一文件的扩展路径在解析时失败。原启动修复只对核实为同一本地文件的[新安装脚本](../src-tauri/src/node_runtime/windows_tests.rs)和[配套程序启动器](../src-tauri/src/program_launch/windows_tests.rs)调整传参，保留原选择。后续十九项版 `cee677c7f` 含原启动修复和 [#218](https://github.com/KPGH-FJ/farfold/pull/218) 的版本适配，Windows 已能完成[准备](specs/infra-journeys.md#ac-infra-02)，不能由此推断首答通过。

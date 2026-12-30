@@ -10,7 +10,7 @@ Farfold 是面向个人用户的多 Agent 桌面工作台。用同一套界面�
 
 ## 版本与环境
 
-本树 [package.json](package.json)、[Rust 包](src-tauri/Cargo.toml)及 [Tauri 配置](src-tauri/tauri.conf.json) 为 **0.1.7**。macOS Apple Silicon 的内部应用与 [Windows 当前用户安装程序](src-tauri/tauri.windows.conf.json)分开核验。版本号相同也须核构建提交与实际运行程序。未开放公开下载与自动更新。
+从 [package.json](package.json)、[Rust 包](src-tauri/Cargo.toml)和 [Tauri 配置](src-tauri/tauri.conf.json)核对当前候选版本。macOS Apple Silicon 的内部应用与 [Windows 当前用户安装程序](src-tauri/tauri.windows.conf.json)分开核验。版本号相同也须核构建提交与实际运行程序。未开放公开下载与自动更新。
 
 项目使用 Node、Corepack 和锁定的 pnpm 9.15.0。按[工作树接手步骤](AGENTS.md#协作和交付)核验后，以 `corepack pnpm install --frozen-lockfile` 安装锁定依赖。`corepack pnpm docs:check` 只核文档结构。原生开发另需 Rust，Mac 需 Xcode Command Line Tools，Windows 需 MSVC、Windows SDK 和 WebView2。
 
