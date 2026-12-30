@@ -55,10 +55,9 @@ import {
   BookOpenIcon,
   CaretRightIcon,
 } from "@phosphor-icons/react";
-import type { AgentCardModel } from "../runtime/agents";
-import { promptCapabilities } from "../runtime/agents";
+import { promptCapabilities, type AgentCardModel } from "../runtime/agents";
 import { useConnectionHold } from "../runtime/connection_hold";
-import { ZERO_SEND_STRINGS } from "../runtime/conversation_access";
+import { ZERO_SEND_STRINGS as ACCESS } from "../runtime/conversation_access";
 import { ConversationAccessNotice } from "./ConversationAccessNotice";
 import { AgentLogo } from "./AgentLogo";
 import {
@@ -264,7 +263,12 @@ export function ThreadView({
   const queueInput = useComposerDraft(`queue-edit:${thread.key}`);
   const readRequired = pendingPreparationRead(thread);
   const draftReadRequired = thread.identity === "draft" && readRequired;
-  const checkedTextReady = canSendConversationText(thread);
+  const readOnly = thread.readOnlyWorkVerified === true;
+  const writable = thread.workspaceWriteVerified === true;
+  const workAccess = readOnly || writable;
+  const mixedAccess =
+    workAccess &&
+    (readOnly === writable || !!thread.service || !!thread.conversationAccess);
   const artifactReturnFocus =
     artifactReturnFocusRef ?? localArtifactReturnFocus;
   const ownsContent = useContentOwner(thread, active);
@@ -625,10 +629,34 @@ export function ThreadView({
     (openingDirectoryError ||
       work.error === ERROR_STRINGS.workDirectoryUnavailable ||
       folderCheck.rechecking);
+  const historyBlocked = thread.unrecoverable || thread.historyUnavailable;
   const recoveryNotice =
-    !thread.unrecoverable &&
-    !thread.historyUnavailable &&
+    !historyBlocked &&
     Boolean(thread.openError || thread.connectionLost || thread.sourceError);
+  let accessNotice;
+  if (mixedAccess) accessNotice = ACCESS.workAccessConflict;
+  else if (thread.conversationAccess)
+    accessNotice = thread.submitting
+      ? ACCESS.shortTextSending
+      : canSendConversationText(thread)
+        ? ACCESS.shortTextReady
+        : ACCESS.sendingUnavailable;
+  else if (draftReadRequired) accessNotice = C.readRequired;
+  else if (
+    workAccess &&
+    workDirectory &&
+    thread.connectionId &&
+    !recoveryBusy &&
+    !recoveryNotice &&
+    !historyBlocked &&
+    !choicesUnchecked &&
+    !thread.configuring &&
+    !thread.configError
+  )
+    accessNotice = readOnly
+      ? ACCESS.readOnlyWorkConfirmed
+      : ACCESS.workConfirmed;
+
   const recoveryDetails = (
     <>
       {thread.sourceError && <span>{STRINGS.service.reconnect}</span>}
@@ -701,10 +729,7 @@ export function ThreadView({
                 </span>
               </ErrorNotice>
             )}
-            {(thread.modelDrift ||
-              thread.configError ||
-              thread.unrecoverable ||
-              thread.historyUnavailable) && (
+            {(thread.modelDrift || thread.configError || historyBlocked) && (
               <div className="banner config-guard" role="status">
                 {thread.configError && (
                   <span className="config-guard-message">
@@ -745,8 +770,7 @@ export function ThreadView({
                     </button>
                   )}
                 {(thread.modelDrift || thread.configError) &&
-                  !thread.unrecoverable &&
-                  !thread.historyUnavailable && (
+                  !historyBlocked && (
                     <button
                       type="button"
                       className="btn btn-ghost"
@@ -762,9 +786,7 @@ export function ThreadView({
                         : STRINGS.repair.recheckConfig}
                     </button>
                   )}
-                {(thread.modelDrift ||
-                  thread.unrecoverable ||
-                  thread.historyUnavailable) && (
+                {(thread.modelDrift || historyBlocked) && (
                   <>
                     <span className="config-guard-message">
                       {readRequired
@@ -1167,7 +1189,7 @@ export function ThreadView({
           {active && (
             <StoppedWorkClose thread={thread} ownsView={ownsContent} failed />
           )}
-          {thread.conversationAccess && (
+          {thread.conversationAccess && !mixedAccess && (
             <ConversationAccessNotice access={thread.conversationAccess} />
           )}
           {active && showLatest && (
@@ -1275,22 +1297,8 @@ export function ThreadView({
               suppressThreadOpenError={
                 recoveryNotice || Boolean(thread.openError)
               }
-              disabled={draftReadRequired}
-              note={
-                thread.conversationAccess
-                  ? thread.submitting
-                    ? ZERO_SEND_STRINGS.shortTextSending
-                    : checkedTextReady
-                      ? ZERO_SEND_STRINGS.shortTextReady
-                      : ZERO_SEND_STRINGS.sendingUnavailable
-                  : draftReadRequired
-                    ? C.readRequired
-                    : thread.workspaceWriteVerified &&
-                        !thread.connectionLost &&
-                        !thread.openError
-                      ? ZERO_SEND_STRINGS.workConfirmed
-                      : undefined
-              }
+              disabled={draftReadRequired || mixedAccess}
+              note={accessNotice}
               prepareAction={draftReadRequired ? onGoSettings : undefined}
               onSend={
                 thread.identity === "draft"

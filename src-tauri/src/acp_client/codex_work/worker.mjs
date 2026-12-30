@@ -32,7 +32,8 @@ const maxHistoryBytes = 16 * 1024 * 1024;
 const rpcTimeout = 20_000;
 const stopTimeout = 30_000;
 const newThreadName = "Farfold";
-const workPermissions = "farfold_work";
+const workPermissions = (target) =>
+  target.readOnly ? "farfold_readonly_work" : "farfold_work";
 const workspaceAccess = {
   ".": "write",
   ".git": "read",
@@ -367,12 +368,13 @@ function matchesOnlineAccount(value, expectedDigest) {
 
 function matchesWorkConfig(value, target) {
   const config = value?.config;
-  const profile = config?.permissions?.[workPermissions];
+  const profile = config?.permissions?.[workPermissions(target)];
   const files = profile?.filesystem;
   const network = profile?.network;
   const mcpServers = config?.mcp_servers;
   if (
-    config?.default_permissions !== workPermissions ||
+    config?.default_permissions !== workPermissions(target) ||
+    (target.readOnly && config.web_search !== "disabled") ||
     !record(profile) ||
     profile.extends != null ||
     profile.workspace_roots != null ||
@@ -404,15 +406,17 @@ function matchesWorkConfig(value, target) {
     glob_scan_max_depth: globDepth,
     ...blocked
   } = files;
+  const expected = target.readOnly ? { ".": "read" } : workspaceAccess;
   return (
     minimal === "read" &&
     globDepth == null &&
     record(roots) &&
-    Object.keys(roots).length === Object.keys(workspaceAccess).length &&
-    Object.entries(workspaceAccess).every(
+    Object.keys(roots).length === Object.keys(expected).length &&
+    Object.entries(expected).every(
       ([path, access]) => roots[path] === access,
     ) &&
     blocked[dirname(target.historyRoot)] === "deny" &&
+    (!target.readOnly || blocked[target.originalRoot] === "deny") &&
     Object.entries(blocked).every(
       ([path, access]) => isAbsolute(path) && access === "deny",
     )
@@ -431,7 +435,7 @@ export function matchesSettings(value, target) {
     (value.reasoningEffort !== undefined &&
       value.effort !== undefined &&
       value.reasoningEffort !== value.effort) ||
-    value.activePermissionProfile?.id !== workPermissions ||
+    value.activePermissionProfile?.id !== workPermissions(target) ||
     value.activePermissionProfile?.extends != null ||
     (value.runtimeWorkspaceRoots !== undefined &&
       !sameRoot(value.runtimeWorkspaceRoots, target.cwd)) ||
@@ -441,13 +445,24 @@ export function matchesSettings(value, target) {
   )
     return false;
   const sandbox = value.sandbox ?? value.sandboxPolicy;
+  if (
+    !record(sandbox) ||
+    sandbox.networkAccess !== false ||
+    (Object.hasOwn(value, "sandbox") && Object.hasOwn(value, "sandboxPolicy"))
+  )
+    return false;
+  // An omitted read scope may mean unrestricted host reads. Neither the
+  // requested profile name nor the readOnly tag alone confirms our scope.
+  if (target.readOnly)
+    return (
+      sandbox.type === "readOnly" &&
+      sandbox.access?.type === "restricted" &&
+      sameRoot(sandbox.access.readableRoots, target.cwd) &&
+      !Object.hasOwn(sandbox, "writableRoots") &&
+      !Object.hasOwn(sandbox, "readOnlyAccess")
+    );
   return (
-    record(sandbox) &&
-    !(
-      Object.hasOwn(value, "sandbox") && Object.hasOwn(value, "sandboxPolicy")
-    ) &&
     sandbox.type === "workspaceWrite" &&
-    sandbox.networkAccess === false &&
     sandbox.excludeTmpdirEnvVar === true &&
     sandbox.excludeSlashTmp === true &&
     Array.isArray(sandbox.writableRoots) &&
@@ -459,7 +474,9 @@ function configOptions(target) {
   return [
     ["model", "Model", "model", target.model],
     ["reasoning_effort", "Reasoning effort", "thought_level", target.effort],
-    ["mode", "Permissions", "mode", "workspace-write", "Workspace access"],
+    target.readOnly
+      ? ["mode", "Permissions", "mode", "read-only", "Read only"]
+      : ["mode", "Permissions", "mode", "workspace-write", "Workspace access"],
   ].map(([id, name, category, value, label]) => ({
     id,
     name,
@@ -473,6 +490,7 @@ function configOptions(target) {
 export function createCodexWork(target, native, host, fail) {
   let initialized = false;
   let attemptedOpen = false;
+  let openingDrift = false;
   let accountEpoch = 0;
   let owner;
   let active;
@@ -600,7 +618,7 @@ export function createCodexWork(target, native, host, fail) {
     await verifyWorkConfig();
     await verifyWorkConfig(target.cwd);
     await verifyAccount();
-    if (!resumed) await verifyOnlineAccount();
+    if (!resumed || target.readOnly) await verifyOnlineAccount();
     if (epoch !== accountEpoch) throw accountMismatch();
     const config = {
       model_reasoning_effort: target.effort,
@@ -610,7 +628,7 @@ export function createCodexWork(target, native, host, fail) {
       model: target.model,
       modelProvider: "openai",
       cwd: target.cwd,
-      permissions: workPermissions,
+      permissions: workPermissions(target),
       runtimeWorkspaceRoots: [target.cwd],
       approvalPolicy: "on-request",
       approvalsReviewer: "user",
@@ -630,6 +648,7 @@ export function createCodexWork(target, native, host, fail) {
     );
     const thread = result?.thread;
     if (
+      openingDrift ||
       !matchesSettings(result, target) ||
       !validThread(thread) ||
       (resumed &&
@@ -770,6 +789,13 @@ export function createCodexWork(target, native, host, fail) {
         if (active?.sent) fail();
         return;
       }
+      // This process owns only one thread. A settings notification can
+      // overtake the start/resume reply before its id has been installed.
+      if (!owner && attemptedOpen && method === "thread/settings/updated") {
+        if (!matchesSettings(params?.threadSettings, target))
+          openingDrift = true;
+        return;
+      }
       if (!owner || params?.threadId !== owner.id) return;
       if (method === "thread/settings/updated") {
         if (!matchesSettings(params.threadSettings, target)) {
@@ -808,6 +834,8 @@ export function createCodexWork(target, native, host, fail) {
   }
 
   async function reverse(method, params) {
+    // No approval may extend the file or network boundary of a read-only task.
+    if (target.readOnly) return declineNative(method);
     const run = active;
     if (
       !run?.id ||
@@ -855,7 +883,7 @@ export function createCodexWork(target, native, host, fail) {
         effort: target.effort,
         approvalPolicy: "on-request",
         approvalsReviewer: "user",
-        permissions: workPermissions,
+        permissions: workPermissions(target),
       });
       bindTurn(run, result?.turn?.id);
       const terminal = await run.done.promise;
@@ -953,6 +981,18 @@ export function createCodexWork(target, native, host, fail) {
 
 async function run([cwd, accountDigest, model, effort, command, ...args]) {
   const profile = process.env.CODEX_HOME;
+  const readOnly = command === "--read-only-work";
+  let originalRoot;
+  if (readOnly) {
+    originalRoot = args.shift();
+    command = args.shift();
+    if (
+      typeof originalRoot !== "string" ||
+      !isAbsolute(originalRoot) ||
+      originalRoot === profile
+    )
+      throw unavailable();
+  }
   if (
     typeof cwd !== "string" ||
     !isAbsolute(cwd) ||
@@ -1008,6 +1048,8 @@ async function run([cwd, accountDigest, model, effort, command, ...args]) {
       model,
       effort,
       directory: workspace,
+      readOnly,
+      originalRoot,
       historyRoot: join(profile, "sessions"),
     },
     native,

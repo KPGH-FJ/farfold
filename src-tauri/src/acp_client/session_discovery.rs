@@ -237,6 +237,7 @@ pub(super) async fn open_preview(
         session: super::session::SessionOpenResult {
             conversation_access: None,
             workspace_write_verified: false,
+            read_only_work_verified: false,
             history_empty_confirmed: false,
             identity_read: None,
             session_tool_inventory: None,

@@ -212,14 +212,14 @@ pub async fn session_open(
         .map(|id| store.codex_app_server_owner_for(&agent_id, id, &cwd.to_string_lossy()))
         .transpose()?
         .flatten();
-    let explicit_work = open_purpose.as_deref() == Some(super::codex_work::PURPOSE);
-    let stored_work = previous.as_ref().is_some_and(|owner| owner.workspace_write);
-    let workspace_write = explicit_work || stored_work;
-    if workspace_write {
+    use crate::meta_store::codex_app_server::WorkScope;
+    let explicit_work = super::codex_work::requested_scope(open_purpose.as_deref());
+    let work = explicit_work.or_else(|| previous.as_ref()?.work_scope());
+    if work.is_some() {
         if !crate::browser_workspace::caller_allowed(&webview)
             || service.is_some()
             || explicit_check
-            || (explicit_work && resumed)
+            || (explicit_work.is_some() && resumed)
         {
             return Err("无法确认这段对话的账号来源".into());
         }
@@ -285,7 +285,7 @@ pub async fn session_open(
     }
     #[cfg(target_os = "macos")]
     if !resumed
-        && !workspace_write
+        && work.is_none()
         && service.is_none()
         && intent != SessionOpenIntent::Preparation
         && super::extension_inventory::launch::codex_registration(&row.id)
@@ -356,7 +356,7 @@ pub async fn session_open(
                 if let Some(preparation) = &mut preparation {
                     preparation.ready();
                 }
-                if workspace_write {
+                if work.is_some() {
                     (None, Some(McpUnavailable::NotEnabledForConversation))
                 } else if intent == SessionOpenIntent::Regular
                     && super::recipes::public_sdk_package(&row).is_some()
@@ -401,11 +401,7 @@ pub async fn session_open(
                 history,
                 Some(open_token.clone()),
                 draft_wait.as_deref(),
-                if workspace_write {
-                    SessionOpenIntent::WorkspaceWrite
-                } else {
-                    intent
-                },
+                work.map(SessionOpenIntent::OfficialWork).unwrap_or(intent),
             )
             .await
     };
@@ -437,7 +433,7 @@ pub async fn session_open(
         ),
     );
     let connection = manager.session_connection(&agent_id, &cwd, &opened.session_id)?;
-    if workspace_write != connection.single_session_worker {
+    if work.is_some() != connection.single_session_worker {
         return Err("无法确认这段对话的账号来源".into());
     }
     {
@@ -501,7 +497,8 @@ pub async fn session_open(
     }
     Ok(SessionOpenResult {
         conversation_access: None,
-        workspace_write_verified: workspace_write,
+        workspace_write_verified: work == Some(WorkScope::WorkspaceWrite),
+        read_only_work_verified: work == Some(WorkScope::ReadOnly),
         history_empty_confirmed: opened.history_empty_confirmed,
         identity_read,
         session_tool_inventory,
@@ -716,7 +713,7 @@ pub async fn session_prompt(
     if let Some(owner) =
         store.codex_app_server_owner_for(&agent_id, &session_id, &cwd.to_string_lossy())?
     {
-        if !owner.workspace_write {
+        if owner.work_scope().is_none() {
             return Err("这段对话目前只可核对连接，发送尚未开放".into());
         }
         let connection =
@@ -1071,7 +1068,7 @@ pub async fn session_close(
             &cwd.to_string_lossy(),
             &session_id,
         ))?
-        .is_some_and(|owner| !owner.workspace_write)
+        .is_some_and(|owner| owner.work_scope().is_none())
     {
         return Ok(());
     }

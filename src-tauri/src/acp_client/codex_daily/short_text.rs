@@ -168,7 +168,7 @@ fn run_attempt(
     else {
         return rejected;
     };
-    if previous.first_text.is_some() {
+    if previous.work_scope().is_some() || previous.first_text.is_some() {
         return unknown;
     }
     let Ok(mut original) = offline::launch(row) else {

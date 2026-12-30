@@ -9,6 +9,8 @@ pub struct SessionOpenResult {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub workspace_write_verified: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub read_only_work_verified: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub history_empty_confirmed: bool,
     pub identity_read: Option<crate::acp_client::identity_read::Capability>,
     pub session_tool_inventory: Option<crate::acp_client::session_tools::Capability>,

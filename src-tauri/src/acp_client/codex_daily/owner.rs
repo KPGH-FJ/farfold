@@ -213,7 +213,7 @@ fn checked_open(
         .transpose()?
         .flatten();
     let (model, effort) = if let Some(previous) = &previous {
-        if previous.workspace_write {
+        if previous.work_scope().is_some() {
             return Err(ACCOUNT.into());
         }
         (previous.model.clone(), previous.effort.clone())
@@ -344,6 +344,7 @@ fn checked_open(
                 effort: receipt.effort.clone(),
                 account_digest: receipt.account_sha256,
                 workspace_write: false,
+                read_only_work: false,
                 first_text: None,
             },
         )?;
@@ -400,6 +401,7 @@ fn checked_open(
                 },
             }),
             workspace_write_verified: false,
+            read_only_work_verified: false,
             history_empty_confirmed: empty,
             identity_read: None,
             session_tool_inventory: None,

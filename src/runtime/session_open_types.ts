@@ -25,6 +25,7 @@ export interface OpenResult {
   historyEmptyConfirmed?: boolean;
   conversationAccess?: import("./conversation_access").ZeroSendAccess;
   workspaceWriteVerified?: boolean;
+  readOnlyWorkVerified?: boolean;
   warnings: string[];
   configCheck?: ConfigCheck;
   permissionConfigId?: string;

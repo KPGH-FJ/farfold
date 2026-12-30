@@ -35,7 +35,7 @@ pub(super) enum SessionOpenIntent {
     Regular,
     Preparation,
     ServiceReconnect,
-    WorkspaceWrite,
+    OfficialWork(crate::meta_store::codex_app_server::WorkScope),
 }
 
 #[cfg(test)]
@@ -592,7 +592,7 @@ impl AcpManager {
         intent: SessionOpenIntent,
     ) -> Result<OpenedSession, String> {
         use super::service_connection::{ServiceRecord, recorded_service};
-        let workspace_write = intent == SessionOpenIntent::WorkspaceWrite;
+        let official_work = matches!(intent, SessionOpenIntent::OfficialWork(_));
         let service_reconnect = intent == SessionOpenIntent::ServiceReconnect;
         let existing_settings_preparation = intent == SessionOpenIntent::Preparation
             && native_session_id.is_none()
@@ -618,7 +618,7 @@ impl AcpManager {
                     }
                 })?,
         });
-        if (can_continue_unknown_history(agent) || workspace_write)
+        if (can_continue_unknown_history(agent) || official_work)
             && let Some(id) = &native_session_id
         {
             let cwd = cwd.to_str().ok_or(UNSAFE_HISTORY_CONTINUATION)?.to_owned();
@@ -663,7 +663,7 @@ impl AcpManager {
             None
         };
         let recorded = recorded_service(recorded_config.as_ref())?;
-        let (command_tx, working_owner) = if workspace_write {
+        let (command_tx, working_owner) = if let SessionOpenIntent::OfficialWork(scope) = intent {
             if selection.is_some()
                 || !matches!(recorded.as_ref(), None | Some(ServiceRecord::Existing))
             {
@@ -685,6 +685,7 @@ impl AcpManager {
                 store,
                 native_session_id.as_deref(),
                 &config_options,
+                scope,
                 history.clone(),
             )
             .await?;
@@ -801,7 +802,7 @@ impl AcpManager {
                     cwd: cwd.to_string_lossy().into_owned(),
                     service_record,
                     expected_model: command_tx.service.as_ref().map(|s| s.model_id.clone()),
-                    verified_permission_option: !workspace_write
+                    verified_permission_option: !official_work
                         && super::service_config::verified_permission_option(agent),
                 }),
                 config_options,

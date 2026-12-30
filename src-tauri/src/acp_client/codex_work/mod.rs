@@ -3,11 +3,21 @@
 use super::manager::{AcpManager, ManagedConnection};
 #[cfg(target_os = "macos")]
 use super::manager::{ConnectionKey, next_connection_id};
-use crate::meta_store::{AgentRow, MetaStore, codex_app_server::Owner};
+use crate::meta_store::{
+    AgentRow, MetaStore,
+    codex_app_server::{Owner, WorkScope},
+};
 use serde_json::Value;
 use std::{collections::HashMap, path::Path};
 
-pub(super) const PURPOSE: &str = "codex-official-work";
+pub(super) fn requested_scope(purpose: Option<&str>) -> Option<WorkScope> {
+    match purpose {
+        Some("codex-official-readonly-work") => Some(WorkScope::ReadOnly),
+        Some("codex-official-work") => Some(WorkScope::WorkspaceWrite),
+        _ => None,
+    }
+}
+
 const UNCONFIRMED: &str = "未能确认官方账号、模型和工作文件夹权限，请重新检查";
 
 pub(super) struct Launch {
@@ -61,11 +71,12 @@ pub(super) async fn connect(
     store: &MetaStore,
     native_id: Option<&str>,
     config: &[(String, Value)],
+    scope: WorkScope,
     history: Option<super::history_admission::Permit>,
 ) -> Result<(ManagedConnection, Owner), String> {
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (manager, row, cwd, store, native_id, config, history);
+        let _ = (manager, row, cwd, store, native_id, config, scope, history);
         Err("当前系统还不能打开这个工作对话".into())
     }
     #[cfg(target_os = "macos")]
@@ -76,20 +87,29 @@ pub(super) async fn connect(
         let owner = if let Some(id) = native_id {
             store
                 .codex_app_server_owner_for(&row.id, id, cd)?
-                .filter(|owner| owner.workspace_write && owner.account_digest == account_digest)
+                .filter(|owner| {
+                    owner.work_scope() == Some(scope) && owner.account_digest == account_digest
+                })
                 .ok_or(UNCONFIRMED)?
         } else {
             Owner {
                 model: selected(config, "model")?,
                 effort: selected(config, "reasoning_effort")?,
                 account_digest,
-                workspace_write: true,
+                workspace_write: scope == WorkScope::WorkspaceWrite,
+                read_only_work: scope == WorkScope::ReadOnly,
                 first_text: None,
             }
         };
-        let mut native =
-            super::codex_daily::transport::launch_work(row, data, cwd, &owner.model, &owner.effort)
-                .map_err(|error| launch_failure("work_launch", error.code))?;
+        let mut native = super::codex_daily::transport::launch_work(
+            row,
+            data,
+            cwd,
+            &owner.model,
+            &owner.effort,
+            scope,
+        )
+        .map_err(|error| launch_failure("work_launch", error.code))?;
         let worker_path = native
             .write_worker("worker.mjs", include_bytes!("worker.mjs"))
             .map_err(|error| launch_failure("work_worker", error.code))?;
@@ -136,8 +156,12 @@ pub(super) async fn connect(
             owner.account_digest.clone(),
             owner.model.clone(),
             owner.effort.clone(),
-            argument(command.get_program())?,
         ]);
+        if owner.read_only_work {
+            args.push("--read-only-work".into());
+            args.push(argument(native.original.as_os_str())?);
+        }
+        args.push(argument(command.get_program())?);
         for value in command.get_args() {
             args.push(argument(value)?);
         }

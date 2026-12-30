@@ -97,7 +97,7 @@ export async function drainPrompt(
   const needsTitle =
     !s.title &&
     (firstPrompt ||
-      (s.workspaceWriteVerified === true &&
+      ((s.workspaceWriteVerified === true || s.readOnlyWorkVerified === true) &&
         !s.items.some((entry) => entry.kind === "user")));
   sealStreams(s);
   const text = promptText(blocks);

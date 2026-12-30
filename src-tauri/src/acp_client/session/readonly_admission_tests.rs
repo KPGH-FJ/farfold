@@ -119,6 +119,7 @@ async fn saved_codex_work_source_enters_original_account_check_without_starting_
         effort: "high".into(),
         account_digest: "synthetic".into(),
         workspace_write: true,
+        read_only_work: false,
         first_text: None,
     };
     let work_account_error = if cfg!(target_os = "macos") {
@@ -186,7 +187,9 @@ async fn saved_codex_work_source_enters_original_account_check_without_starting_
                 None,
                 None,
                 None,
-                SessionOpenIntent::WorkspaceWrite,
+                SessionOpenIntent::OfficialWork(
+                    crate::meta_store::codex_app_server::WorkScope::WorkspaceWrite,
+                ),
             )
             .await;
         assert_eq!(result.err().as_deref(), Some(error), "{native}");

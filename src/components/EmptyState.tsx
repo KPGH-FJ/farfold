@@ -1407,6 +1407,7 @@ export function EmptyState({
         beginPreparation={beginPreparation}
         openAction={
           <>
+            {officialOpen.readOnlyWorkAction}
             {officialOpen.workAction}
             {officialOpen.action}
           </>

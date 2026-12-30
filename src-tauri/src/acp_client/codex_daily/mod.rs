@@ -26,6 +26,7 @@ pub struct Descriptor {
     id: &'static str,
     model_option_id: &'static str,
     reasoning_option_id: &'static str,
+    read_only_work: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -66,6 +67,7 @@ pub(super) fn descriptor(
             id: PURPOSE,
             model_option_id: "model",
             reasoning_option_id: "reasoning_effort",
+            read_only_work: true,
         }));
     }
     let _ = (row, data, store);

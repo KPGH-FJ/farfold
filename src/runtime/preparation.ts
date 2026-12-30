@@ -47,6 +47,7 @@ export interface PreparationInfo {
 }
 
 export interface OfficialReadOnlyCheck {
+  readOnlyWork?: boolean;
   id: string;
   modelOptionId: string;
   reasoningOptionId: string;

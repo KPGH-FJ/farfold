@@ -387,6 +387,8 @@ export interface ThreadState extends ReportedDetailsOwner {
   conversationAccess?: import("./conversation_access").ZeroSendAccess;
   /** Write access confirmed for this official connection. */
   workspaceWriteVerified?: true;
+  /** Read-only working conversation, distinct from a zero-send check. */
+  readOnlyWorkVerified?: true;
   usage: import("./session_usage").ReportedUsage | null;
   sessionTokens: import("./session_usage").ReportedTokens | null;
   availableCommands: AvailableCommand[];

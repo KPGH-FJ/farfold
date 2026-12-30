@@ -41,6 +41,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   Channel: class {},
 }));
 import { ThreadView } from "./ThreadView";
+import { ZERO_SEND_STRINGS as S } from "../runtime/conversation_access";
 import { Composer } from "./Composer";
 import { WorkspacePopover } from "./WorkspacePopover";
 import { ModelPicker } from "./ModelPicker";
@@ -385,3 +386,83 @@ it("disables idle-looking model and reasoning controls while tools or unknown wo
   ).toBe(true);
   noActionRequests();
 });
+
+function workComposer(thread: ThreadState) {
+  const view = nodes(
+    ThreadView({
+      thread,
+      active: true,
+      agents: [],
+      onGoSettings: vi.fn(),
+      onOpened: vi.fn(),
+    }),
+  );
+  return view.find((node) => node.type === Composer)!.props;
+}
+
+it.each(["read", "write", "ordinary"] as const)(
+  "describes only the current work permissions on a resumed %s conversation",
+  (mode) => {
+    const thread = seed("ready");
+    thread.service = undefined;
+    thread.connectionId = "current";
+    if (mode === "read") thread.readOnlyWorkVerified = true;
+    if (mode === "write") thread.workspaceWriteVerified = true;
+    const composer = workComposer(thread);
+    expect(composer.note).toBe(
+      mode === "read"
+        ? S.readOnlyWorkConfirmed
+        : mode === "write"
+          ? S.workConfirmed
+          : undefined,
+    );
+    expect(composer.disabled).toBe(false);
+    if (mode === "read") {
+      expect(composer.note).toContain("文件只读");
+      expect(composer.note).toContain("工具网络关闭");
+      expect(composer.note).toContain("你批准");
+      expect(composer.note).not.toContain("免费");
+      expect(composer.note).not.toContain("可修改");
+    }
+    noActionRequests();
+  },
+);
+it.each(["both", "service", "check", "write with service"] as const)(
+  "blocks a conflicting work permission report (%s)",
+  (cause) => {
+    const thread = seed("ready");
+    if (cause !== "service" && cause !== "write with service")
+      thread.service = undefined;
+    if (cause !== "write with service") thread.readOnlyWorkVerified = true;
+    if (cause === "both" || cause === "write with service")
+      thread.workspaceWriteVerified = true;
+    if (cause === "check") thread.conversationAccess = { kind: "zero-send" };
+    const composer = workComposer(thread);
+    expect(composer.note).toBe(S.workAccessConflict);
+    expect(composer.disabled).toBe(true);
+    noActionRequests();
+  },
+);
+it.each([
+  "lost",
+  "opening",
+  "changed model",
+  "missing check",
+  "configuring",
+] as const)(
+  "removes the confirmed work notice while the connection is %s",
+  (cause) => {
+    const thread = seed("ready");
+    thread.service = undefined;
+    thread.readOnlyWorkVerified = true;
+    thread.connectionId = "current";
+    expect(workComposer(thread).note).toBe(S.readOnlyWorkConfirmed);
+    if (cause === "lost") thread.connectionLost = true;
+    if (cause === "opening") thread.reconnecting = true;
+    if (cause === "changed model") thread.modelDrift = true;
+    if (cause === "missing check") thread.configCheck = null;
+    if (cause === "configuring") thread.configuring = true;
+    expect(workComposer(thread).note).not.toBe(S.readOnlyWorkConfirmed);
+    noActionRequests();
+  },
+);

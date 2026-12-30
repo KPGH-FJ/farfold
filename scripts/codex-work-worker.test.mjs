@@ -28,7 +28,7 @@ import { afterAll, it } from "vitest";
 
 // Completing a real rollout check requires a POSIX file owner.
 const hasRolloutOwner = typeof process.geteuid === "function";
-const threadId = "fixture-thread";
+const threadId = "demo-talk";
 const turnId = "fixture-turn";
 const profile = await mkdtemp(
   join(await realpath(tmpdir()), "farfold-worker-test-"),
@@ -42,10 +42,10 @@ await writeFile(rollout, "");
 afterAll(async () => rm(profile, { recursive: true }));
 const digest = createHash("sha256")
   .update("Farfold Codex App Server ChatGPT account\0")
-  .update(Buffer.from("000000000000000d", "hex"))
-  .update("fixture-user1")
-  .update(Buffer.from("0000000000000011", "hex"))
-  .update("fixture-workspace")
+  .update(Buffer.from("0000000000000009", "hex"))
+  .update("demo-user")
+  .update(Buffer.from("0000000000000009", "hex"))
+  .update("demo-team")
   .digest("hex");
 const target = {
   cwd,
@@ -84,22 +84,22 @@ const thread = {
   status: { type: "idle" },
 };
 const account = {
-  activeSessionId: "fixture-login",
+  activeSessionId: "demo-login",
   sessions: [
     {
-      sessionId: "fixture-login",
+      sessionId: "demo-login",
       isActive: true,
-      userId: "fixture-user1",
-      selectedWorkspaceAccountId: "fixture-workspace",
-      workspaces: [{ accountId: "fixture-workspace" }],
+      userId: "demo-user",
+      selectedWorkspaceAccountId: "demo-team",
+      workspaces: [{ accountId: "demo-team" }],
     },
   ],
 };
 const onlineAccount = {
   account: { type: "chatgpt" },
-  userId: "fixture-user1",
+  userId: "demo-user",
   workspaceRouting: {
-    chatgptAccountId: "fixture-workspace",
+    chatgptAccountId: "demo-team",
     backendOrigin: "https://chatgpt.com",
   },
 };
@@ -152,12 +152,14 @@ const promptParams = {
 
 const stdioPeer = `
 import { createInterface } from "node:readline";
-const { replies, threadId, turnId, limit, oversize } = JSON.parse(process.argv[1]);
+const { replies, threadId, turnId, limit, oversize, readOnly } = JSON.parse(process.argv[1]);
 let turns = 0;
 const send = (message) => process.stdout.write(JSON.stringify(message) + "\\n");
 const notification = (method, params) => ({jsonrpc:"2.0", method, params});
 for await (const line of createInterface({input: process.stdin})) {
-  const { method, id } = JSON.parse(line);
+  const { method, id, params } = JSON.parse(line);
+  if (readOnly && (method === "turn/start" || method === "thread/resume") &&
+    (params.permissions !== "farfold_readonly_work" || params.threadId !== threadId || params.approvalsReviewer !== "user")) process.exit(2);
   if (id === undefined) continue;
   if (method !== "turn/start") {
     if (!Object.hasOwn(replies, method)) process.exit(2);
@@ -166,7 +168,7 @@ for await (const line of createInterface({input: process.stdin})) {
   }
   const nextTurn = turnId + "-" + ++turns;
   send({jsonrpc:"2.0", id, result: {turn: {id: nextTurn}}});
-  if (turns === 1) {
+  if (turns === 1 && !readOnly) {
     const item = {
       type: "fileChange",
       id: "near-limit",
@@ -186,15 +188,18 @@ for await (const line of createInterface({input: process.stdin})) {
 }
 `;
 
-async function stdioFixture(oversize) {
+async function stdioFixture(oversize, readOnly = false) {
   const original = { ...thread, name: "Farfold", path: rollout };
   const limit = 8 * 1024 * 1024;
   const replies = {
     initialize: { userAgent: "fixture" },
     "accountSession/list": account,
     "account/read": onlineAccount,
-    "config/read": workConfig,
-    "thread/resume": { ...settings, thread: original },
+    "config/read": readOnly ? readConfig() : workConfig,
+    "thread/resume": {
+      ...(readOnly ? readSettings : settings),
+      thread: original,
+    },
     "thread/read": { thread: original },
     "thread/turns/list": { data: [], nextCursor: null },
   };
@@ -212,11 +217,12 @@ async function stdioFixture(oversize) {
       digest,
       target.model,
       target.effort,
+      ...(readOnly ? ["--read-only-work", join(dirname(cwd), "original")] : []),
       process.execPath,
       "--input-type=module",
       "-e",
       stdioPeer,
-      JSON.stringify({ replies, threadId, turnId, limit, oversize }),
+      JSON.stringify({ replies, threadId, turnId, limit, oversize, readOnly }),
     ],
     {
       env: { ...process.env, CODEX_HOME: profile },
@@ -243,7 +249,13 @@ async function stdioFixture(oversize) {
     send(1, "initialize", { protocolVersion: 1 });
     assert.equal((await next())?.result?.protocolVersion, 1);
     send(2, "session/load", { ...openParams, sessionId: threadId });
-    assert.equal((await next())?.id, 2);
+    const opened = await next();
+    assert.equal(opened?.id, 2);
+    if (readOnly)
+      assert.equal(
+        opened.result.configOptions.find((o) => o.id === "mode").currentValue,
+        "read-only",
+      );
     return { send, next, close, limit };
   } catch (error) {
     close();
@@ -304,7 +316,11 @@ it("rejects a stdio frame whose input itself exceeds the limit", async ({
   }
 });
 
-async function fixture(override = () => undefined, onHost = () => undefined) {
+async function fixture(
+  override = () => undefined,
+  onHost = () => undefined,
+  selected = target,
+) {
   const calls = [];
   const events = [];
   const waiters = new Map();
@@ -347,7 +363,7 @@ async function fixture(override = () => undefined, onHost = () => undefined) {
     },
   };
   const worker = createCodexWork(
-    target,
+    selected,
     native,
     (message) => {
       events.push(message);
@@ -848,7 +864,7 @@ it("rechecks for configured MCP processes before sending", async ({ skip }) => {
 
 it.each([
   { ...onlineAccount, account: { type: "apiKey" } },
-  { ...onlineAccount, userId: "another-user" },
+  { ...onlineAccount, userId: "other-user" },
   { ...onlineAccount, workspaceRouting: null },
   {
     ...onlineAccount,
@@ -1050,7 +1066,7 @@ it("stops the acknowledged turn and waits for its original interruption receipt"
   await f.waitFor("turn/start");
   await setImmediate();
   f.worker.hostNotification("session/cancel", {
-    sessionId: "different-thread",
+    sessionId: "other-talk",
   });
   f.worker.hostNotification("session/cancel", { sessionId: threadId });
   f.worker.hostNotification("session/cancel", { sessionId: threadId });
@@ -1111,4 +1127,228 @@ it("does not declare rejection or retry if native turn start loses its result", 
     methods(f).filter((method) => method === "turn/start").length,
     1,
   );
+});
+
+const readProfile = "farfold_readonly_work";
+const readSettings = {
+  ...settings,
+  activePermissionProfile: { id: readProfile },
+  runtimeWorkspaceRoots: [cwd],
+  sandbox: {
+    type: "readOnly",
+    networkAccess: false,
+    access: {
+      type: "restricted",
+      includePlatformDefaults: true,
+      readableRoots: [cwd],
+    },
+  },
+};
+function readConfig() {
+  const result = structuredClone(workConfig);
+  const profile = result.config.permissions.farfold_work;
+  result.config.default_permissions = readProfile;
+  profile.filesystem[":workspace_roots"] = { ".": "read" };
+  profile.filesystem[join(dirname(cwd), "original")] = "deny";
+  result.config.permissions = { [readProfile]: profile };
+  result.config.web_search = "disabled";
+  return result;
+}
+function readWorker(override = () => undefined) {
+  return fixture(
+    (method, calls) => {
+      const alt = override(method, calls);
+      if (alt !== undefined) return alt;
+      if (method === "config/read") return readConfig();
+      if (method === "thread/start" || method === "thread/resume")
+        return { ...readSettings, thread: { ...thread, path: rollout } };
+    },
+    undefined,
+    { ...target, readOnly: true, originalRoot: join(dirname(cwd), "original") },
+  );
+}
+
+it("holds a read-only work profile from first send through stop and a cold reply on the same thread", async ({
+  skip,
+}) => {
+  skip(!hasRolloutOwner);
+  for (const resumed of [false, true]) {
+    const f = await readWorker();
+    const opened = await f.worker.request(
+      resumed ? "session/load" : "session/new",
+      {
+        ...openParams,
+        ...(resumed ? { sessionId: threadId } : {}),
+      },
+    );
+    assert.equal(
+      opened.configOptions.find((o) => o.id === "mode").currentValue,
+      "read-only",
+    );
+    assert.ok(!methods(f).includes("turn/start"));
+    const starts = f.calls.filter(
+      ([method]) => method === (resumed ? "thread/resume" : "thread/start"),
+    );
+    assert.equal(starts.length, 1);
+    assert.equal(starts[0][1].permissions, readProfile);
+    if (resumed) assert.equal(starts[0][1].threadId, threadId);
+    const result = f.worker.request("session/prompt", promptParams);
+    await f.waitFor("turn/start");
+    await setImmediate();
+    assert.deepEqual(
+      f.calls
+        .filter(([method]) => method === "turn/start")
+        .map(([, p]) => [
+          p.permissions,
+          p.threadId,
+          p.approvalPolicy,
+          p.approvalsReviewer,
+          p.runtimeWorkspaceRoots,
+        ]),
+      [[readProfile, threadId, "on-request", "user", [cwd]]],
+    );
+    assert.deepEqual(methods(f).slice(-4), [
+      "config/read",
+      "accountSession/list",
+      "account/read",
+      "turn/start",
+    ]);
+    const params = { threadId, turnId, itemId: "attempt" };
+    f.worker.notification("item/started", {
+      threadId,
+      turnId,
+      item: {
+        id: "attempt",
+        type: "fileChange",
+        status: "inProgress",
+        changes: [
+          {
+            path: join(cwd, "blocked.txt"),
+            kind: { type: "add" },
+            diff: "test",
+          },
+        ],
+      },
+    });
+    for (const kind of ["fileChange", "commandExecution"])
+      assert.deepEqual(
+        await f.worker.reverse("item/" + kind + "/requestApproval", params),
+        { decision: "decline" },
+      );
+    assert.deepEqual(
+      await f.worker.reverse("item/permissions/requestApproval", params),
+      { permissions: {}, scope: "turn" },
+    );
+    assert.equal(
+      f.events.some((e) => e.method === "session/request_permission"),
+      false,
+    );
+    if (!resumed)
+      f.worker.hostNotification("session/cancel", { sessionId: threadId });
+    f.worker.notification("turn/completed", {
+      threadId,
+      turn: { id: turnId, status: resumed ? "completed" : "interrupted" },
+    });
+    assert.deepEqual(await result, {
+      stopReason: resumed ? "end_turn" : "cancelled",
+    });
+    assert.equal(
+      methods(f).filter((m) => m === "turn/interrupt").length,
+      resumed ? 0 : 1,
+    );
+    assert.equal(f.failed(), 0);
+  }
+});
+
+it("rejects broader, unverified or mismatched read scope and never promotes a writable profile", () => {
+  const selected = { ...target, readOnly: true };
+  assert.equal(matchesSettings(readSettings, selected), true);
+  assert.equal(matchesSettings(settings, selected), false);
+  assert.equal(matchesSettings(readSettings, target), false);
+  for (const change of [
+    { activePermissionProfile: settings.activePermissionProfile },
+    { runtimeWorkspaceRoots: [cwd, profile] },
+    { sandbox: settings.sandbox },
+    { sandbox: { type: "readOnly", networkAccess: false } },
+    { sandbox: { ...readSettings.sandbox, access: { type: "fullAccess" } } },
+    {
+      sandbox: {
+        ...readSettings.sandbox,
+        access: { type: "restricted", readableRoots: [cwd, profile] },
+      },
+    },
+    { sandbox: { ...readSettings.sandbox, networkAccess: true } },
+    { sandbox: { ...readSettings.sandbox, writableRoots: [cwd] } },
+    { approvalsReviewer: "auto_review" },
+    { approvalPolicy: "never" },
+  ])
+    assert.equal(
+      matchesSettings({ ...readSettings, ...change }, selected),
+      false,
+    );
+});
+
+it("rechecks both protected directories and denies scope changes before a read-only turn", async ({
+  skip,
+}) => {
+  skip(!hasRolloutOwner);
+  for (const change of [
+    (config) => {
+      config.permissions[readProfile].filesystem[":workspace_roots"]["."] =
+        "write";
+    },
+    (config) => {
+      delete config.permissions[readProfile].filesystem[
+        join(dirname(cwd), "original")
+      ];
+    },
+    (config) => {
+      config.permissions[readProfile].network.enabled = true;
+    },
+    (config) => {
+      config.web_search = "live";
+    },
+  ]) {
+    let changed = false;
+    const f = await readWorker((method) => {
+      if (method === "config/read" && changed) {
+        const result = readConfig();
+        change(result.config);
+        return result;
+      }
+    });
+    await f.worker.request("session/new", openParams);
+    changed = true;
+    await assert.rejects(f.worker.request("session/prompt", promptParams));
+    assert.ok(!methods(f).includes("turn/start"));
+  }
+});
+
+it("carries the read-only launch mode into a separate worker and through the native stdio request", async ({
+  skip,
+}) => {
+  skip(!hasRolloutOwner);
+  const { send, next, close } = await stdioFixture(false, true);
+  try {
+    send(3, "session/prompt", promptParams);
+    const reply = await next();
+    assert.equal(reply.id, 3);
+    assert.equal(reply.result.stopReason, "end_turn");
+  } finally {
+    close();
+  }
+});
+it("rejects a settings change arriving before the thread open response", async ({
+  skip,
+}) => {
+  skip(!hasRolloutOwner);
+  const f = await readWorker((method) => {
+    if (method === "thread/start")
+      f.worker.notification("thread/settings/updated", {
+        threadId,
+        threadSettings: settings,
+      });
+  });
+  await assert.rejects(f.worker.request("session/new", openParams));
+  assert.ok(!methods(f).includes("turn/start"));
 });

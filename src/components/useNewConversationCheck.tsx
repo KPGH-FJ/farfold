@@ -2,10 +2,20 @@ import { useEffect, useRef, useState } from "react";
 import type { AgentCardModel } from "../runtime/agents";
 import { preparationProgram } from "../runtime/agent_preparation";
 import { subscribeAuthenticationChanges } from "../runtime/authentication";
-import { savedOfficialReadOnlyTarget } from "../runtime/official_readonly_check";
-import { ZERO_SEND_STRINGS as S } from "../runtime/conversation_access";
-import type { PreparationInfo } from "../runtime/preparation";
-import type { ConfigOptionView } from "../runtime/session_types";
+import {
+  officialReadOnlyTarget,
+  savedOfficialReadOnlyTarget,
+  type OfficialReadOnlyTarget,
+} from "../runtime/official_readonly_check";
+import {
+  readConversationAccess,
+  ZERO_SEND_STRINGS as S,
+} from "../runtime/conversation_access";
+import type {
+  OfficialReadOnlyCheck,
+  PreparationInfo,
+} from "../runtime/preparation";
+import type { ConfigOptionView, ThreadState } from "../runtime/session_types";
 import { threads } from "../runtime/sessions";
 import { setupStorage } from "../runtime/setup_storage";
 import { agentOpenError, workDirectoryError } from "../runtime/ui_error";
@@ -22,6 +32,67 @@ function hasPreparationInfo(
     (typeof check?.id === "string" &&
       typeof check.modelOptionId === "string" &&
       typeof check.reasoningOptionId === "string")
+  );
+}
+
+const openPurpose = {
+  check: "codex-official-check",
+  readOnly: "codex-official-readonly-work",
+  work: "codex-official-work",
+} as const;
+type Opening = keyof typeof openPurpose;
+
+function matchesOpening(
+  kind: Opening,
+  thread: ThreadState,
+  check: OfficialReadOnlyCheck,
+  target: OfficialReadOnlyTarget,
+) {
+  if (
+    thread.identity !== "established" ||
+    thread.resumed ||
+    thread.agentId !== target.agentId ||
+    thread.cwd !== target.cwd ||
+    thread.service != null ||
+    thread.openError ||
+    thread.sourceError ||
+    thread.connectionLost ||
+    thread.reconnecting
+  )
+    return false;
+  const writable = thread.workspaceWriteVerified === true;
+  const readOnly = thread.readOnlyWorkVerified === true;
+  if (kind === "check") {
+    const receipt = readConversationAccess(thread.conversationAccess)?.receipt;
+    return (
+      !writable &&
+      !readOnly &&
+      receipt?.model === target.model &&
+      receipt.effort === target.reasoningEffort
+    );
+  }
+  if (
+    !thread.connectionId ||
+    thread.conversationAccess != null ||
+    readOnly !== (kind === "readOnly") ||
+    writable !== (kind === "work") ||
+    (readOnly && check.readOnlyWork !== true) ||
+    !Array.isArray(thread.configOptions) ||
+    thread.configCheck?.status !== "ready" ||
+    thread.configuring ||
+    thread.configError ||
+    thread.modelDrift
+  )
+    return false;
+  const verified = officialReadOnlyTarget(
+    thread.agentId,
+    thread.cwd,
+    check,
+    thread.configOptions,
+  );
+  return (
+    verified?.model === target.model &&
+    verified.reasoningEffort === target.reasoningEffort
   );
 }
 
@@ -183,7 +254,8 @@ export function useNewConversationCheck({
     };
   }, []);
   const running = useRef(false);
-  const [opening, setOpening] = useState<"check" | "work" | null>(null);
+  const request = useRef(0);
+  const [opening, setOpening] = useState<Opening | null>(null);
   const [failure, setFailure] = useState<{
     scope: typeof scope;
     message: string;
@@ -193,15 +265,30 @@ export function useNewConversationCheck({
     live.current === scope &&
     latestAuthentication.current === authenticationRevision;
 
-  const open = async (kind: "check" | "work") => {
-    if (!target || !check || !allowed || running.current || !current()) return;
-    const finish = captureIntent.current();
-    if (!finish) return;
+  const open = async (kind: Opening) => {
+    if (
+      !target ||
+      !check ||
+      !enabled ||
+      !allowed ||
+      running.current ||
+      !current() ||
+      (kind === "readOnly" && check.readOnlyWork !== true)
+    )
+      return;
     running.current = true;
-    setOpening(kind);
-    setFailure(undefined);
-    const message = kind === "work" ? S.openWorkFailed : S.openFailed;
+    const message =
+      kind === "work"
+        ? S.openWorkFailed
+        : kind === "readOnly"
+          ? S.openReadOnlyWorkFailed
+          : S.openFailed;
     try {
+      const finish = captureIntent.current();
+      if (!finish || !current()) return;
+      const attempt = ++request.current;
+      setOpening(kind);
+      setFailure(undefined);
       const opened = await threads.open({
         agentId: target.agentId,
         cwd: target.cwd,
@@ -210,32 +297,20 @@ export function useNewConversationCheck({
           [check.reasoningOptionId]: target.reasoningEffort,
         },
         fresh: true,
-        openPurpose:
-          kind === "work" ? "codex-official-work" : "codex-official-check",
+        openPurpose: openPurpose[kind],
       });
-      const receipt = opened.conversationAccess?.receipt;
-      const verified =
-        kind === "work"
-          ? opened.workspaceWriteVerified === true &&
-            !opened.conversationAccess &&
-            !opened.service &&
-            opened.configCheck?.status === "ready" &&
-            opened.configOptions.some(
-              (option) =>
-                option.id === check.modelOptionId &&
-                option.currentValue === target.model,
-            ) &&
-            opened.configOptions.some(
-              (option) =>
-                option.id === check.reasoningOptionId &&
-                option.currentValue === target.reasoningEffort,
-            )
-          : receipt?.accountVerified &&
-            receipt.model === target.model &&
-            receipt.effort === target.reasoningEffort;
-      if (!verified) throw new Error(message);
-      if (current() && !finish(opened.key, current))
-        setFailure({ scope, message });
+      if (!current()) return;
+      const { key, connectionId } = opened;
+      // Browser cleanup may defer the actual editor move. Recheck the same
+      // account, connection, access and model at that boundary as well.
+      const verified = () =>
+        current() &&
+        request.current === attempt &&
+        threads.thread(key) === opened &&
+        opened.key === key &&
+        opened.connectionId === connectionId &&
+        matchesOpening(kind, opened, check, target);
+      if (!verified() || !finish(key, verified)) setFailure({ scope, message });
     } catch (reason) {
       if (current())
         setFailure({
@@ -249,6 +324,10 @@ export function useNewConversationCheck({
     }
   };
 
+  const readOnlyAvailable = enabled && check?.readOnlyWork === true;
+  const limits = readOnlyAvailable
+    ? `${S.readOnlyWorkLimits} ${S.openLimits}`
+    : S.openLimits;
   return {
     hasCheck: Boolean(check),
     modelCandidateHint: check ? S.modelCandidateHint : undefined,
@@ -289,6 +368,8 @@ export function useNewConversationCheck({
         [check.reasoningOptionId]: effort,
       };
       if (!savedOfficialReadOnlyTarget(agentId, cwd, check, next)) return false;
+      // A button still on screen may be invoked before React commits this selection.
+      live.current = { key: scopeKey };
       setPickedModel({ scope: catalogScope, config: next });
       return true;
     },
@@ -305,6 +386,18 @@ export function useNewConversationCheck({
         result.info.officialConversationCheck === undefined
       );
     },
+    readOnlyWorkAction: readOnlyAvailable ? (
+      <button
+        key="official-readonly-work"
+        type="button"
+        className="btn btn-secondary"
+        aria-description={S.readOnlyWorkLimits}
+        disabled={!allowed || !target || opening !== null}
+        onClick={() => void open("readOnly")}
+      >
+        {opening === "readOnly" ? S.openingReadOnlyWork : S.openReadOnlyWork}
+      </button>
+    ) : null,
     workAction:
       check && cwd ? (
         <button
@@ -344,13 +437,13 @@ export function useNewConversationCheck({
       : readFailed
         ? S.routeCheckFailed
         : check && cwd && !target
-          ? `${S.openLimits} ${S.notReady}`
+          ? `${limits} ${S.notReady}`
           : failure?.scope === scope
-            ? `${failure.message} ${S.openLimits}`
+            ? `${failure.message} ${limits}`
             : check && cwd
               ? pickedModel?.scope === catalogScope
-                ? `${S.openLimits} ${S.modelSelectionPending}`
-                : S.openLimits
+                ? `${limits} ${S.modelSelectionPending}`
+                : limits
               : null,
   };
 }

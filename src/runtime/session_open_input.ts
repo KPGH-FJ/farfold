@@ -21,7 +21,8 @@ export interface OpenInput {
     | "preparation"
     | "codex-official-check"
     | "service-reconnect"
-    | "codex-official-work";
+    | "codex-official-work"
+    | "codex-official-readonly-work";
   configOptions?: Record<string, unknown> | null;
   draftConfigOptions?: DraftConfigurationOptions;
   fresh?: boolean;
@@ -60,7 +61,8 @@ export function draftGroup(input: OpenInput): string {
       ? [input.draftIntent.id, input.draftIntent.attempt]
       : []),
     input.openPurpose === "codex-official-check" ||
-    input.openPurpose === "codex-official-work"
+    input.openPurpose === "codex-official-work" ||
+    input.openPurpose === "codex-official-readonly-work"
       ? input.openPurpose
       : null,
   ]);

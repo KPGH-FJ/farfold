@@ -13,6 +13,8 @@ pub(crate) struct Owner {
     pub account_digest: String,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub workspace_write: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub read_only_work: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub first_text: Option<FirstText>,
 }
@@ -22,6 +24,56 @@ pub(crate) struct Owner {
 pub(crate) enum FirstText {
     Pending { attempt: String },
     Completed { turn_id: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WorkScope {
+    WorkspaceWrite,
+    ReadOnly,
+}
+
+impl Owner {
+    // Legacy records without either flag are checks, never working sessions.
+    pub(crate) fn work_scope(&self) -> Option<WorkScope> {
+        match (self.workspace_write, self.read_only_work) {
+            (true, false) => Some(WorkScope::WorkspaceWrite),
+            (false, true) => Some(WorkScope::ReadOnly),
+            _ => None,
+        }
+    }
+
+    fn valid(&self) -> bool {
+        (!self.workspace_write && !self.read_only_work)
+            || (self.work_scope().is_some() && self.first_text.is_none())
+    }
+
+    fn read(encoded: &str) -> Result<Self, String> {
+        serde_json::from_str::<Self>(encoded)
+            .ok()
+            .filter(Self::valid)
+            .ok_or_else(|| "无法确认对话来源".into())
+    }
+}
+
+#[test]
+fn restored_work_scope_never_promotes_legacy_checks_or_conflicting_records() {
+    let mut saved =
+        serde_json::json!({"model":"chosen","effort":"high","account_digest":"fixture"});
+    let parse = |saved: &serde_json::Value| Owner::read(&saved.to_string());
+    assert_eq!(parse(&saved).unwrap().work_scope(), None);
+    saved["workspace_write"] = true.into();
+    assert_eq!(
+        parse(&saved).unwrap().work_scope(),
+        Some(WorkScope::WorkspaceWrite)
+    );
+    saved["read_only_work"] = true.into();
+    assert!(parse(&saved).is_err());
+    saved["workspace_write"] = false.into();
+    let owner = parse(&saved).unwrap();
+    assert_eq!(owner.work_scope(), Some(WorkScope::ReadOnly));
+    assert_eq!(serde_json::to_value(owner).unwrap()["read_only_work"], true);
+    saved["first_text"] = serde_json::json!({"state":"pending","attempt":"fixture"});
+    assert!(parse(&saved).is_err());
 }
 
 fn key(index_id: &str) -> String {
@@ -78,8 +130,8 @@ impl MetaStore {
                 |row| row.get(0),
             )
             .map_err(|_| failure)?;
-        let mut actual: Owner = serde_json::from_str(&stored).map_err(|_| failure)?;
-        if &actual != expected {
+        let mut actual = Owner::read(&stored)?;
+        if &actual != expected || actual.work_scope().is_some() {
             return Err("发送状态已改变，请查看原对话".into());
         }
         actual.first_text = next;
@@ -124,9 +176,7 @@ impl MetaStore {
         if directory != cwd || matches.next().map_err(|_| failure)?.is_some() {
             return Err(failure.into());
         }
-        serde_json::from_str(&owner)
-            .map(Some)
-            .map_err(|_| failure.into())
+        Owner::read(&owner).map(Some)
     }
 
     pub(crate) fn codex_app_server_owner(&self, index_id: &str) -> Result<Option<Owner>, String> {
@@ -142,9 +192,7 @@ impl MetaStore {
         if owner.is_none() {
             require_unambiguous_source(&db, index_id)?;
         }
-        owner
-            .map(|value| serde_json::from_str(&value).map_err(|_| "无法确认对话来源".into()))
-            .transpose()
+        owner.as_deref().map(Owner::read).transpose()
     }
 
     #[cfg(any(target_os = "macos", test))]
@@ -154,6 +202,9 @@ impl MetaStore {
         owner: &Owner,
     ) -> Result<(), String> {
         let failure = "未能保存已创建的对话，请检查对话记录";
+        if !owner.valid() {
+            return Err(failure.into());
+        }
         let owner = serde_json::to_string(owner).map_err(|_| failure)?;
         let mut connection = self.lock()?;
         let transaction = connection
@@ -208,6 +259,7 @@ mod tests {
             effort: "high".into(),
             account_digest: "synthetic".into(),
             workspace_write: false,
+            read_only_work: false,
             first_text: None,
         };
         store.upsert_session(&row).unwrap();

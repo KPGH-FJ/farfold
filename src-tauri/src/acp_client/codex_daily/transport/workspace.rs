@@ -2,7 +2,7 @@ use super::work_network::WorkNetwork;
 use super::{LaunchIdentity, Selection, configure_short_text_tls, selection};
 use crate::acp_client::extension_inventory::{Code, Result, launch::Directory};
 use crate::acp_client::official_preflight::offline::{self, quote};
-use crate::meta_store::AgentRow;
+use crate::meta_store::{AgentRow, codex_app_server::WorkScope};
 use std::fs::{OpenOptions, Permissions};
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
@@ -12,6 +12,7 @@ use std::process::Command;
 pub(in crate::acp_client) struct WorkLaunch {
     command: Option<Command>,
     identity: LaunchIdentity,
+    pub(in crate::acp_client) original: PathBuf,
     cwd: PathBuf,
     network: WorkNetwork,
     scratch: Option<tempfile::TempDir>,
@@ -84,6 +85,7 @@ pub(in crate::acp_client) fn launch_work(
     cwd: &Path,
     model: &str,
     effort: &str,
+    scope: WorkScope,
 ) -> Result<WorkLaunch> {
     let Selection {
         profile,
@@ -194,7 +196,7 @@ pub(in crate::acp_client) fn launch_work(
     ] {
         command.args(["-c", option]);
     }
-    configure_work_tools(&mut command, &cwd, &profile.root, &original)?;
+    configure_work_tools(&mut command, &cwd, &profile.root, &original, scope)?;
     let network = WorkNetwork::hold()?;
     configure_short_text_tls(&mut command)?;
     let proxy = network.proxy_url();
@@ -214,6 +216,7 @@ pub(in crate::acp_client) fn launch_work(
 
     let launch = WorkLaunch {
         command: Some(command),
+        original,
         identity: LaunchIdentity {
             profile,
             program,
@@ -234,21 +237,30 @@ fn configure_work_tools(
     cwd: &Path,
     profile: &Path,
     original: &Path,
+    scope: WorkScope,
 ) -> Result<()> {
     command.arg("-c").arg(format!(
         "projects={{{}={{trust_level=\"untrusted\"}}}}",
         quote(cwd)?
     ));
-    command.arg("-c").arg(format!(
-        concat!(
-            "permissions.farfold_work.filesystem={{\":minimal\"=\"read\",",
-            "\":workspace_roots\"={{\".\"=\"write\",\".git\"=\"read\",",
-            "\".agents\"=\"read\",\".codex\"=\"read\",\".aws\"=\"read\"}},",
-            "{}=\"deny\",{}=\"deny\"}}"
+    let (name, roots) = match scope {
+        WorkScope::WorkspaceWrite => (
+            "farfold_work",
+            r#""."="write",".git"="read",".agents"="read",".codex"="read",".aws"="read""#,
         ),
+        WorkScope::ReadOnly => ("farfold_readonly_work", r#""."="read""#),
+    };
+    command.arg("-c").arg(format!(
+        "permissions.{name}.filesystem={{\":minimal\"=\"read\",\":workspace_roots\"={{{roots}}},{}=\"deny\",{}=\"deny\"}}",
         quote(profile)?,
         quote(original)?
     ));
+    command
+        .arg("-c")
+        .arg(format!("default_permissions=\"{name}\""));
+    command
+        .arg("-c")
+        .arg(format!("permissions.{name}.network.enabled=false"));
     for option in [
         "project_root_markers=[]",
         "notify=[]",
@@ -261,8 +273,6 @@ fn configure_work_tools(
         "features.multi_agent=false",
         "features.multi_agent_v2=false",
         "features.runtime_agent_instances=false",
-        "default_permissions=\"farfold_work\"",
-        "permissions.farfold_work.network.enabled=false",
     ] {
         command.args(["-c", option]);
     }
@@ -274,14 +284,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn read_only_work_leaves_no_write_root_or_network_grant() {
+        let mut command = Command::new("/bin/native");
+        configure_work_tools(
+            &mut command,
+            Path::new("/project"),
+            Path::new("/data/official"),
+            Path::new("/sample/.codex"),
+            WorkScope::ReadOnly,
+        )
+        .unwrap();
+        let args: Vec<_> = command
+            .get_args()
+            .map(|arg| arg.to_str().unwrap())
+            .collect();
+        assert!(args.contains(&"default_permissions=\"farfold_readonly_work\""));
+        assert!(args.contains(&"permissions.farfold_readonly_work.network.enabled=false"));
+        assert!(args.contains(&concat!(
+            "permissions.farfold_readonly_work.filesystem={\":minimal\"=\"read\",",
+            "\":workspace_roots\"={\".\"=\"read\"},",
+            "\"/data/official\"=\"deny\",\"/sample/.codex\"=\"deny\"}"
+        )));
+        assert!(
+            !args
+                .iter()
+                .any(|a| a.contains("\"write\"") || a.contains("farfold_work"))
+        );
+    }
+
+    #[test]
     fn work_uses_native_tool_isolation_and_ignores_project_launch_configuration() {
-        let workspace = Path::new("/home/user/TR");
+        let workspace = Path::new("/sample/work");
         let mut command = Command::new("/bin/native");
         configure_work_tools(
             &mut command,
             workspace,
             Path::new("/app/isolated"),
-            Path::new("/home/user/.codex"),
+            Path::new("/sample/.codex"),
+            WorkScope::WorkspaceWrite,
         )
         .unwrap();
         let args: Vec<_> = command
@@ -289,7 +329,7 @@ mod tests {
             .map(|arg| arg.to_str().unwrap())
             .collect();
         for expected in [
-            "projects={\"/home/user/TR\"={trust_level=\"untrusted\"}}",
+            "projects={\"/sample/work\"={trust_level=\"untrusted\"}}",
             "features.hooks=false",
             "default_permissions=\"farfold_work\"",
             "permissions.farfold_work.network.enabled=false",
@@ -297,13 +337,13 @@ mod tests {
                 "permissions.farfold_work.filesystem={\":minimal\"=\"read\",",
                 "\":workspace_roots\"={\".\"=\"write\",\".git\"=\"read\",",
                 "\".agents\"=\"read\",\".codex\"=\"read\",\".aws\"=\"read\"},",
-                "\"/app/isolated\"=\"deny\",\"/home/user/.codex\"=\"deny\"}"
+                "\"/app/isolated\"=\"deny\",\"/sample/.codex\"=\"deny\"}"
             ),
         ] {
             assert!(args.contains(&expected));
         }
-        assert!(!disjoint(workspace, Path::new("/home/user")));
-        assert!(!disjoint(workspace, Path::new("/home/user/TR/result")));
-        assert!(disjoint(workspace, Path::new("/home/user/.codex")));
+        assert!(!disjoint(workspace, Path::new("/sample")));
+        assert!(!disjoint(workspace, Path::new("/sample/work/result")));
+        assert!(disjoint(workspace, Path::new("/sample/.codex")));
     }
 }

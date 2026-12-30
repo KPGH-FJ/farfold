@@ -176,6 +176,7 @@ fn opened_result(
     SessionOpenResult {
         conversation_access: None,
         workspace_write_verified: false,
+        read_only_work_verified: false,
         history_empty_confirmed: opened.history_empty_confirmed,
         identity_read,
         session_tool_inventory,
