@@ -2,6 +2,102 @@ import assert from "node:assert/strict";
 
 const frontendInput =
   /^(?:src\/|public\/|assets\/|(?:package\.json|pnpm-lock\.yaml|index\.html)$|(?:tsconfig|vite|vitest)\.)/;
+
+const samplePath = (file) =>
+  `docs/evidence/2026-10-09-capability-hardening/${file}`;
+// These JSON imports are needed even by tsc -b without Vitest.
+export const frontendBuildFixtures = Object.freeze(
+  [
+    "attachment-archive/backend/actual-wire.json",
+    "attachment-archive/backend/canonical-wire.json",
+    "claude-history/backend/actual-wire.json",
+    "history-search/backend/actual-wire.json",
+    "history-search/backend/final-wire.json",
+  ].map(samplePath),
+);
+
+// Register external inputs when adding a frontend reader, including names
+// assembled at runtime. Match paths even after deletion or a move. These
+// dependencies select engineering checks, never installation scope.
+const frontendTestInputs = new Set([
+  ...frontendBuildFixtures,
+  "docs/agent-first-release.md",
+  "src-tauri/src/acp_client/first_release.rs",
+  "src-tauri/src/agent_catalog.rs",
+  "src-tauri/tauri.conf.json",
+  "src-tauri/native/BrowserWorkspace.m",
+  "src-tauri/native/browser_manual_activity.js",
+  "src-tauri/native/browser_observation.js",
+  "src-tauri/native/browser_operation.js",
+  ...[
+    "docx-compatibility/01-unicode-lists.docx",
+    "docx-compatibility/02-table-images-stories.docx",
+    "docx-compatibility/03-sections.docx",
+    "docx-compatibility/expectations.json",
+    "docx-feedback/fixtures/oracle.json",
+    "docx-feedback/fixtures/repeated-locations.docx",
+    "docx-fixtures/01-text-values.docx",
+    "docx-fixtures/02-style-inheritance.docx",
+    "docx-fixtures/03-list-restart.docx",
+    "docx-fixtures/04-table-merges.docx",
+    "docx-fixtures/05-inline-png-jpeg.docx",
+    "docx-fixtures/06-png-pixels-invalid.docx",
+    "docx-fixtures/07-header-footer-footnote.docx",
+    "docx-fixtures/08-field-caches.docx",
+    "docx-fixtures/09-external-relationships.docx",
+    "docx-fixtures/10-altchunk-html.docx",
+    "docx-fixtures/11-macro-content-type.docx",
+    "docx-fixtures/12-vba-marker-entry.docx",
+    "docx-fixtures/13-revisions.docx",
+    "docx-fixtures/14-hidden-run.docx",
+    "docx-fixtures/15-unknown-body-element.docx",
+    "docx-fixtures/16-alternate-content.docx",
+    "docx-fixtures/17-doctype.docx",
+    "docx-fixtures/18-style-cycle.docx",
+    "docx-fixtures/19-missing-image-part.docx",
+    "docx-input/fixtures/active-object.docx",
+    "docx-input/fixtures/complete.docx",
+    "docx-input/fixtures/image-empty-note.docx",
+    "docx-input/fixtures/literal-marker.docx",
+    "docx-input/fixtures/oracle.json",
+    "docx-input/fixtures/partial-hidden.docx",
+    "docx/browser/authored-portrait.jpg",
+    "docx/public-samples/footnotes.docx",
+    "docx/public-samples/provenance.json",
+    "docx/public-samples/simple-list.docx",
+    "docx/public-samples/single-paragraph.docx",
+    "docx/public-samples/tables.docx",
+    "docx/public-samples/tiny-picture.docx",
+    "large-file-segments/copy-status-wire.json",
+    "large-file-segments/text-block-wire.json",
+    "mcp-add/backend/actual-wire.json",
+    "mcp-http-add/backend/actual-wire.json",
+    "mcp-management/backend/actual-wire.json",
+    "mcp-management/backend/final-wire.json",
+    "mcp-remove/backend/actual-wire.json",
+    "project-file-selection/backend/actual-wire.json",
+    "skill-management/backend/actual-wire.json",
+    "skills-inventory/backend/actual-wire.json",
+    "workbook-feedback/fixtures/oracle.json",
+    "workbook-feedback/fixtures/positions-v1-nonordinal-ids.xlsx",
+    "workbook-feedback/fixtures/positions-v1.xlsx",
+    "workbook-feedback/fixtures/positions-v2.xlsx",
+    "workbook-range/fixtures/range-layout.xlsx",
+    "workbook-range/fixtures/range-nonordinal-hidden.xlsx",
+    "worktree-preparation/backend/preparation-wire.json",
+    "worktree-remove/cold-recovery-fix/actual-wire.json",
+    "xlsx-input/fixtures/01-values-scope.xlsx",
+    "xlsx-input/fixtures/02-protection-format.xlsx",
+    "xlsx-input/fixtures/03-unread-surfaces.xlsx",
+    "xlsx-input/fixtures/04-invalid-late-sheet.xlsx",
+    "xlsx-input/fixtures/05-text-budget.xlsx",
+    "xlsx-input/fixtures/06-hidden-formula-missing.xlsx",
+    "xlsx-input/fixtures/07-hidden-formula-empty.xlsx",
+    "xlsx-input/fixtures/08-hidden-formula-cached.xlsx",
+    "xlsx-input/fixtures/oracle.json",
+  ].map(samplePath),
+]);
+
 // The macOS beforeBuildCommand installs bundled dependencies from both manifests.
 export const macPackagingInputs = new Set([
   "scripts/stage-qoder-history-sdk.mjs",
@@ -312,7 +408,9 @@ export function classifyDeliveryPaths(paths) {
   const implementationPaths = paths.filter(
     (path) => !agentInstructions.test(path),
   );
-  const frontend = implementationPaths.some((path) => frontendInput.test(path));
+  const frontend = implementationPaths.some(
+    (path) => frontendInput.test(path) || frontendTestInputs.has(path),
+  );
   // Changes to the Windows entry point must exercise the real
   // PR and main jobs. Keep unrelated tooling lightweight. It introduces no
   // installed-product path and never replace product coverage in a mixed diff.
