@@ -23,6 +23,11 @@ if role=="A":
  cfg=json.loads(os.environ["OPENCODE_CONFIG_CONTENT"])
  model=cfg["model"]
  provider,raw=model.split("/",1)
+ assert cfg["enabled_providers"]==[provider]
+ assert not cfg["automations"] and not cfg["warming"] and "-opencode.warming" in cfg["plugins"]
+ assert all(cfg["agents"][name]["disabled"] for name in ("title","summary","compaction"))
+ assert not cfg["compaction"]["auto"] and not cfg["compaction"]["background"]
+ assert cfg["policies"][-1]==dict(action="integration.use",resource=provider,effect="allow")
  entry=cfg["provider"][provider]
  url=entry["options"]["baseURL"]
  variable=entry["options"]["apiKey"][5:-1]

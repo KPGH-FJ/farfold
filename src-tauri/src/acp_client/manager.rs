@@ -734,6 +734,7 @@ impl AcpManager {
         } else {
             None
         };
+        let selected_opencode = agent.id == "opencode" && service.is_some();
         let cline = super::session_config::registered_cline(agent);
         let cline_image_package = if sdk.is_none() && !managed_copilot {
             super::handshake::cline_text_only_image_package(agent)
@@ -1015,6 +1016,8 @@ impl AcpManager {
                     );
                     ops.configuration_dialect = if codebuddy_conversation {
                         super::session_config::Dialect::CodeBuddy
+                    } else if selected_opencode {
+                        super::session_config::Dialect::OpenCodeService
                     } else if cline {
                         super::session_config::Dialect::Cline
                     } else if minimax

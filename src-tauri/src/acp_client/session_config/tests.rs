@@ -417,3 +417,49 @@ fn official_reported_modes_survive_standard_configuration_boundaries() {
         "original declaration is retained"
     );
 }
+
+#[tokio::test]
+async fn selected_opencode_requires_the_live_roster_and_a_matching_effort_after_model_apply() {
+    use crate::acp_client::{
+        model_guard::ConfigStore, service_config::provider_id, service_connection::ServiceRecord,
+    };
+    let f = crate::compute::resources::tests::Fixture::new();
+    let (identity, _) = f.launch("Y");
+    let model = format!("{}/{}", provider_id(&identity), identity.model);
+    let owner = ConfigStore {
+        store: f.store.clone(),
+        agent_id: "opencode".into(),
+        cwd: f.cwd.to_string_lossy().into(),
+        service_record: Some(ServiceRecord::configured(identity)),
+        expected_model: Some(model.clone()),
+        verified_permission_option: false,
+    };
+    let mut options = vibe_options();
+    options[0]["currentValue"] = json!(model);
+    options[0]["options"][0]["value"] = json!(model);
+    options[1]["id"] = json!("effort");
+    options[1]["category"] = json!("thought_level");
+    let mut config =
+        SessionConfig::from_connection(&json!({"configOptions":options}), Dialect::OpenCodeService);
+    config.bind_models(&owner).await.unwrap();
+    assert!(!config.model_applied(Some(&model)));
+    assert!(config.prepare("model", &json!("other/unknown")).is_err());
+    let request = config.prepare("model", &json!(model)).unwrap();
+    let mut drift = options.clone();
+    drift[1]["currentValue"] = json!("low");
+    assert!(config.clone().complete(&request, drift).is_err());
+    config.complete(&request, options.clone()).unwrap();
+    assert!(config.model_applied(Some(&model)));
+    let mut other = options.clone();
+    other[0]["options"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"value":"foreign/same-model","name":"M"}));
+    for entries in [other, options] {
+        config.observe(&update(
+            json!({"sessionUpdate":"config_option_update","configOptions":entries}),
+        ));
+        assert!(config.has_invalid_options());
+        assert!(!config.model_applied(Some(&model)));
+    }
+}

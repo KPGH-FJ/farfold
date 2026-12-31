@@ -470,6 +470,7 @@ pub(crate) async fn open_session_on_connection(
     let dialect = ops.configuration_dialect;
     let mut configuration =
         super::super::session_config::SessionConfig::from_connection(&response, dialect);
+    configuration.bind_models(&config_store).await?;
     if resumed {
         configuration.mark_loaded();
     }
@@ -566,6 +567,13 @@ pub(crate) async fn open_session_on_connection(
         }
     }
 
+    if !resumed
+        && dialect == super::super::session_config::Dialect::OpenCodeService
+        && config_options.iter().any(|(name, _)| name == "model")
+        && !configuration.model_applied(config_store.expected_model.as_deref())
+    {
+        return Err("Agent 未确认所选模型，请检查后重试".into());
+    }
     if !resumed || config_store.is_goose_relay() {
         config_store.validate_model(config_state.as_ref().unwrap_or(&Value::Null))?;
     }

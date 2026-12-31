@@ -24,6 +24,7 @@ pub(super) mod copilot;
 pub(super) mod copilot_sdk_route;
 pub(super) mod goose;
 pub(super) mod goose_relay;
+pub(super) mod opencode;
 
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -174,8 +175,8 @@ pub(super) fn check_provider_echo(
 }
 
 /// Return only additions/replacements to the inherited process environment.
-/// Existing inline configuration is preserved except for the explicit model
-/// selection and an independent Farfold-owned provider entry.
+/// Preserve user files and permission limits. A selected OpenCode process
+/// additionally narrows its providers and disables auxiliary model use.
 pub(crate) fn compile(
     agent: &AgentRow,
     service: &ServiceSnapshot,
@@ -245,7 +246,7 @@ fn compile_with_names(
         Some("opencode") => {
             let mut config = inline_config(inherited, "OPENCODE_CONFIG_CONTENT", names)?;
             let provider = opencode_provider(service, &env_name)?;
-            insert_provider(&mut config, "provider", &provider_id, provider)?;
+            opencode::prepare(&mut config, service, &provider_id, provider)?;
             let model = format!("{provider_id}/{}", service.identity.model);
             ("OPENCODE_CONFIG_CONTENT", config, model)
         }
@@ -348,6 +349,7 @@ fn insert_provider(
 
 #[cfg(test)]
 mod tests {
+    mod opencode_scope;
     use super::*;
     use crate::credentials::ServiceIdentity;
 
@@ -668,6 +670,13 @@ mod tests {
         config["permission"] = json!({"edit":"deny"});
         config["provider"]["user"] =
             json!({"name":"Keep", "options":{"headers":{"custom":"keep"}}});
+        let inherited = HashMap::from([("OPENCODE_CONFIG_CONTENT".into(), config.to_string())]);
+        let before = inherited.clone();
+        // Refuse before launching an interpreter or handing it a credential.
+        assert!(compile(&agent("opencode"), &selected, &inherited).is_err());
+        assert_eq!(inherited, before);
+        config["disabled_providers"] = json!(["another"]);
+        config["enabled_providers"] = json!([provider_id]);
         let inherited = HashMap::from([("OPENCODE_CONFIG_CONTENT".into(), config.to_string())]);
         let before = inherited.clone();
         let second = compile(&agent("opencode"), &selected, &inherited).unwrap();

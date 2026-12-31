@@ -28,6 +28,7 @@ def record(value):
 
 const PEER: &str = r#"
 config=[{"id":"model","category":"model","name":"Model","type":"select","currentValue":model,"options":[{"value":model,"name":"selected"}]}]+extra
+applied=False
 for line in sys.stdin:
  m=json.loads(line)
  method=m.get("method")
@@ -35,11 +36,20 @@ for line in sys.stdin:
   sid=initialize()
   respond(m,{"protocolVersion":1,"agentCapabilities":{"loadSession":True},"authMethods":[]})
  elif method=="session/new":
+  applied=False
   respond(m,{"sessionId":sid,"configOptions":config})
  elif method=="session/load":
+  applied=False
   record("loaded "+m["params"]["sessionId"])
   respond(m,{"configOptions":config})
+ elif method=="session/set_config_option":
+  assert m["params"]["configId"]=="model" and m["params"]["value"]==model
+  applied=True
+  respond(m,{"configOptions":config})
  elif method=="session/prompt":
+  if sys.argv[1]!="existing" and model.startswith("farfold_") and not applied:
+   emit({"id":m["id"],"error":{"code":-32602,"message":"default was never applied"}})
+   continue
   p=m["params"]
   record(p["sessionId"]+" "+p["prompt"][0]["text"])
   emit({"method":"session/update","params":{"sessionId":p["sessionId"],"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"reply"}}}})
@@ -58,6 +68,19 @@ def initialize():
         context(f).model_id
     );
     register(f, A, "selected", &setup);
+}
+
+fn register_existing_peer(f: &Fixture) {
+    let setup = format!(
+        r#"
+model={:?}
+def initialize():
+ record("opened")
+ return "existing"
+"#,
+        context(f).model_id
+    );
+    register(f, A, "existing", &setup);
 }
 
 fn register(f: &Fixture, agent_id: &str, name: &str, setup: &str) {
@@ -179,6 +202,14 @@ async fn open_selected(
     let ended = Arc::new(AtomicUsize::new(0));
     let sink = ended.clone();
     let replies = AtomicUsize::new(0);
+    let config_options = crate::acp_client::service_config::opencode::for_open(
+        agent,
+        connection.service.as_ref().map(|s| s.model_id.as_str()),
+        id.is_none(),
+        crate::acp_client::session::SessionOpenIntent::Regular,
+        vec![],
+    )
+    .unwrap();
     connection
         .send(ManagerCommand::OpenSession {
             fork_owned: false,
@@ -196,7 +227,7 @@ async fn open_selected(
                 verified_permission_option:
                     crate::acp_client::service_config::verified_permission_option(&row),
             }),
-            config_options: vec![],
+            config_options,
             mcp: None,
             browser_unavailable: None,
             events: Arc::new(move |e| {
@@ -814,7 +845,7 @@ async fn waiting_manual_input_is_not_reauthorized_by_resume_or_an_unrelated_repl
 #[tokio::test(flavor = "multi_thread")]
 async fn existing_settings_need_a_fresh_connection_after_a_folder_restriction_cycle() {
     let f = Fixture::new();
-    register_peer(&f);
+    register_existing_peer(&f);
     let m = manager(&f);
     let row = f.row(A);
     let ended = Arc::new(AtomicUsize::new(0));
@@ -880,7 +911,7 @@ async fn manual_review_requests_reconnect_on_rotation_before_admission() {
 #[tokio::test(flavor = "multi_thread")]
 async fn existing_agent_checks_explicit_exclusions_at_submission_without_a_manual_token() {
     let f = Fixture::new();
-    register_peer(&f);
+    register_existing_peer(&f);
     let m = manager(&f);
     let state = m
         .open_session(&f.row(A), &f.cwd, None, vec![], Arc::new(|_| {}), &f.store)
