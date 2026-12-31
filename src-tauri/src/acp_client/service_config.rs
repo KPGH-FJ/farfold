@@ -62,6 +62,23 @@ pub(crate) fn verified_permission_option(agent: &AgentRow) -> bool {
     catalog_id(agent) == Some("codex")
 }
 
+const CODEX_UNAVAILABLE: &str = "Codex 暂时无法安全使用这里保存的 API，原服务和对话已保留";
+
+/// Recheck even a stale saved selection or one supplied without the picker.
+/// Runs inside the metadata transaction, before the credential store is read.
+pub(crate) fn require_isolated_service(agent: &AgentRow, api: &str) -> Result<(), String> {
+    if matches!(agent.id.as_str(), "codex" | "opencode") {
+        let supported = capability(agent);
+        if !supported.api_types.contains(&api) {
+            return Err(supported
+                .unavailable_reason
+                .unwrap_or(opencode::UNAVAILABLE)
+                .into());
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn capability(agent: &AgentRow) -> ServiceCapability {
     if copilot::registered(agent) {
         return copilot::capability(agent);
@@ -71,7 +88,9 @@ pub(crate) fn capability(agent: &AgentRow) -> ServiceCapability {
     }
     let (api_types, validated_api_types, unavailable_reason) = match catalog_id(agent) {
         Some("opencode") => (vec!["chat-completions", "responses"], vec![], None),
-        Some("codex") => (vec!["responses"], vec!["responses"], None),
+        // A provider env_key reaches the adapter's child processes. Keep
+        // existing settings and official App Server sign-in independent.
+        Some("codex") => (vec![], vec![], Some(CODEX_UNAVAILABLE)),
         // The adapter puts provider headers in SDK settings, and the SDK
         // serializes those settings in the Claude process arguments. Keep
         // configured credentials out until an official private route is verified.
@@ -254,56 +273,27 @@ fn compile_with_names(
     let suffix = provider_suffix(&service.identity);
     let provider_id = format!("farfold_{suffix}");
     let env_name = format!("FARFOLD_SERVICE_KEY_{}", suffix.to_uppercase());
-    let opencode = catalog_id(agent) == Some("opencode");
-    let (base, credential) = if opencode {
-        let route = local.ok_or(opencode::UNAVAILABLE)?;
-        opencode::check_inheritance(&service.secret, inherited)?;
-        route
-    } else {
-        (service.endpoint.as_str(), service.secret.as_str())
-    };
-    if names
-        .get(inherited, &env_name)?
-        .is_some_and(|existing| opencode || existing != credential)
-    {
+    if catalog_id(agent) != Some("opencode") {
+        return Err("此接入尚未提供 API 配置方式，可继续使用已有设置".into());
+    }
+    let (base, credential) = local.ok_or(opencode::UNAVAILABLE)?;
+    opencode::check_inheritance(&service.secret, inherited)?;
+    if names.get(inherited, &env_name)?.is_some() {
         return Err("所选 API 的密钥与已有环境设置冲突，请检查后重试".into());
     }
 
-    let (inline_name, mut config, model_id) = match catalog_id(agent) {
-        Some("opencode") => {
-            let mut config = inline_config(inherited, "OPENCODE_CONFIG_CONTENT", names)?;
-            let provider = opencode_provider(service, &env_name, base)?;
-            opencode::prepare(&mut config, service, &provider_id, provider)?;
-            let model = format!("{provider_id}/{}", service.identity.model);
-            ("OPENCODE_CONFIG_CONTENT", config, model)
-        }
-        Some("codex") if service.api_type == "responses" => {
-            let mut config = inline_config(inherited, "CODEX_CONFIG", names)?;
-            let provider = json!({
-                "name": "Farfold API",
-                "base_url": service.endpoint,
-                "wire_api": "responses",
-                "env_key": env_name,
-                "requires_openai_auth": false
-            });
-            insert_provider(&mut config, "model_providers", &provider_id, provider)?;
-            config.insert("model_provider".into(), json!(provider_id));
-            ("CODEX_CONFIG", config, service.identity.model.clone())
-        }
-        _ => return Err("此接入尚未提供 API 配置方式，可继续使用已有设置".into()),
-    };
+    let inline_name = "OPENCODE_CONFIG_CONTENT";
+    let mut config = inline_config(inherited, inline_name, names)?;
+    let provider = opencode_provider(service, &env_name, base)?;
+    opencode::prepare(&mut config, service, &provider_id, provider)?;
+    let model_id = format!("{provider_id}/{}", service.identity.model);
     config.insert("model".into(), json!(model_id));
     let encoded = serde_json::to_string(&config).map_err(|_| "无法准备 API 配置")?;
     let mut env_overrides = vec![
         (inline_name.into(), encoded),
         (env_name, credential.to_owned()),
     ];
-    if opencode {
-        env_overrides.extend(loopback_exclusions(inherited, names)?);
-    }
-    if catalog_id(agent) == Some("codex") {
-        env_overrides.push(("MODEL_PROVIDER".into(), provider_id));
-    }
+    env_overrides.extend(loopback_exclusions(inherited, names)?);
     Ok(LaunchConfig {
         env_overrides,
         delivery: None,
@@ -383,26 +373,6 @@ fn inline_config(
         .ok_or_else(|| "无法读取已有临时设置，原设置未更改，请检查后重试".into())
 }
 
-fn insert_provider(
-    config: &mut Map<String, Value>,
-    field: &str,
-    id: &str,
-    provider: Value,
-) -> Result<(), String> {
-    let providers = config
-        .entry(field)
-        .or_insert_with(|| json!({}))
-        .as_object_mut()
-        .ok_or("已有服务设置格式无法合并，原设置未更改")?;
-    if let Some(existing) = providers.get(id)
-        && existing != &provider
-    {
-        return Err("所选 API 与已有服务设置冲突，原设置未更改".into());
-    }
-    providers.insert(id.into(), provider);
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     mod opencode_scope;
@@ -422,6 +392,21 @@ mod tests {
             crate::shell_env::EnvNames::current(),
             Some(LOCAL),
         )
+    }
+
+    #[test]
+    fn an_unisolated_codex_provider_never_receives_the_saved_service_key() {
+        for origin in ["registry", "discovered"] {
+            let mut codex = agent("codex");
+            codex.source = origin.into();
+            let selected = service("responses");
+            let existing=HashMap::from([("CODEX_CONFIG".into(),json!({"model_reasoning_effort":"high","model_providers":{"owned":{"name":"original"}}}).to_string())]);
+            let original = existing.clone();
+            assert!(compile(&codex, &selected, &existing).is_err());
+            assert!(capability(&codex).api_types.is_empty());
+            assert_eq!(existing, original);
+            assert!(verified_permission_option(&codex));
+        }
     }
 
     fn agent(id: &str) -> AgentRow {
@@ -456,47 +441,37 @@ mod tests {
     #[test]
     fn windows_services_preserve_case_variant_settings_and_reject_conflicting_keys() {
         let names = crate::shell_env::EnvNames::Windows;
-        for (id, inline_name) in [
-            ("codex", "CODEX_CONFIG"),
-            ("opencode", "OPENCODE_CONFIG_CONTENT"),
-        ] {
-            let selected = service("responses");
-            let inherited = HashMap::from([(
-                inline_name.to_ascii_lowercase(),
-                json!({"model_reasoning_effort":"high", "other":{"keep":true}}).to_string(),
-            )]);
-            let launch =
-                compile_with_names(&agent(id), &selected, &inherited, names, Some(LOCAL)).unwrap();
-            let key_name = launch
-                .env_overrides
-                .iter()
-                .find(|(name, _)| name.starts_with("FARFOLD_SERVICE_KEY_"))
-                .unwrap()
-                .0
-                .clone();
-            let mut merged = inherited.clone();
-            names.extend(&mut merged, launch.env_overrides);
-            assert!(!merged.contains_key(&inline_name.to_ascii_lowercase()));
-            let settings: Value = serde_json::from_str(&merged[inline_name]).unwrap();
-            assert_eq!(settings["model_reasoning_effort"], "high");
-            assert_eq!(settings["other"]["keep"], true);
-            assert_eq!(
-                merged[&key_name],
-                if id == "opencode" {
-                    LOCAL.1
-                } else {
-                    &selected.secret
-                }
-            );
-            let mut conflict = inherited;
-            conflict.insert(
-                key_name.to_ascii_lowercase(),
-                "synthetic-other-account".into(),
-            );
-            assert!(
-                compile_with_names(&agent(id), &selected, &conflict, names, Some(LOCAL)).is_err()
-            );
-        }
+        let (id, inline_name) = ("opencode", "OPENCODE_CONFIG_CONTENT");
+        let selected = service("responses");
+        let inherited = HashMap::from([(
+            inline_name.to_ascii_lowercase(),
+            json!({"model_reasoning_effort":"high", "other":{"keep":true}}).to_string(),
+        )]);
+        let launch =
+            compile_with_names(&agent(id), &selected, &inherited, names, Some(LOCAL)).unwrap();
+        let key_name = launch
+            .env_overrides
+            .iter()
+            .find(|(name, _)| name.starts_with("FARFOLD_SERVICE_KEY_"))
+            .unwrap()
+            .0
+            .clone();
+        let mut merged = inherited.clone();
+        names.extend(&mut merged, launch.env_overrides);
+        assert!(!merged.contains_key(&inline_name.to_ascii_lowercase()));
+        let settings: Value = serde_json::from_str(&merged[inline_name]).unwrap();
+        assert_eq!(settings["model_reasoning_effort"], "high");
+        assert_eq!(settings["other"]["keep"], true);
+        assert_eq!(merged[&key_name], LOCAL.1);
+        assert!(
+            compile_with_names(&agent("codex"), &selected, &inherited, names, Some(LOCAL)).is_err()
+        );
+        let mut conflict = inherited;
+        conflict.insert(
+            key_name.to_ascii_lowercase(),
+            "synthetic-other-account".into(),
+        );
+        assert!(compile_with_names(&agent(id), &selected, &conflict, names, Some(LOCAL)).is_err());
     }
 
     #[test]
@@ -513,39 +488,6 @@ mod tests {
         ] {
             assert!(check_provider_echo(&identity, Some(&options)).is_err());
         }
-    }
-
-    #[test]
-    fn codex_retains_user_settings_but_selects_independent_provider_and_env_key() {
-        let inherited = HashMap::from([(
-            "CODEX_CONFIG".into(),
-            json!({
-                "model": "old", "model_reasoning_effort": "high", "other": {"keep": true},
-                "model_providers": {"user": {"name": "Keep me"}}
-            })
-            .to_string(),
-        )]);
-        let original = inherited.clone();
-        let launch = compile(&agent("codex"), &service("responses"), &inherited).unwrap();
-        let env: HashMap<_, _> = launch.env_overrides.into_iter().collect();
-        let config: Value = serde_json::from_str(&env["CODEX_CONFIG"]).unwrap();
-        assert_eq!(config["model"], "custom-model");
-        assert_eq!(config["model_reasoning_effort"], "high");
-        assert_eq!(config["model_providers"]["user"]["name"], "Keep me");
-        assert_eq!(config["other"]["keep"], true);
-        let provider = &config["model_providers"][&env["MODEL_PROVIDER"]];
-        assert_eq!(provider["base_url"], "https://example.test/v1");
-        assert_eq!(
-            env[provider["env_key"].as_str().unwrap()],
-            "fixture-secret-do-not-log"
-        );
-        assert!(!env["CODEX_CONFIG"].contains("fixture-secret-do-not-log"));
-        assert_eq!(inherited, original);
-        // A valid short token may also occur in ordinary configuration text;
-        // only the dedicated environment entry receives the chosen secret.
-        let mut short_key = service("responses");
-        short_key.secret = "x".into();
-        assert!(compile(&agent("codex"), &short_key, &inherited).is_ok());
     }
 
     #[test]
@@ -581,7 +523,7 @@ mod tests {
     }
 
     #[test]
-    fn one_responses_record_is_compiled_for_both_supported_agents() {
+    fn responses_requires_the_authorized_opencode_transport() {
         let selected = service("responses");
         let open = local_config(&agent("opencode"), &selected, &HashMap::new()).unwrap();
         let env: HashMap<_, _> = open.env_overrides.into_iter().collect();
@@ -590,8 +532,10 @@ mod tests {
         assert_eq!(config["provider"][id]["npm"], "@ai-sdk/openai");
         assert_eq!(config["provider"][id]["options"]["baseURL"], LOCAL.0);
         assert!(config["provider"][id]["models"][&selected.identity.model].is_object());
-        let codex = compile(&agent("codex"), &selected, &HashMap::new()).unwrap();
-        assert_eq!(codex.model_id, selected.identity.model);
+        assert!(local_config(&agent("codex"), &selected, &HashMap::new()).is_err());
+        let mut short = selected;
+        short.secret = "x".into();
+        assert!(compile(&agent("codex"), &short, &HashMap::new()).is_err());
     }
 
     #[test]
@@ -750,12 +694,15 @@ mod tests {
     #[test]
     fn conflicting_independent_provider_never_overwrites_user_entry() {
         let selected = service("responses");
-        let first = compile(&agent("codex"), &selected, &HashMap::new()).unwrap();
-        let mut inherited: HashMap<_, _> = first.env_overrides.into_iter().collect();
-        let provider_id = inherited["MODEL_PROVIDER"].clone();
-        let mut config: Value = serde_json::from_str(&inherited["CODEX_CONFIG"]).unwrap();
-        config["model_providers"][&provider_id]["base_url"] = json!("https://user.test/v1");
-        inherited.insert("CODEX_CONFIG".into(), config.to_string());
+        let provider = provider_id(&selected.identity);
+        let inherited = HashMap::from([
+            ("MODEL_PROVIDER".into(), provider.clone()),
+            (
+                "CODEX_CONFIG".into(),
+                json!({"model_providers":{provider: {"base_url":"https://user.test/v1"}}})
+                    .to_string(),
+            ),
+        ]);
         let original = inherited.clone();
         assert!(compile(&agent("codex"), &selected, &inherited).is_err());
         assert_eq!(inherited, original);

@@ -248,6 +248,15 @@ impl AcpManager {
         self.reserve_configuration_scope(agent_id, LaunchIdentity::from_launch(command, args))
     }
 
+    /// An inventory read touches just this installation and its aliases.
+    /// Shared-profile mutations still exclude every such read in either order.
+    pub(in crate::acp_client) fn reserve_inventory_read(
+        &self,
+        row: &AgentRow,
+    ) -> Result<AccountScope, String> {
+        self.reserve_configuration_scope(&row.id, LaunchIdentity::of(row))
+    }
+
     /// An official setup may run before any ACP connection exists, and its
     /// companion CLI can also be registered under another name.
     pub(crate) fn reserve_preparation_action(

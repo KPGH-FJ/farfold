@@ -58,21 +58,21 @@ fn record(
     (row, receipt)
 }
 
-#[cfg(any(
-    all(target_os = "macos", target_arch = "aarch64"),
-    all(windows, target_arch = "x86_64")
-))]
 impl crate::compute::resources::tests::Fixture {
-    pub(in crate::acp_client) fn add_goose(&self, code: &str) {
+    pub(crate) fn add_goose(&self, code: Option<&str>) {
         let parent = crate::managed_paths::prepare_agent_parent(&self.cwd, AGENT_ID).unwrap();
         let root = parent.join("install-example");
         let binary = root.join(Package::current().unwrap().binary());
         let directory = binary.parent().unwrap();
         std::fs::create_dir_all(directory).unwrap();
-        assert_eq!(
-            crate::platform_tests::python_peer(directory, "goose", code),
-            binary
-        );
+        if let Some(code) = code {
+            assert_eq!(
+                crate::platform_tests::python_peer(directory, "goose", code),
+                binary
+            );
+        } else {
+            std::fs::write(&binary, "fixture").unwrap();
+        }
         let (row, _) = record(&self.store, &root, &binary, "1.64.0");
         self.store.insert_agent(&row).unwrap();
         assert!(verified(&row, &self.store, &self.cwd));

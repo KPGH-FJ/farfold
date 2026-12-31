@@ -9,7 +9,7 @@ use crate::{
 };
 
 const A: &str = "opencode";
-const B: &str = "codex";
+const B: &str = "registry:goose";
 
 mod legacy;
 
@@ -30,7 +30,7 @@ fn draft_for(revision: String, key: &str) -> ApiSource {
         "revision": revision,
         "input": {
             "id": "X", "label": "edit", "provider": "synthetic",
-            "endpoint": "https://service.fixture.test/v1/", "apiType": "responses",
+            "endpoint": "https://service.fixture.test/v1/", "apiType": "chat-completions",
             "models": ["not-yet-saved"], "key": key
         }
     }))
@@ -230,7 +230,7 @@ fn provider_forbidden(url: &str, body: String) -> reqwest::Response {
 #[tokio::test]
 async fn only_the_official_budget_response_suspends_a_shared_service() {
     const ENDPOINT: &str = "https://openrouter.ai/api/v1";
-    let official = format!("{ENDPOINT}/responses");
+    let official = format!("{ENDPOINT}/chat/completions");
     let budget = |kind: &str| {
         json!({"error":{"code":403,"message":"private-canary","metadata":{"limit_source":kind}}})
             .to_string()
@@ -265,19 +265,19 @@ async fn only_the_official_budget_response_suspends_a_shared_service() {
             false,
         ),
         (
-            "https://openrouter.ai.fixture.test/api/v1/responses",
+            "https://openrouter.ai.fixture.test/api/v1/chat/completions",
             sample.clone(),
             false,
         ),
         (
-            "https://openrouter.ai/api/v1/responses/extra",
+            "https://openrouter.ai/api/v1/chat/completions/extra",
             sample,
             false,
         ),
     ] {
         let f = Fixture::new();
         let mut all = f.store.get_setting(credentials::SETTING).unwrap().unwrap();
-        all[0]["endpoint"] = json!(url.strip_suffix("/responses").unwrap_or(ENDPOINT));
+        all[0]["endpoint"] = json!(url.strip_suffix("/chat/completions").unwrap_or(ENDPOINT));
         f.store.set_setting(credentials::SETTING, &all).unwrap();
         for (agent, service) in [(A, "X"), (B, "X"), (A, "Y")] {
             resources::observe(&f.store, f.fact(agent, service)).unwrap();

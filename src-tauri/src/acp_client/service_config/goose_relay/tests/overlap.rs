@@ -57,7 +57,7 @@ async fn identical_input_is_not_reoffered_while_the_original_stream_remains_open
     })
     .await;
     let relay = start_for_fixture(&upstream).await;
-    let _running = activate(&relay, "Y");
+    let _running = activate(&relay, "X");
     let mut original = post(&relay, &prompt(MODEL, true)).send().await.unwrap();
     assert!(original.chunk().await.unwrap().is_some());
     assert!(seen.try_recv().is_ok());
@@ -101,7 +101,7 @@ async fn a_completed_responses_envelope_without_answer_text_stops_the_next_post(
         )
         .await
         .unwrap();
-        let _running = activate(&relay, "X");
+        let _running = activate(&relay, "Y");
         let send = || {
             client(false)
                 .unwrap()
@@ -164,9 +164,9 @@ async fn an_open_connection_alone_cannot_start_an_inference() {
     .await;
     let relay = start_for_fixture(&upstream).await;
     let f = crate::compute::resources::tests::Fixture::new();
-    let chosen = f.get("opencode", "Y");
+    let chosen = f.get("opencode", "X");
     let _active = relay
-        .observe_denial(&f.store, "Y", &chosen.service_revision)
+        .observe_denial(&f.store, "X", &chosen.service_revision)
         .unwrap();
     for streaming in [false, true] {
         let reply = post(&relay, &prompt(MODEL, streaming))
@@ -190,17 +190,17 @@ fn successful_chat(_: &Observation) -> Response<RelayBody> {
 async fn cancelled_or_finished_turns_cannot_keep_spending_after_reuse() {
     let (upstream, mut seen, fixture) = mocked_upstream(successful_chat).await;
     let relay = start_for_fixture(&upstream).await;
-    let (original, f, gate) = activate(&relay, "Y");
+    let (original, f, gate) = activate(&relay, "X");
     let send = || post(&relay, &prompt(MODEL, false)).send();
     gate.stop();
     assert_eq!(send().await.unwrap().status(), StatusCode::FORBIDDEN);
-    let next = issue(&gate, &f, "Y", "next");
+    let next = issue(&gate, &f, "X", "next");
     drop(original);
     assert_eq!(send().await.unwrap().status(), StatusCode::OK);
     assert!(seen.try_recv().is_ok());
     assert!(next.finish());
     assert_eq!(send().await.unwrap().status(), StatusCode::FORBIDDEN);
-    let no_traffic = issue(&gate, &f, "Y", "pretend");
+    let no_traffic = issue(&gate, &f, "X", "pretend");
     assert!(!no_traffic.finish());
     assert!(seen.try_recv().is_err());
     fixture.abort();
@@ -213,17 +213,17 @@ async fn disabling_new_automatic_tasks_keeps_only_the_already_accepted_turn() {
         let (upstream, mut seen, fixture) = mocked_upstream(successful_chat).await;
         let relay = start_for_fixture(&upstream).await;
         let f = Fixture::new();
-        let fact = f.fact("opencode", "Y");
+        let fact = f.fact("opencode", "X");
         let gate = relay
-            .observe_denial(&f.store, "Y", &fact.service_revision)
+            .observe_denial(&f.store, "X", &fact.service_revision)
             .unwrap();
         resources::observe(&f.store, fact).unwrap();
-        f.grant("opencode", "Y", Access::Automatic);
+        f.grant("opencode", "X", Access::Automatic);
         f.enable(true);
-        let authorize = |id| f.permit("opencode", "Y", true, id);
+        let authorize = |id| f.permit("opencode", "X", true, id);
         let accepted = authorize("accepted").unwrap();
         let waiting = authorize("waiting").unwrap();
-        let (identity, revision) = f.launch("Y");
+        let (identity, revision) = f.launch("X");
         let commit = |permit| {
             resources::with_permit(&f.store, permit, &identity, &revision, || Ok::<_, ()>(()))
         };
@@ -249,10 +249,10 @@ async fn disabling_new_automatic_tasks_keeps_only_the_already_accepted_turn() {
         );
         assert!(seen.try_recv().is_ok());
         if reopen {
-            f.access("opencode", "Y", Access::Automatic, Rule::Deny, Rule::Allow)
+            f.access("opencode", "X", Access::Automatic, Rule::Deny, Rule::Allow)
                 .unwrap();
         } else {
-            f.grant("opencode", "Y", Access::Revoked);
+            f.grant("opencode", "X", Access::Revoked);
         }
         assert_eq!(send().await.unwrap().status(), StatusCode::FORBIDDEN);
         assert!(seen.try_recv().is_err());
@@ -267,13 +267,13 @@ async fn changing_grants_or_cost_rules_stops_follow_on_posts() {
     for change in ["revoke", "pause", "external", "pay"] {
         let (upstream, mut seen, fixture) = mocked_upstream(successful_chat).await;
         let relay = start_for_fixture(&upstream).await;
-        let (turn, f, _gate) = activate(&relay, "Y");
+        let (turn, f, _gate) = activate(&relay, "X");
         let send = || post(&relay, &prompt(MODEL, false)).send();
         assert_eq!(send().await.unwrap().status(), StatusCode::OK);
         assert!(seen.try_recv().is_ok());
         match change {
-            "revoke" => f.grant("opencode", "Y", Access::Revoked),
-            "pause" => f.pause("Y", true),
+            "revoke" => f.grant("opencode", "X", Access::Revoked),
+            "pause" => f.pause("X", true),
             "external" => f.global(Rule::Allow, Rule::Deny),
             _ => f.global(Rule::Deny, Rule::Allow),
         }
@@ -283,7 +283,7 @@ async fn changing_grants_or_cost_rules_stops_follow_on_posts() {
             "{change}"
         );
         if change == "revoke" {
-            f.grant("opencode", "Y", Access::Manual);
+            f.grant("opencode", "X", Access::Manual);
             assert_eq!(send().await.unwrap().status(), StatusCode::FORBIDDEN);
         }
         assert!(seen.try_recv().is_err());
@@ -299,7 +299,7 @@ async fn a_slow_body_cannot_borrow_the_next_turn() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     let (upstream, mut seen, fixture) = mocked_upstream(successful_chat).await;
     let relay = start_for_fixture(&upstream).await;
-    let (first, f, gate) = activate(&relay, "Y");
+    let (first, f, gate) = activate(&relay, "X");
     let addr = reqwest::Url::parse(relay.base_url())
         .unwrap()
         .socket_addrs(|| None)
@@ -320,7 +320,7 @@ async fn a_slow_body_cannot_borrow_the_next_turn() {
         .unwrap();
     assert_eq!(&ack, b"HTTP/1.1 100 Continue\r\n\r\n");
     drop(first);
-    let second = issue(&gate, &f, "Y", "second");
+    let second = issue(&gate, &f, "X", "second");
     client.write_all(body.as_bytes()).await.unwrap();
     let mut result = Vec::new();
     timeout(Duration::from_secs(3), client.read_to_end(&mut result))
@@ -348,7 +348,7 @@ async fn the_last_held_unit_can_be_forwarded_once_without_another_charge() {
     let (upstream, mut seen, fixture) = mocked_upstream(successful_chat).await;
     let relay = start_for_fixture(&upstream).await;
     let f = Fixture::new();
-    let mut fact = f.fact("opencode", "Y");
+    let mut fact = f.fact("opencode", "X");
     let time = fact.observed_at_ms;
     fact.windows.push(crate::compute::quota::Limit {
         pool: "team".into(),
@@ -367,19 +367,19 @@ async fn the_last_held_unit_can_be_forwarded_once_without_another_charge() {
         reconciled: true,
     });
     let gate = relay
-        .observe_denial(&f.store, "Y", &fact.service_revision)
+        .observe_denial(&f.store, "X", &fact.service_revision)
         .unwrap();
     resources::observe(&f.store, fact).unwrap();
-    f.grant("opencode", "Y", Access::Manual);
-    let turn = issue(&gate, &f, "Y", "last");
-    assert!(f.permit("opencode", "Y", false, "extra").is_err());
+    f.grant("opencode", "X", Access::Manual);
+    let turn = issue(&gate, &f, "X", "last");
+    assert!(f.permit("opencode", "X", false, "extra").is_err());
     let send = || post(&relay, &prompt(MODEL, false)).send();
     assert_eq!(send().await.unwrap().status(), StatusCode::OK);
     assert_eq!(send().await.unwrap().status(), StatusCode::FORBIDDEN);
     assert!(turn.finish());
     assert!(seen.try_recv().is_ok());
     assert!(seen.try_recv().is_err());
-    assert_eq!(f.get("opencode", "Y").quota[0].remaining, Some(0));
+    assert_eq!(f.get("opencode", "X").quota[0].remaining, Some(0));
     fixture.abort();
 }
 
@@ -387,7 +387,7 @@ async fn the_last_held_unit_can_be_forwarded_once_without_another_charge() {
 async fn hosted_extras_and_multiple_completions_never_reach_the_service() {
     let (upstream, mut seen, fixture) = mocked_upstream(successful_chat).await;
     let relay = start_for_fixture(&upstream).await;
-    let (turn, _fixture, _gate) = activate(&relay, "Y");
+    let (turn, _fixture, _gate) = activate(&relay, "X");
     for (field, value) in [
         ("tools", json!([{"type":"web_search","force_search":true}])),
         ("tools", json!([{"type":"openrouter:web_search"}])),

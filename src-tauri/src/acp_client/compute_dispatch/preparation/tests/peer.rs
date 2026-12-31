@@ -26,6 +26,7 @@ struct Ended {
 struct Provider(
     Arc<std::sync::atomic::AtomicBool>,
     tokio::task::JoinHandle<()>,
+    std::sync::Mutex<tokio::sync::mpsc::UnboundedReceiver<String>>,
 );
 impl Drop for Provider {
     fn drop(&mut self) {
@@ -179,7 +180,7 @@ async fn reopen(
         let selected = crate::credentials::ServiceSnapshot {
             identity: context.identity.clone(),
             endpoint: "https://service.fixture.test/v1".into(),
-            api_type: "responses".into(),
+            api_type: "chat-completions".into(),
             models: vec![context.identity.model.clone()],
             secret: "synthetic-X".into(),
             connection_revision: context.revision.clone(),
@@ -188,7 +189,7 @@ async fn reopen(
             row,
             &selected,
             &Default::default(),
-            relay.unwrap(),
+            relay,
         )
         .unwrap();
         assert_eq!(config.model_id, context.model_id);
@@ -213,7 +214,7 @@ async fn open_selected(
         &AgentRow,
         &ServiceSelection,
         Option<&crate::credentials::ServiceIdentity>,
-        Option<&Relay>,
+        &Relay,
     ) -> PreparedService,
 ) -> Result<(String, Arc<Ended>), String> {
     let row = f.row(agent);
@@ -237,26 +238,21 @@ async fn open_selected(
     let launch = before_launch(&f.store, &row, &f.cwd, &mut service, guard)?.unwrap();
     let selected = service.as_ref().unwrap();
     launch.recheck(&f.store, &row, &f.cwd, selected)?;
-    let (relay, provider) = if agent == A {
-        let saved = crate::credentials::resource::selected(
-            f.store.get_setting(crate::credentials::SETTING)?,
-            &selected.id,
-            &selected.model,
-        )?;
-        let (link, failure, task) = Relay::selected_fixture(
-            &selected.model,
-            &format!("synthetic-{}", selected.id),
-            &saved.api_type,
-        )
-        .await;
-        (Some(link), Some(Provider(failure, task)))
-    } else {
-        (None, None)
-    };
-    let mut prepared = prepare_service(&row, selected, expected.as_ref(), relay.as_ref());
-    if let Some(relay) = relay {
-        assert!(prepared.relay.replace(relay).is_none());
-    }
+    assert!(matches!(agent, A | B));
+    let saved = crate::credentials::resource::selected(
+        f.store.get_setting(crate::credentials::SETTING)?,
+        &selected.id,
+        &selected.model,
+    )?;
+    let (link, failure, task, received) = Relay::selected_fixture(
+        &selected.model,
+        &format!("synthetic-{}", selected.id),
+        &saved.api_type,
+    )
+    .await;
+    let provider = Some(Provider(failure, task, std::sync::Mutex::new(received)));
+    let mut prepared = prepare_service(&row, selected, expected.as_ref(), &link);
+    assert!(prepared.relay.replace(link).is_none());
     assert!(previous_binding.is_none_or(|binding| binding == launch.binding));
     let record =
         recorded.unwrap_or_else(|| ServiceRecord::configured(prepared.context.identity.clone()));

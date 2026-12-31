@@ -50,7 +50,7 @@ async fn exact_owning_socket_required_even_with_the_token_and_the_same_executabl
     std::fs::write(&path, SAMPLE).unwrap();
     let (relay, mut received, worker) = Relay::local_provider(MODEL, KEY).await;
     let owner = Relay::require_opencode(Some(&relay)).unwrap();
-    let (turn, _f, gate) = overlap::activate(&relay, "Y");
+    let (turn, _f, gate) = overlap::activate(&relay, "X");
     let mut command = Command::new(crate::platform_tests::python());
     command
         .arg("-I")

@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 mod origins;
 
 const A: &str = "opencode";
-const B: &str = "codex";
+const B: &str = "registry:goose";
 const TEXT: &str = "写一封邮件";
 fn current() -> Value {
     settings_for("same-model")

@@ -14,7 +14,7 @@ mod existing_access;
 mod service_states;
 
 const AGENT_A: &str = "opencode";
-const AGENT_B: &str = "codex";
+const AGENT_B: &str = "registry:goose";
 const MODEL: &str = "same-model";
 
 pub(crate) struct Fixture {
@@ -25,10 +25,14 @@ pub(crate) struct Fixture {
 
 impl Fixture {
     pub(crate) fn new() -> Self {
+        Self::with_goose(None)
+    }
+
+    pub(crate) fn with_goose(code: Option<&str>) -> Self {
         let root = tempfile::tempdir().unwrap();
         let store = MetaStore::open(&root.path().join("metadata.db")).unwrap();
         let cwd = root.path().canonicalize().unwrap();
-        for id in [AGENT_A, AGENT_B, "pi"] {
+        for id in [AGENT_A, "codex", "pi"] {
             store
                 .insert_agent(&AgentRow {
                     id: id.into(),
@@ -58,10 +62,12 @@ impl Fixture {
         store
             .set_setting(
                 SETTING,
-                &json!([saved("X", "responses"), saved("Y", "chat-completions")]),
+                &json!([saved("X", "chat-completions"), saved("Y", "responses")]),
             )
             .unwrap();
-        Self { store, root, cwd }
+        let fixture = Self { store, root, cwd };
+        fixture.add_goose(code);
+        fixture
     }
 
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -750,4 +756,46 @@ fn global_payment_cannot_be_relaxed_by_a_folder_or_one_time_grant() {
     f.scope(&f.cwd, Rule::Allow, Rule::Deny);
     f.global(Rule::Allow, Rule::Allow);
     assert!(f.permit(AGENT_A, "X", false, "folder").is_err());
+}
+
+#[test]
+fn ordinary_codex_cannot_qualify_a_saved_service_for_launch_or_restore() {
+    let f = Fixture::new();
+    let before = f.store.list_settings().unwrap();
+    assert!(f.all().paths.iter().all(|path| path.agent_id != "codex"));
+    let selection = f.selection(AGENT_A, "Y");
+    assert!(
+        authorize(
+            &f.store,
+            &f.row("codex"),
+            &selection,
+            &f.cwd,
+            false,
+            "no-access"
+        )
+        .is_err()
+    );
+    assert!(connection(&f.store, &f.row("codex"), &selection, &f.cwd).is_err());
+    assert_eq!(f.store.list_settings().unwrap(), before);
+}
+
+#[test]
+fn a_saved_messages_route_cannot_bypass_the_picker_on_open_or_restore() {
+    let f = Fixture::new();
+    f.saved(|raw| raw[1]["apiType"] = json!("messages"));
+    let before = f.store.list_settings().unwrap();
+    let selection = ServiceSelection {
+        id: "Y".into(),
+        revision: None,
+        model: MODEL.into(),
+    };
+    assert!(f.all().paths.iter().all(|path| path.service_id != "Y"));
+    let row = f.row(AGENT_A);
+    for problem in [
+        authorize(&f.store, &row, &selection, &f.cwd, false, "no-access").err(),
+        connection(&f.store, &row, &selection, &f.cwd).err(),
+    ] {
+        assert!(problem.is_some_and(|reason| reason.contains("OpenCode")));
+    }
+    assert_eq!(f.store.list_settings().unwrap(), before);
 }

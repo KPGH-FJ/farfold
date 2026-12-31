@@ -5,7 +5,6 @@ use crate::compute::source::tests::team::verify;
 
 fn prepare(f: &Fixture) {
     register(f, A, "A", CONFIGURED);
-    register(f, B, "B", CONFIGURED);
     let mut pool = f
         .store
         .get_setting(crate::credentials::SETTING)
@@ -36,7 +35,7 @@ fn prepare(f: &Fixture) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn verified_teams_still_require_permission_a_live_reply_and_one_unique_dispatch() {
-    let f = Fixture::new();
+    let f = goose_peer::fixture();
     prepare(&f);
     let m = manager(&f);
     let vault = TestVault::default();
@@ -64,15 +63,13 @@ async fn verified_teams_still_require_permission_a_live_reply_and_one_unique_dis
         .await
         .unwrap();
         until_end(&ended, 1).await;
-        // The ordinary Codex API format echoes a bare model. An observed
-        // answer can be used manually but cannot prove the serving provider.
-        assert_eq!(
-            f.get(agent, service).text_confirmed,
-            agent == A,
-            "{agent} {service}"
-        );
+        assert!(f.get(agent, service).text_confirmed, "{agent} {service}");
         m.disconnect(agent, &f.cwd).await.unwrap();
-        expected.push_str(&format!("start {role}\n{session} check\n"));
+        expected.push_str(&format!("start {role}\n"));
+        if agent == B {
+            expected.push_str("check provider\n");
+        }
+        expected.push_str(&format!("{session} check\n"));
         assert_eq!(events(), expected);
     }
     assert_eq!(*vault.reads.borrow(), ["X", "X", "Y"]);
@@ -84,8 +81,11 @@ async fn verified_teams_still_require_permission_a_live_reply_and_one_unique_dis
     f.global(Rule::Allow, Rule::Allow);
     assert_eq!(events(), expected);
     assert!(f.get(A, "X").automatic_eligible && f.get(A, "Y").automatic_eligible);
-    assert!(!f.get(B, "X").automatic_eligible);
-    for (index, (agent, service, role)) in [(A, "X", "A"), (A, "Y", "A")].into_iter().enumerate() {
+    assert!(f.get(B, "X").automatic_eligible);
+    for (index, (agent, service, role)) in [(A, "X", "A"), (B, "X", "B"), (A, "Y", "A")]
+        .into_iter()
+        .enumerate()
+    {
         let reference = format!("choice-{index}");
         let plan = get(&f, &m, &reference);
         assert_eq!((&*plan.agent, &*plan.service.id), (agent, service));
@@ -122,7 +122,11 @@ async fn verified_teams_still_require_permission_a_live_reply_and_one_unique_dis
             .is_err()
         );
         m.disconnect(agent, &f.cwd).await.unwrap();
-        expected.push_str(&format!("start {role}\n{session} {TEXT}\n"));
+        expected.push_str(&format!("start {role}\n"));
+        if agent == B {
+            expected.push_str("check provider\n");
+        }
+        expected.push_str(&format!("{session} {TEXT}\n"));
         assert_eq!(events(), expected);
         f.grant(agent, service, Access::Revoked);
     }
@@ -130,6 +134,6 @@ async fn verified_teams_still_require_permission_a_live_reply_and_one_unique_dis
         prepare_one(&f, &m, "no-grant"),
         Response::Hold { .. }
     ));
-    assert_eq!(*vault.reads.borrow(), ["X", "X", "Y", "X", "Y"]);
+    assert_eq!(*vault.reads.borrow(), ["X", "X", "Y", "X", "X", "Y"]);
     assert_eq!(events(), expected);
 }

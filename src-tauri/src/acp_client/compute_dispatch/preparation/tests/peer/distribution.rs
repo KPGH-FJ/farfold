@@ -6,10 +6,6 @@ use crate::{
     credentials::{resource::test_vault::TestVault, selected_service_revision},
 };
 
-#[cfg(any(
-    all(target_os = "macos", target_arch = "aarch64"),
-    all(windows, target_arch = "x86_64")
-))]
 mod goose_peer;
 mod team;
 
@@ -19,39 +15,21 @@ const CONFIGURED: &str = r#"
 import os
 role=sys.argv[1]
 record("start "+role)
-if role=="A":
- cfg=json.loads(os.environ["OPENCODE_CONFIG_CONTENT"])
- model=cfg["model"]
- provider,raw=model.split("/",1)
- assert cfg["enabled_providers"]==[provider]
- assert not cfg["automations"] and not cfg["warming"] and "-opencode.warming" in cfg["plugins"]
- assert all(cfg["agents"][name]["disabled"] for name in ("title","summary","compaction"))
- assert not cfg["compaction"]["auto"] and not cfg["compaction"]["background"]
- assert cfg["policies"][-1]==dict(action="integration.use",resource=provider,effect="allow")
- entry=cfg["provider"][provider]
- url=entry["options"]["baseURL"]
- variable=entry["options"]["apiKey"][5:-1]
-else:
- cfg=json.loads(os.environ["CODEX_CONFIG"])
- provider=cfg["model_provider"]
- assert os.environ["MODEL_PROVIDER"]==provider
- model=raw=cfg["model"]
- entry=cfg["model_providers"][provider]
- url=entry["base_url"]
- variable=entry["env_key"]
- extra.append({"id":"mode","category":"mode","name":"Mode","type":"select","currentValue":"read-only",
-               "options":[{"value":v,"name":v} for v in ["read-only","agent","agent-full-access"]]})
+assert role=="A"
+cfg=json.loads(os.environ["OPENCODE_CONFIG_CONTENT"])
+model=cfg["model"]
+provider,raw=model.split("/",1)
+assert cfg["enabled_providers"]==[provider]
+assert not cfg["automations"] and not cfg["warming"] and "-opencode.warming" in cfg["plugins"]
+assert all(cfg["agents"][name]["disabled"] for name in ("title","summary","compaction"))
+assert not cfg["compaction"]["auto"] and not cfg["compaction"]["background"]
+assert cfg["policies"][-1]==dict(action="integration.use",resource=provider,effect="allow")
+entry=cfg["provider"][provider]
+url=entry["options"]["baseURL"]
+variable=entry["options"]["apiKey"][5:-1]
 team=raw.startswith("grok-")
-if role=="A":
- assert url.startswith("http://127.0.0.1:") and not os.environ[variable].startswith("synthetic-")
- target={"grok-4.3":"X","grok-4.20":"Y"}[raw] if team else {"@ai-sdk/openai":"X","@ai-sdk/openai-compatible":"Y"}[entry["npm"]]
-else:
- if team:
-  assert url=="https://api.grok.com/v1"
-  target={"synthetic-X":"X","synthetic-Y":"Y"}[os.environ[variable]]
- else:
-  target={"https://service.fixture.test/v1":"X","https://second.fixture.test/v1":"Y"}[url]
- assert os.environ[variable]=="synthetic-"+target
+assert url.startswith("http://127.0.0.1:") and not os.environ[variable].startswith("synthetic-")
+target={"grok-4.3":"X","grok-4.20":"Y"}[raw] if team else {"@ai-sdk/openai-compatible":"X","@ai-sdk/openai":"Y"}[entry["npm"]]
 expected={"X":"grok-4.3","Y":"grok-4.20"}[target] if team else "same-model"
 if raw!=expected:
  raise ValueError("wrong model or synthetic credential")
@@ -62,7 +40,6 @@ def initialize():
 
 fn setup(f: &Fixture, known_payer: bool) {
     register(f, A, "A", CONFIGURED);
-    register(f, B, "B", CONFIGURED);
     let mut pool = f
         .store
         .get_setting(crate::credentials::SETTING)
@@ -114,22 +91,43 @@ async fn connect_guarded(
         |row, selection, expected, relay| {
             let snapshot = vault.snapshot(&f.store, selection, expected);
             assert_eq!(snapshot.secret, format!("synthetic-{}", selection.id));
-            let config = if let Some(relay) = relay {
-                service_config::compile_opencode(row, &snapshot, &Default::default(), relay)
-                    .unwrap()
-            } else {
-                service_config::compile(row, &snapshot, &Default::default()).unwrap()
-            };
             let revision =
                 selected_service_revision(&snapshot.identity, &snapshot.connection_revision);
+            let model = &snapshot.identity.model;
+            if model.starts_with("grok-") {
+                assert_eq!(snapshot.endpoint, "https://api.grok.com/v1");
+            } else {
+                assert_eq!(
+                    snapshot.endpoint,
+                    if selection.id == "X" {
+                        "https://service.fixture.test/v1"
+                    } else {
+                        "https://second.fixture.test/v1"
+                    }
+                );
+            }
+            let (environment, model_id) = if pair.0 == B {
+                assert_eq!(snapshot.api_type, "chat-completions");
+                assert_eq!(snapshot.secret, "synthetic-X");
+                assert!(matches!(model.as_str(), "grok-4.3" | "same-model"));
+                let mut env = Default::default();
+                service_config::goose::prepare_environment(&mut env, relay, model).unwrap();
+                (env, model.clone())
+            } else {
+                let config =
+                    service_config::compile_opencode(row, &snapshot, &Default::default(), relay)
+                        .unwrap();
+                assert!(config.delivery.is_none());
+                (config.env_overrides.into_iter().collect(), config.model_id)
+            };
             PreparedService {
-                environment: config.env_overrides.into_iter().collect(),
+                environment,
                 context: ServiceContext {
                     identity: snapshot.identity,
                     revision,
-                    model_id: config.model_id,
+                    model_id,
                 },
-                delivery: config.delivery,
+                delivery: None,
                 relay: None,
             }
         },
@@ -178,7 +176,7 @@ async fn explicit_manual_use_with_unknown_payer_can_resume_but_cannot_enable_aut
 }
 
 async fn exercise_manual_pairs(known_payer: bool) {
-    let mut f = Fixture::new();
+    let mut f = goose_peer::fixture();
     setup(&f, known_payer);
     let mut m = manager(&f);
     let vault = TestVault::default();
@@ -195,6 +193,9 @@ async fn exercise_manual_pairs(known_payer: bool) {
         assert_eq!(session, expected);
         reads.push(service);
         seen.push(format!("start {}", &expected[..1]));
+        if agent == B {
+            seen.push("check provider".into());
+        }
         let stamp = review(&f, &m, agent, &session, text);
         assert_eq!(*vault.reads.borrow(), reads);
         assert_eq!(
@@ -228,7 +229,7 @@ async fn exercise_manual_pairs(known_payer: bool) {
             other["_farfoldService"]["binding"]["payer"]
         );
         assert!(f.get(A, "X").text_confirmed && f.get(A, "Y").text_confirmed);
-        assert!(!f.get(B, "X").text_confirmed);
+        assert!(f.get(B, "X").text_confirmed);
     } else {
         for (agent, service) in [(A, "X"), (B, "X"), (A, "Y")] {
             let path = f.get(agent, service);

@@ -329,7 +329,7 @@ pub(in crate::acp_client) fn skills_scope(
         return Err(Code::Busy.into());
     }
     manager
-        .reserve_preparation_action(row, &row.command, &row.args)
+        .reserve_inventory_read(row)
         .map(Some)
         .map_err(|_| Code::Busy.into())
 }

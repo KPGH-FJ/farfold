@@ -1094,6 +1094,7 @@ fn authorize_stage(
             .then(|| resource::services(values.clone()))
             .transpose()?;
         let service = resource::selected(values, &selection.id, &selection.model)?;
+        crate::acp_client::service_config::require_isolated_service(&row, &service.api_type)?;
         if selection
             .revision
             .as_ref()

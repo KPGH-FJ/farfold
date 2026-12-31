@@ -1023,7 +1023,7 @@ mod tests {
         })
         .await;
         let relay = start_for_fixture(&upstream).await;
-        let _running = overlap::activate(&relay, "Y");
+        let _running = overlap::activate(&relay, "X");
         let local = client(false).unwrap();
         let list = format!("{}/models", relay.base_url());
         let models: Value = local
@@ -1095,7 +1095,7 @@ mod tests {
         )
         .await
         .unwrap();
-        let _running = overlap::activate(&relay, "X");
+        let _running = overlap::activate(&relay, "Y");
         let local = client(false).unwrap();
         let send = |path, body: &Value| {
             local
@@ -1171,7 +1171,7 @@ mod tests {
             (false, StatusCode::UNAUTHORIZED),
         ] {
             let relay = start_for_fixture(&upstream).await;
-            let _running = overlap::activate(&relay, "Y");
+            let _running = overlap::activate(&relay, "X");
             let response = post(&relay, &prompt(MODEL, streaming))
                 .send()
                 .await
@@ -1195,7 +1195,7 @@ mod tests {
         })
         .await;
         let relay = start_for_fixture(&upstream).await;
-        let (_turn, f, _gate) = overlap::activate(&relay, "Y");
+        let (_turn, f, _gate) = overlap::activate(&relay, "X");
         for streaming in [false, true] {
             let response = post(&relay, &prompt(MODEL, streaming))
                 .send()
@@ -1206,8 +1206,8 @@ mod tests {
             }
             assert!(response.status().is_client_error());
             assert!(!response.text().await.unwrap().contains(PRIVATE_ERROR));
-            assert!(f.get("opencode", "Y").paused);
-            assert!(!f.get("opencode", "X").paused);
+            assert!(f.get("opencode", "X").paused);
+            assert!(!f.get("opencode", "Y").paused);
         }
         assert!(received.try_recv().is_ok());
         assert!(received.try_recv().is_err());
@@ -1225,7 +1225,7 @@ mod tests {
                 mocked_upstream(move |_| json_response(status, json!({"error":PRIVATE_ERROR})))
                     .await;
             let relay = start_for_fixture(&upstream).await;
-            let _running = overlap::activate(&relay, "Y");
+            let _running = overlap::activate(&relay, "X");
             for _ in 0..2 {
                 let reply = post(&relay, &prompt(MODEL, false)).send().await.unwrap();
                 assert!(!reply.status().is_success());
@@ -1258,7 +1258,7 @@ mod tests {
         })
         .await;
         let relay = start_for_fixture(&upstream).await;
-        let _running = overlap::activate(&relay, "Y");
+        let _running = overlap::activate(&relay, "X");
         for streaming in [false, true, false] {
             let reply = post(&relay, &prompt(MODEL, streaming))
                 .send()
@@ -1286,7 +1286,7 @@ mod tests {
             })
             .await;
             let relay = start_for_fixture(&upstream).await;
-            let _running = overlap::activate(&relay, "Y");
+            let _running = overlap::activate(&relay, "X");
             if let Ok(reply) = post(&relay, &prompt(MODEL, true)).send().await {
                 assert!(reply.bytes().await.is_err());
             }
@@ -1315,7 +1315,7 @@ mod tests {
             })
             .await;
             let relay = start_for_fixture(&upstream).await;
-            let _running = overlap::activate(&relay, "Y");
+            let _running = overlap::activate(&relay, "X");
             if let Ok(reply) = post(&relay, &prompt(MODEL, true)).send().await {
                 assert!(reply.bytes().await.is_err());
             }
@@ -1343,7 +1343,7 @@ mod tests {
             let (upstream, mut received, fixture) =
                 mocked_upstream(move |_| json_response(StatusCode::OK, outside.clone())).await;
             let relay = start_for_fixture(&upstream).await;
-            let _running = overlap::activate(&relay, "Y");
+            let _running = overlap::activate(&relay, "X");
             for _ in 0..2 {
                 let reply = post(&relay, &prompt(MODEL, false)).send().await.unwrap();
                 assert!(!reply.status().is_success());
@@ -1449,7 +1449,7 @@ mod tests {
         })
         .await;
         let relay = start_for_fixture(&upstream).await;
-        let _running = overlap::activate(&relay, "Y");
+        let _running = overlap::activate(&relay, "X");
         let closed_exchange = relay.failed.clone();
         let address = reqwest::Url::parse(relay.base_url())
             .unwrap()
