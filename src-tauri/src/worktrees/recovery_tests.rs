@@ -211,6 +211,7 @@ pub(super) fn wait_prepared(
     id: &str,
     timeout: std::time::Duration,
 ) -> Operation {
+    let _wait = tests::timing::measure("prepare_wait");
     let started = std::time::Instant::now();
     let end = started + timeout;
     #[cfg(windows)]
@@ -246,6 +247,7 @@ pub(super) fn archive(
     s: &crate::meta_store::MetaStore,
     l: &Location,
 ) -> WorktreeArchiveAlias {
+    let _archive = tests::timing::measure("archive");
     let id = "22345678-1234-4123-8123-123456789abc";
     let p = m
         .recycle_inspect(s, RecycleAction::Archive, &l.id, l.revision)
@@ -273,6 +275,7 @@ pub(super) fn prepare_removal_with_timeout(
     a: &Archive,
     timeout: std::time::Duration,
 ) -> Operation {
+    let _prepare = tests::timing::measure("prepare_removal");
     #[cfg(windows)]
     let started = std::time::Instant::now();
     #[cfg(windows)]

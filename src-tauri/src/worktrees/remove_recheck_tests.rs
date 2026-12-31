@@ -15,6 +15,7 @@ fn isolated(name: &str, body: impl FnOnce()) {
 }
 
 fn deleted(m: &Worktrees, s: &MetaStore, r: &tests::Repo) -> Recovery {
+    let _delete = tests::timing::measure("remove_scenario");
     let started = std::time::Instant::now();
     let phase = |name| {
         eprintln!(
@@ -31,6 +32,7 @@ fn deleted(m: &Worktrees, s: &MetaStore, r: &tests::Repo) -> Recovery {
     assert_eq!(p.state, "prepared", "{p:?}");
     let b = p.recovery.unwrap();
     phase("confirm-remove.enter");
+    let _remove = tests::timing::measure("confirm_remove");
     m.confirm_remove(
         s,
         fixture::REMOVE,
@@ -102,6 +104,7 @@ fn check_then_recover(cold: bool) {
     let args = recover_input(&r, &proof);
     let target = Path::new(&args.parent_path).join(&args.directory_name);
     // This is the same manager/API sequence as the installed failure, not a direct pack call.
+    let _restore = tests::timing::measure("recover");
     let prepared = tests::op(m.prepare_recover(&s, RECOVER, args).unwrap());
     assert_eq!(prepared.state, "prepared", "{prepared:?}");
     let list = m.list(&s).unwrap();

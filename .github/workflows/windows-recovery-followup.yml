@@ -1,14 +1,54 @@
 name: Windows focused recovery follow-up
+run-name: ${{ inputs.measure && 'Isolated Windows suite timing (no delivery receipt)' || 'Windows focused recovery follow-up' }}
 
 # Reuses original exact cases and assertions; the full cohort remains separate.
 on:
   workflow_dispatch:
+    inputs:
+      measure:
+        description: Time the unfiltered suite on the disposable measurement branch
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
+  suite_timing:
+    if: inputs.measure && github.ref == 'refs/heads/codex/ci-test-profile-1231' && github.run_attempt == 1
+    runs-on: windows-2022
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Enable long Git paths before checkout
+        run: git config --global core.longpaths true *> $null
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+          fetch-depth: 2
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: 22.22.3
+      - name: Prepare pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.96.0 --profile minimal --component rustfmt --component clippy *> $null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup default 1.96.0 *> $null
+      - name: Measure all original commands with test-only spans and emit aggregate timings
+        run: |
+          Remove-Item Env:GITHUB_OUTPUT, Env:GITHUB_STEP_SUMMARY, Env:GITHUB_ENV, Env:GITHUB_STATE, Env:GITHUB_PATH -ErrorAction SilentlyContinue
+          $fixturePython = (Get-Command python.exe -CommandType Application -ErrorAction Stop).Source
+          & $fixturePython -c "import sys; assert sys.version_info >= (3, 9)" *> $null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/windows-suite-timing.mjs 2>$null | ForEach-Object {
+            if ($_ -cmatch '^timing [a-z0-9_]+( ([A-Za-z0-9_]+=[0-9]{1,16}|manifest=[0-9a-f]{64}))+$') { Write-Output $_ }
+          }
+          exit $LASTEXITCODE
   recovery_followup:
+    if: ${{ !inputs.measure && github.ref != 'refs/heads/codex/ci-test-profile-1231' }}
     runs-on: windows-2022
     timeout-minutes: 78
     defaults:

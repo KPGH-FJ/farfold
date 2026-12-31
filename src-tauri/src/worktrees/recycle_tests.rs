@@ -1,3 +1,4 @@
+use super::tests::timing::{Mark, measure};
 use super::tests::{OP, Repo, git, input, op, store};
 use super::*;
 #[cfg(windows)]
@@ -24,6 +25,7 @@ pub(super) fn wait_with_timeout(
     id: &str,
     timeout: Duration,
 ) -> Operation {
+    let _wait = measure("settle_wait");
     let deadline = Instant::now() + timeout;
     loop {
         let o = op(m.status(s, id).unwrap());
@@ -46,6 +48,7 @@ pub(super) fn created_with_timeout(
     r: &Repo,
     timeout: Duration,
 ) -> Location {
+    let _creation = measure("create");
     let args = input(
         m,
         s,
@@ -116,17 +119,21 @@ pub(crate) fn isolated(name: &str, body: impl FnOnce()) {
 pub(crate) fn isolated_with_timeout(name: &str, timeout: Duration, body: impl FnOnce()) {
     let args: Vec<_> = std::env::args().collect();
     if args.iter().any(|s| s == name) && args.iter().any(|s| s == "--exact") {
+        let _body = measure("body");
         body();
         eprintln!("completed:{name}");
         return;
     }
     // Other isolated Windows worktree tests compete for Git and filesystem
     // resources. Queue the parent before starting the child and its deadline.
+    let queued = Mark::now();
     #[cfg(windows)]
     let _slot = MaintenanceTestSlot::acquire();
+    let granted = Mark::now();
     use std::io::{Read, Seek, SeekFrom};
     let mut stdout = tempfile::tempfile().unwrap();
     let mut stderr = tempfile::tempfile().unwrap();
+    let spawning = Mark::now();
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
         .args([name, "--exact", "--test-threads=1", "--nocapture"])
         .stdout(stdout.try_clone().unwrap())
@@ -134,6 +141,7 @@ pub(crate) fn isolated_with_timeout(name: &str, timeout: Duration, body: impl Fn
         .spawn()
         .unwrap();
     let end = Instant::now() + timeout;
+    let launched = Mark::now();
     let status = loop {
         if let Some(s) = child.try_wait().unwrap() {
             break s;
@@ -157,6 +165,7 @@ pub(crate) fn isolated_with_timeout(name: &str, timeout: Duration, body: impl Fn
         }
         std::thread::sleep(Duration::from_millis(10));
     };
+    let exited = Mark::now();
     stdout.rewind().unwrap();
     stderr.rewind().unwrap();
     let mut out = String::new();
@@ -167,6 +176,12 @@ pub(crate) fn isolated_with_timeout(name: &str, timeout: Duration, body: impl Fn
         "{out}"
     );
     eprintln!("{out}");
+    let finished = Mark::now();
+    queued.until(granted, "queue");
+    granted.until(spawning, "streams");
+    spawning.until(launched, "spawn");
+    launched.until(exited, "child");
+    exited.until(finished, "drain");
 }
 #[test]
 fn retains_dirty_staged_ignored_symlink_and_restores_same_object_without_migrating_history() {

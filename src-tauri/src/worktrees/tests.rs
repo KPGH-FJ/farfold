@@ -4,8 +4,89 @@ use std::{
     path::{Path, PathBuf},
     process::Command,
 };
+// One-off measurement inside the test target. Do not emit test names,
+// arguments, paths or child output. Each process owns a new private file.
+pub(super) mod timing {
+    use std::fs::File;
+    use std::io::Write;
+    use std::sync::{Arc, Mutex, OnceLock};
+    use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+    static OUTPUT: OnceLock<Option<Mutex<File>>> = OnceLock::new();
+    #[derive(Clone, Copy)]
+    pub(crate) struct Mark(Instant, u128);
+    impl Mark {
+        pub(crate) fn now() -> Self {
+            Self(
+                Instant::now(),
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap()
+                    .as_micros(),
+            )
+        }
+        pub(crate) fn until(self, end: Self, kind: &str) {
+            let meter = Instant::now();
+            let sink = OUTPUT.get_or_init(|| {
+                let root = std::path::PathBuf::from(std::env::var_os("RUNNER_TEMP")?)
+                    .join("farfold-suite-timings");
+                if !root.is_dir() {
+                    return None;
+                }
+                let path = root.join(format!("{}-{}.tsv", std::process::id(), self.1));
+                Some(Mutex::new(File::create_new(path).unwrap()))
+            });
+            if let Some(file) = sink {
+                let mut file = file.lock().unwrap();
+                let tid = std::thread::current().id();
+                let us = end.0.duration_since(self.0).as_micros();
+                let row = format!(
+                    "{kind}\t{tid:?}\t{}\t{us}\t{}\t{}\n",
+                    self.1,
+                    end.1,
+                    meter.elapsed().as_micros()
+                );
+                file.write_all(row.as_bytes()).unwrap();
+            }
+        }
+    }
+
+    pub(crate) struct Span(Mark, &'static str);
+    pub(crate) fn measure(kind: &'static str) -> Span {
+        Span(Mark::now(), kind)
+    }
+    impl Drop for Span {
+        fn drop(&mut self) {
+            self.0.until(Mark::now(), self.1);
+        }
+    }
+
+    // Fields drop in declaration order. Leave TempDir's destructor and its
+    // position relative to the other fixture resources unchanged.
+    pub(crate) struct Start(Arc<OnceLock<Mark>>);
+    pub(crate) struct End(Arc<OnceLock<Mark>>);
+    pub(crate) fn cleanup() -> (Start, End) {
+        let time = Arc::new(OnceLock::new());
+        (Start(Arc::clone(&time)), End(time))
+    }
+    impl Drop for Start {
+        fn drop(&mut self) {
+            let _ = self.0.set(Mark::now());
+        }
+    }
+    impl Drop for End {
+        fn drop(&mut self) {
+            if let Some(begin) = self.0.get() {
+                begin.until(Mark::now(), "cleanup");
+            }
+        }
+    }
+}
+
 pub(crate) struct Repo {
+    _before_cleanup: timing::Start,
     pub(crate) _dir: tempfile::TempDir,
+    _after_cleanup: timing::End,
     pub(crate) root: PathBuf,
 }
 pub(crate) fn git(root: &Path, args: &[&str]) -> String {
@@ -30,6 +111,7 @@ pub(super) fn recovered_remotes(root: &Path) -> String {
 }
 
 fn git_with_hooks(root: &Path, args: &[&str], program: &str, hooks: &str) -> String {
+    let _git = timing::measure("fixture_git");
     let o = Command::new(program)
         .arg("-C")
         .arg(root)
@@ -49,6 +131,7 @@ fn git_with_hooks(root: &Path, args: &[&str], program: &str, hooks: &str) -> Str
 }
 impl Repo {
     pub(crate) fn new() -> Self {
+        let _setup = timing::measure("repo");
         let d = crate::test_support::tempdir().unwrap();
         let r = d.path().join("repo");
         fs::create_dir(&r).unwrap();
@@ -58,7 +141,13 @@ impl Repo {
         fs::write(r.join("a.txt"), "fixture").unwrap();
         git(&r, &["add", "."]);
         git(&r, &["commit", "-qm", "initial"]);
-        Self { _dir: d, root: r }
+        let (_before_cleanup, _after_cleanup) = timing::cleanup();
+        Self {
+            _before_cleanup,
+            _dir: d,
+            _after_cleanup,
+            root: r,
+        }
     }
 }
 #[test]
@@ -118,6 +207,7 @@ pub(crate) fn wait_with_timeout(
     s: &crate::meta_store::MetaStore,
     timeout: std::time::Duration,
 ) -> Operation {
+    let _wait = timing::measure("create_wait");
     let end = std::time::Instant::now() + timeout;
     loop {
         let value = op(m.status(s, OP).unwrap());
