@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
+pub(in crate::acp_client) mod login;
 mod short_text_network;
 mod work_network;
 mod workspace;
@@ -56,7 +57,7 @@ struct Profile {
 }
 
 impl Profile {
-    fn open(app_data: &Path, original: &Path) -> Result<Self> {
+    fn location(app_data: &Path, original: &Path) -> Result<PathBuf> {
         let base = app_data
             .canonicalize()
             .map_err(|_| Code::ConfigurationReadOnly)?;
@@ -75,6 +76,10 @@ impl Profile {
         if root.starts_with(original) || original.starts_with(&root) {
             return Err(Code::ConfigurationReadOnly.into());
         }
+        Ok(root)
+    }
+    fn open(app_data: &Path, original: &Path) -> Result<Self> {
+        let root = Self::location(app_data, original)?;
         let identity = Directory::open(root.to_str().ok_or(Code::ConfigurationReadOnly)?)?;
         let profile = Self { root, identity };
         if !profile.current() {

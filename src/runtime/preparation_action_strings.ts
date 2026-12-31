@@ -1,6 +1,15 @@
 export const PREPARATION_ACTION_STRINGS = {
   draftChanged: "草稿或原设置已改变，请返回草稿重新检查。",
   title: "设置账号与服务",
+  separateProfileLogin: {
+    title: "为新对话单独登录",
+    hint: "请使用与原登录相同的账号和工作区。登录信息和新对话会保存在独立目录中。",
+    effects:
+      "请在官方页面使用同一账号和工作区。启动后，新对话会使用独立目录，原登录和历史保留。中途取消可回到这里继续准备。",
+    environment:
+      "官方程序会在应用的独立目录中启动。登录后，打开对话时会再核对账号、模型和权限。费用需另行确认。",
+    run: "启动登录终端",
+  },
   accountLogin: {
     title: "使用官方程序登录账号",
     hint: "按所选程序的官方流程登录，使用它保存的账号。",
@@ -41,3 +50,13 @@ export const PREPARATION_ACTION_STRINGS = {
   recheckNeedsReview: "原设置尚未确认，请到模型选择核对原来的选择。",
   models: "前往模型选择",
 } as const;
+
+export function preparationCopy(
+  purpose?: import("./preparation").PreparationAction["purpose"],
+) {
+  if (purpose === "separate_profile_login")
+    return PREPARATION_ACTION_STRINGS.separateProfileLogin;
+  if (purpose === "account_login")
+    return PREPARATION_ACTION_STRINGS.accountLogin;
+  return PREPARATION_ACTION_STRINGS;
+}

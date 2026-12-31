@@ -12,6 +12,7 @@ pub(super) struct Launch {
     pub cwd: PathBuf,
     pub size: PtySize,
     pub output: PtySink,
+    pub check: Option<PreparationCheck>,
 }
 // Private dependency seams, not an environment/product switch. Test factories
 // live only in startup_tests.rs; production always selects these native funcs.
@@ -135,7 +136,7 @@ impl Resources {
         if start.stopped(closing) {
             return Err("AUTH_CANCELLED".into());
         }
-        let command = command(launch, self)?;
+        let mut command = command(launch, self)?;
         if start.stopped(closing) {
             return Err("AUTH_CANCELLED".into());
         }
@@ -164,6 +165,12 @@ impl Resources {
         )));
         if start.stopped(closing) {
             return Err("AUTH_CANCELLED".into());
+        }
+        if let Some(check) = &launch.check {
+            check(&mut command)?;
+            if start.stopped(closing) {
+                return Err("AUTH_CANCELLED".into());
+            }
         }
         start.stage(Stage::Spawning);
         self.spawn_entered = true;

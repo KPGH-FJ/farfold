@@ -38,6 +38,30 @@ const failures = [
     "AGENT_OPEN_SERVICE_RUNTIME_UNVERIFIED",
     "无法确认本次连接的 Agent 程序支持所选 API 服务。原内容已保留。请在设置中检查程序和服务后重试。",
   ],
+  [
+    "AGENT_OPEN_ACCOUNT_ISOLATION_UNAVAILABLE",
+    "这台电脑无法隔离原账号进行离线核对。请检查系统是否支持所需的进程隔离。原内容已保留。",
+  ],
+  [
+    "AGENT_OPEN_ACCOUNT_ORIGINAL_UNAVAILABLE",
+    "无法核对原账号。请先检查原来的官方登录和目录权限。原内容已保留。",
+  ],
+  [
+    "AGENT_OPEN_ACCOUNT_PROGRAM_REQUIRED",
+    "无法确认官方程序。请在「程序管理」核对所选安装，或手动选择随附程序。原内容已保留。",
+  ],
+  [
+    "AGENT_OPEN_ACCOUNT_PROFILE_REQUIRED",
+    "请在「准备与连接」完成独立登录，使用原账号和同一工作区。原内容已保留。",
+  ],
+  [
+    "AGENT_OPEN_ACCOUNT_PROFILE_CHANGED",
+    "无法确认独立登录目录的权限或配置。请检查目录归属和额外配置。原内容已保留。",
+  ],
+  [
+    "AGENT_OPEN_ACCOUNT_UNCONFIRMED",
+    "无法确认两次登录使用同一账号和工作区。请在「准备与连接」核对原登录和独立登录。原内容已保留。",
+  ],
   ["AGENT_OPEN_WAIT_CANCELLED", "已取消等待读取。原内容已保留。"],
   [
     "AGENT_OPEN_SERVICE_CONNECTION_BUSY",

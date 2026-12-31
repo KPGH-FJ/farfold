@@ -234,20 +234,20 @@ pub(super) async fn connect(
 fn launch_failure(stage: &'static str, code: super::extension_inventory::Code) -> String {
     #[cfg(target_os = "macos")]
     crate::logging::record_codex_conversation_failure(stage, code, None, None, None, None, None);
-    #[cfg(windows)]
-    {
-        let _ = stage;
-        match code {
-            super::extension_inventory::Code::Unavailable => {
-                return "请检查独立账号登录和系统代理设置".into();
-            }
-            super::extension_inventory::Code::ConfigurationReadOnly => {
-                return "请核对独立目录的归属和访问权限".into();
-            }
-            _ => (),
+    use super::extension_inventory::Code;
+    match (stage, code) {
+        ("work_launch", Code::PreferenceNotConfigured) => {
+            "AGENT_OPEN_ACCOUNT_PROFILE_REQUIRED".into()
         }
+        ("work_launch", Code::EntryUnverified | Code::InvalidExecutablePath) => {
+            "AGENT_OPEN_ACCOUNT_PROGRAM_REQUIRED".into()
+        }
+        (
+            "work_launch" | "work_network",
+            Code::ConfigurationReadOnly | Code::ConfigurationChanged,
+        ) => "AGENT_OPEN_ACCOUNT_PROFILE_CHANGED".into(),
+        _ => UNCONFIRMED.into(),
     }
-    UNCONFIRMED.into()
 }
 
 #[cfg(target_os = "macos")]

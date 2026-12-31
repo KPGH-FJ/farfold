@@ -11,6 +11,8 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[path = "login.rs"]
+pub(in crate::acp_client) mod login;
 #[path = "windows_profile.rs"]
 mod windows_profile;
 #[path = "work_network.rs"]

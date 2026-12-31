@@ -161,58 +161,7 @@ fn installation(file: &File) -> Option<[u8; 32]> {
     Some(Sha256::digest(bytes).into())
 }
 
-// Do not pass a second provider, proxy, CA override or Node preload through a
-// case variant. Keep system and user environment including HOME unchanged.
-pub(in crate::acp_client) fn permitted_variable(key: &OsStr) -> bool {
-    let Some(key) = key.to_str() else {
-        return false;
-    };
-    let upper = key.to_ascii_uppercase();
-    ![
-        "CODEX_",
-        "OPENAI_",
-        "CHATGPT_",
-        "NODE_",
-        "ELECTRON_",
-        "SSL_CERT_",
-        "CARGO_HTTP_",
-        "OTEL_",
-        "NPM_CONFIG_",
-        "GIT_CONFIG_",
-        "AWS_",
-        "AZURE_",
-        "ANTHROPIC_",
-        "GOOGLE_",
-    ]
-    .iter()
-    .any(|prefix| upper.starts_with(prefix))
-        && ![
-            "_PROXY",
-            "_API_KEY",
-            "_APIKEY",
-            "_SECRET",
-            "_TOKEN",
-            "_PASSWORD",
-        ]
-        .iter()
-        .any(|suffix| upper.ends_with(suffix))
-        && !matches!(
-            upper.as_str(),
-            "REQUESTS_CA_BUNDLE"
-                | "CURL_CA_BUNDLE"
-                | "SSH_AUTH_SOCK"
-                | "OPENSSL_CONF"
-                | "SSLKEYLOGFILE"
-                | "RUST_LOG"
-                | "RUST_LOG_STYLE"
-                | "RUST_BACKTRACE"
-                | "RUST_LIB_BACKTRACE"
-                | "NODE_OPTIONS"
-                | "NODE_PATH"
-                | "SSL_CERT_FILE"
-                | "RUSTLS_PLATFORM_VERIFIER"
-        )
-}
+use super::permitted_variable;
 
 pub(in crate::acp_client) fn prevent_inherited_connections(command: &mut Command) -> Result<()> {
     for (key, _) in std::env::vars_os() {

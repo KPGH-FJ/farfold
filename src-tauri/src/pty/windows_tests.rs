@@ -357,6 +357,7 @@ fn terminal_cancel_before_publication_child() {
     let result = startup_owner::begin(
         &manager,
         Launch {
+            check: None,
             command: executable.to_str().unwrap().into(),
             args: vec!["wait".into(), marker.to_str().unwrap().into()],
             env: Vec::new(),

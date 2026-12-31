@@ -71,7 +71,7 @@ export interface OfficialMethodRole {
 
 export interface PreparationAction {
   id: string;
-  purpose: "service_configuration" | "account_login";
+  purpose: "service_configuration" | "account_login" | "separate_profile_login";
   transport: "terminal";
   command: string;
   args: string[];

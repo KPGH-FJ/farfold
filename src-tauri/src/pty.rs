@@ -26,6 +26,10 @@ const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
 /// Output sink: the command layer wraps the frontend `Channel`; tests pass a
 /// collecting closure. Receives `{id, data?}` (base64) and `{id, exit}` frames.
 pub(crate) type PtySink = Arc<dyn Fn(serde_json::Value) + Send + Sync>;
+/// Only native preparation actions may supply this final check. It runs on
+/// the existing owner after opening the PTY and before spawning its child.
+pub(crate) type PreparationCheck =
+    Box<dyn Fn(&mut CommandBuilder) -> Result<(), String> + Send + Sync>;
 
 fn now_millis() -> u64 {
     SystemTime::now()
@@ -294,6 +298,21 @@ impl PtyManager {
         on_output: PtySink,
         stop: Arc<AtomicBool>,
     ) -> Result<String, String> {
+        self.spawn_prepared(command, args, env, cwd, size, on_output, stop, None)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn spawn_prepared(
+        &self,
+        command: &str,
+        args: &[String],
+        env: &[(String, String)],
+        cwd: &Path,
+        size: PtySize,
+        on_output: PtySink,
+        stop: Arc<AtomicBool>,
+        check: Option<PreparationCheck>,
+    ) -> Result<String, String> {
         let admission = crate::managed_update::activity()?;
         startup_owner::begin(
             self,
@@ -304,6 +323,7 @@ impl PtyManager {
                 cwd: cwd.to_owned(),
                 size,
                 output: on_output,
+                check,
             },
             stop,
             admission,

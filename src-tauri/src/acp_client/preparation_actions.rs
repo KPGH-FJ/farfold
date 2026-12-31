@@ -9,6 +9,7 @@ use std::{io::Read as _, path::Path, sync::atomic::Ordering};
 use serde::Serialize;
 use tauri::{AppHandle, Manager as _, ipc::Channel};
 
+use super::codex_daily::transport::login as profile_login;
 use super::manager::{AcpManager, validate_cwd_async};
 use super::recipes::{TerminalActionDeclaration, TerminalActionLaunch};
 use crate::{
@@ -241,6 +242,9 @@ pub(crate) fn actions_for(
     row: &AgentRow,
     data: &Path,
 ) -> Result<Vec<PreparationAction>, String> {
+    if super::extension_inventory::launch::codex_registration(&row.id) {
+        return Ok(profile_login::action(row, data).into_iter().collect());
+    }
     if row.id == amp_login::AGENT {
         return amp_login::action(store, row, data).map(|action| action.into_iter().collect());
     }
@@ -329,6 +333,8 @@ fn run_terminal(
     if action.id == amp_login::ACTION {
         amp_login::check_environment(&env)?;
     }
+    let check = (action.id == profile_login::ACTION)
+        .then(|| profile_login::check(row, manager.data_directory(), action));
     let env: Vec<_> = env.into_iter().collect();
     let sink = auth::terminal_output(
         ownership.output,
@@ -336,7 +342,7 @@ fn run_terminal(
         scope,
         Some(ownership.attempt),
     );
-    pty.spawn_controlled(
+    pty.spawn_prepared(
         &action.command,
         &action.args,
         &env,
@@ -349,6 +355,7 @@ fn run_terminal(
         },
         sink,
         operation.abandoned,
+        check,
     )
     .map_err(|error| {
         if error == "AUTH_CANCELLED" {

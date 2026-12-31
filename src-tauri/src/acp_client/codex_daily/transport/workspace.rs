@@ -123,7 +123,17 @@ pub(in crate::acp_client) fn launch_work(
         environment,
     } = selection(row, app_data)?;
     if !profile.auth_file_present() {
-        return Err(Code::Unavailable.into());
+        return Err(if profile
+            .root
+            .join("auth.json")
+            .symlink_metadata()
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        {
+            Code::PreferenceNotConfigured
+        } else {
+            Code::ConfigurationReadOnly
+        }
+        .into());
     }
     let cwd = cwd.canonicalize().map_err(|_| Code::CwdUnavailable)?;
     #[cfg(windows)]

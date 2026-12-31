@@ -69,6 +69,18 @@ export function agentOpenError(reason: unknown): string | undefined {
       return ERROR_STRINGS.agentOpenServiceRuntimeUnverified;
     case "AGENT_OPEN_SERVICE_CONNECTION_BUSY":
       return ERROR_STRINGS.agentOpenServiceConnectionBusy;
+    case "AGENT_OPEN_ACCOUNT_ISOLATION_UNAVAILABLE":
+      return ERROR_STRINGS.accountIsolationUnavailable;
+    case "AGENT_OPEN_ACCOUNT_ORIGINAL_UNAVAILABLE":
+      return ERROR_STRINGS.accountOriginalUnavailable;
+    case "AGENT_OPEN_ACCOUNT_PROGRAM_REQUIRED":
+      return ERROR_STRINGS.accountProgramRequired;
+    case "AGENT_OPEN_ACCOUNT_PROFILE_REQUIRED":
+      return ERROR_STRINGS.accountProfileRequired;
+    case "AGENT_OPEN_ACCOUNT_PROFILE_CHANGED":
+      return ERROR_STRINGS.accountProfileChanged;
+    case "AGENT_OPEN_ACCOUNT_UNCONFIRMED":
+      return ERROR_STRINGS.accountUnconfirmed;
     case "AGENT_OPEN_WAIT_CANCELLED":
       return ERROR_STRINGS.agentOpenWaitCancelled;
   }

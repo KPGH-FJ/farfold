@@ -329,6 +329,7 @@ fn launch(dropped: Arc<AtomicUsize>) -> Launch {
         let _ = &held;
     });
     Launch {
+        check: None,
         command: "never-executed".into(),
         args: vec![],
         env: vec![],
@@ -662,4 +663,46 @@ fn openpty_returned_error_releases_only_after_same_owner_finished() {
     assert_eq!(dropped.load(Ordering::SeqCst), 1);
     assert!(admission.update().is_ok());
     assert!(manager.startup.0.lock().unwrap().is_none() && manager.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_changed_or_cancelled_preparation_check_cannot_create_a_child() {
+    for cancel in [false, true] {
+        let manager = PtyManager::new();
+        let admission = crate::managed_update::UpdateAdmission::default();
+        let (gate, _) = Gate::new(true);
+        let mut action = launch(Arc::new(AtomicUsize::new(0)));
+        let stop = Arc::new(AtomicBool::new(false));
+        let control = stop.clone();
+        let checked = Arc::new(AtomicUsize::new(0));
+        let seen = checked.clone();
+        action.check = Some(Box::new(move |_| {
+            seen.fetch_add(1, Ordering::SeqCst);
+            if cancel {
+                control.store(true, Ordering::SeqCst);
+                Ok(())
+            } else {
+                Err("configuration changed".to_owned())
+            }
+        }));
+        let result = owner::begin(
+            &manager,
+            action,
+            stop,
+            admission.activity().unwrap(),
+            Duration::from_secs(2),
+            engines(gate.clone(), Fail::None),
+        );
+        assert_eq!(
+            result.unwrap_err(),
+            if cancel {
+                "AUTH_CANCELLED"
+            } else {
+                "configuration changed"
+            }
+        );
+        assert_eq!(checked.load(Ordering::SeqCst), 1);
+        assert_eq!(gate.spawns.load(Ordering::SeqCst), 0);
+        assert!(manager.lock().unwrap().is_empty());
+    }
 }

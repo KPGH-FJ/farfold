@@ -11,7 +11,7 @@ import {
 } from "./agents";
 import type { PreparationAction } from "./preparation";
 import { preparationFor } from "./agent_preparation";
-import { PREPARATION_ACTION_STRINGS as P } from "./preparation_action_strings";
+import { preparationCopy } from "./preparation_action_strings";
 import { STRINGS } from "./strings";
 import { AUTH_ACTIVITY_STRINGS as A } from "./auth_strings";
 import { authMethodUnavailable } from "./auth_method";
@@ -200,8 +200,7 @@ export function beginPreparationAction(input: {
       kind: "preparation",
       actionId: action.id,
       purpose: action.purpose,
-      title:
-        action.purpose === "account_login" ? P.accountLogin.title : P.title,
+      title: preparationCopy(action.purpose).title,
       completion: "exit_code",
     },
     attemptId,

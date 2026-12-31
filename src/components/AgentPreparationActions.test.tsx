@@ -143,6 +143,35 @@ it("requires a separate command review and an explicit run without deriving anyt
   expect(button(render(), S.run)).toBeUndefined();
 });
 
+it("requires explicit review for a dedicated login and does not label the draft folder as the login directory", async () => {
+  const login: PreparationAction = {
+    ...action,
+    id: "separate",
+    purpose: "separate_profile_login",
+    command: "/managed/official",
+    args: ["login"],
+  };
+  const choices = authConnectionOptions({
+    existingAccount: null,
+    methods: [],
+    actions: [login],
+    apiState: "unsupported",
+  });
+  expect(choices.map((item) => item.title)).toEqual(["为新对话单独登录"]);
+  props.data = { actions: [login], error: null, onRetry: vi.fn() };
+  let nodes = await settle();
+  expect(h.run).not.toHaveBeenCalled();
+  (button(nodes, S.review).props.onClick as () => void)();
+  nodes = render();
+  const text = JSON.stringify(nodes.map((n) => n.props.children));
+  expect(text).toContain("同一账号和工作区");
+  expect(text).toContain("独立目录");
+  expect(text).not.toContain("/original");
+  expect(h.run).not.toHaveBeenCalled();
+  (button(nodes, "启动登录终端").props.onClick as () => void)();
+  expect(h.run).toHaveBeenCalledExactlyOnceWith(login, "/original");
+});
+
 it("keeps the official account login separate from the declared key setup and reviews the exact command", async () => {
   const login: PreparationAction = {
     ...action,

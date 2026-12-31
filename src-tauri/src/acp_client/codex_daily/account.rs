@@ -31,7 +31,24 @@ pub(super) fn profile_selected(
     store.has_codex_app_server_session(&row.id)
 }
 
+#[cfg(target_os = "macos")]
 pub(super) const ACCOUNT: &str = "未能确认与原设置使用同一账号和工作区";
+
+const UNCONFIRMED: &str = "AGENT_OPEN_ACCOUNT_UNCONFIRMED";
+
+fn original_failure(code: super::super::extension_inventory::Code) -> &'static str {
+    use super::super::extension_inventory::Code;
+    match code {
+        Code::PlatformUnsupported => "AGENT_OPEN_ACCOUNT_ISOLATION_UNAVAILABLE",
+        Code::ConfigurationReadOnly | Code::Unavailable => {
+            "AGENT_OPEN_ACCOUNT_ORIGINAL_UNAVAILABLE"
+        }
+        Code::EntryUnverified | Code::InvalidExecutablePath => {
+            "AGENT_OPEN_ACCOUNT_PROGRAM_REQUIRED"
+        }
+        _ => UNCONFIRMED,
+    }
+}
 
 /// Read the original account without networking. The working connection
 /// compares this digest with its own live official account before each turn.
@@ -56,7 +73,7 @@ pub(in crate::acp_client) async fn checked_work_account(
             .is_some_and(|r| launch::same_selection(&row, r))
             || super::descriptor(&row, &data, &store)?.is_none()
         {
-            return Err(ACCOUNT.into());
+            return Err(UNCONFIRMED.into());
         }
         if crate::shell_env::cached_command_env().is_none() {
             let _ = crate::shell_env::command_env();
@@ -65,51 +82,35 @@ pub(in crate::acp_client) async fn checked_work_account(
             operation: attempt.operation(),
             deadline: Instant::now() + Duration::from_secs(25),
         };
-        let mut original = offline::launch(&row).map_err(|error| {
-            #[cfg(windows)]
-            match error.code {
-                super::super::extension_inventory::Code::PlatformUnsupported => {
-                    return "此 Windows 系统不支持离线核对原账号所需的进程隔离";
-                }
-                super::super::extension_inventory::Code::ConfigurationReadOnly => {
-                    return "请检查原 Codex 登录目录、安装标识和文件权限";
-                }
-                super::super::extension_inventory::Code::EntryUnverified => {
-                    return "请核对已选安装中的官方 Codex 程序";
-                }
-                _ => (),
-            }
-            let _ = error;
-            ACCOUNT
-        })?;
-        let command = original.command.take().ok_or(ACCOUNT)?;
+        let mut original = offline::launch(&row).map_err(|error| original_failure(error.code))?;
+        let command = original.command.take().ok_or(UNCONFIRMED)?;
         #[cfg(target_os = "macos")]
         let fingerprint = exchange(
             command,
             &admission,
-            wire::Exchange::account().map_err(|_| ACCOUNT)?,
+            wire::Exchange::account().map_err(|_| UNCONFIRMED)?,
             wire::Exchange::finish_account,
         )
-        .map_err(|_| ACCOUNT)?
+        .map_err(|_| UNCONFIRMED)?
         .fingerprint();
         #[cfg(windows)]
         let fingerprint = {
             // The helper keeps the protocol private. It cannot consume a
             // caller-supplied method or return the underlying session list.
             let mut output =
-                process::run_owned(command, &admission, None, 64).map_err(|_| ACCOUNT)?;
+                process::run_owned(command, &admission, None, 64).map_err(|_| UNCONFIRMED)?;
             let digest = super::account_probe::receipt(&output);
             output.fill(0);
-            digest.map_err(|_| ACCOUNT)?
+            digest.map_err(|_| UNCONFIRMED)?
         };
         attempt.check()?;
         if !original.unchanged() {
-            return Err(ACCOUNT.into());
+            return Err(UNCONFIRMED.into());
         }
         Ok(fingerprint)
     })
     .await
-    .map_err(|_| ACCOUNT.to_owned())?
+    .map_err(|_| UNCONFIRMED.to_owned())?
 }
 
 pub(super) fn check_identifier() -> Result<String, String> {

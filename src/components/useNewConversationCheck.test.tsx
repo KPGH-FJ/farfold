@@ -529,6 +529,11 @@ it.each([
     "AGENT_OPEN_SERVICE_RUNTIME_UNVERIFIED",
     ERROR_STRINGS.agentOpenServiceRuntimeUnverified,
   ],
+  [
+    "AGENT_OPEN_ACCOUNT_PROFILE_REQUIRED",
+    "请在「准备与连接」完成独立登录，使用原账号和同一工作区。原内容已保留。",
+  ],
+  ["AGENT_OPEN_ACCOUNT_PROFILE_REQUIRED: private detail", S.openWorkFailed],
   ["AGENT_OPEN_TIMEOUT: private detail", S.openWorkFailed],
 ] as const)(
   "explains a failed official work opening (%s)",
