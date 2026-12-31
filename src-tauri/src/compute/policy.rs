@@ -115,6 +115,7 @@ pub(super) struct Effective {
     pub combination_priority: Option<u16>,
     pub paused: bool,
     pub revision: String,
+    pub grant_revision: String,
 }
 
 #[derive(Deserialize)]
@@ -503,6 +504,7 @@ impl Policy {
             Some(g) if automatic && g.source.is_none() => Access::Unconfirmed,
             Some(g) => g.access,
         };
+        let grant_revision = digest(&(grant, pause));
         Effective {
             access,
             paid: grant.map_or(Rule::Deny, |grant| grant.paid),
@@ -510,7 +512,8 @@ impl Policy {
             priority: grant.and_then(|grant| grant.priority),
             combination_priority: grant.and_then(|grant| grant.combination_priority),
             paused: pause.is_some_and(|pause| pause.enabled),
-            revision: digest(&(grant, pause, automatic.then_some(&self.automatic))),
+            revision: digest(&(&grant_revision, automatic.then_some(&self.automatic))),
+            grant_revision,
         }
     }
 }

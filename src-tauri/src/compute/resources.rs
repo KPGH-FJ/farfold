@@ -768,7 +768,7 @@ pub(crate) enum Consent {
 }
 
 pub(super) struct Review<'a> {
-    queue_revision: String,
+    issued_revision: String,
     pub ask: Option<Consent>,
     pub access: Effective,
     pub evidence: Option<&'a Evidence>,
@@ -867,7 +867,12 @@ fn review_intent<'a>(
         let payer = evidence.filter(|e| !e.workspace_only);
         if automatic {
             payer.ok_or(VERIFY)?;
-            if !policy.automatic() || access.access != Access::Automatic || settings.is_none() {
+            // The switch controls new admissions only. A tool continuation
+            // still needs the exact executor grant and payment authority.
+            if (issued.is_none() && !policy.automatic())
+                || access.access != Access::Automatic
+                || settings.is_none()
+            {
                 return Err("请先核实自动使用的范围和费用。".into());
             }
             paid = paid.min(access.paid);
@@ -918,11 +923,11 @@ fn review_intent<'a>(
     })();
     // A reply or a refresh of an unchanged balance must not invalidate
     // the next user message. Authorizations and cost bounds must not drift.
-    let queue_revision = digest(&(
+    let issued_revision = digest(&(
         path,
         &service.revision,
         source,
-        &access.revision,
+        &access.grant_revision,
         &scope,
         restricted,
         ask,
@@ -930,7 +935,7 @@ fn review_intent<'a>(
         evidence.and_then(|e| e.delivery.as_ref()),
     ));
     Review {
-        queue_revision,
+        issued_revision,
         ask,
         access,
         evidence,
@@ -947,6 +952,7 @@ fn review_intent<'a>(
 #[derive(Clone)]
 pub(crate) struct Permit {
     pub queue_revision: String,
+    issued_revision: String,
     pub path_revision: String,
     pub path_id: String,
     pub instance_id: String,
@@ -1116,7 +1122,8 @@ fn authorize_stage(
             review.require(consent)?;
             Ok((
                 Permit {
-                    queue_revision: review.queue_revision,
+                    queue_revision: digest(&(&review.issued_revision, &review.access.revision)),
+                    issued_revision: review.issued_revision,
                     path_revision: review.revision,
                     path_id: path,
                     instance_id: instance,
@@ -1264,7 +1271,7 @@ pub(crate) fn with_issued_permit(
                 Some(&permit.intent),
             );
             review.require(permit.consent)?;
-            if review.queue_revision != permit.queue_revision
+            if review.issued_revision != permit.issued_revision
                 || !permit.matches_settings(review.settings)
             {
                 return Err(CHANGED.into());

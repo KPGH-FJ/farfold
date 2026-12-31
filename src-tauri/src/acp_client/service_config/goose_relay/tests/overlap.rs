@@ -207,6 +207,61 @@ async fn cancelled_or_finished_turns_cannot_keep_spending_after_reuse() {
 }
 
 #[tokio::test]
+async fn disabling_new_automatic_tasks_keeps_only_the_already_accepted_turn() {
+    use crate::compute::policy::Rule;
+    for reopen in [false, true] {
+        let (upstream, mut seen, fixture) = mocked_upstream(successful_chat).await;
+        let relay = start_for_fixture(&upstream).await;
+        let f = Fixture::new();
+        let fact = f.fact("opencode", "Y");
+        let gate = relay
+            .observe_denial(&f.store, "Y", &fact.service_revision)
+            .unwrap();
+        resources::observe(&f.store, fact).unwrap();
+        f.grant("opencode", "Y", Access::Automatic);
+        f.enable(true);
+        let authorize = |id| f.permit("opencode", "Y", true, id);
+        let accepted = authorize("accepted").unwrap();
+        let waiting = authorize("waiting").unwrap();
+        let (identity, revision) = f.launch("Y");
+        let commit = |permit| {
+            resources::with_permit(&f.store, permit, &identity, &revision, || Ok::<_, ()>(()))
+        };
+        commit(&accepted).unwrap().unwrap().unwrap();
+        let turn = gate.start(&accepted).unwrap();
+        let send = || post(&relay, &prompt(MODEL, false)).send();
+        assert_eq!(send().await.unwrap().status(), StatusCode::OK);
+        assert!(seen.try_recv().is_ok());
+        f.enable(false);
+        assert!(authorize("new").is_err());
+        if reopen {
+            f.enable(true);
+            assert_ne!(
+                authorize("fresh").unwrap().queue_revision,
+                waiting.queue_revision
+            );
+        }
+        assert!(commit(&waiting).is_err());
+        assert_eq!(
+            send().await.unwrap().status(),
+            StatusCode::OK,
+            "reopen={reopen}"
+        );
+        assert!(seen.try_recv().is_ok());
+        if reopen {
+            f.access("opencode", "Y", Access::Automatic, Rule::Deny, Rule::Allow)
+                .unwrap();
+        } else {
+            f.grant("opencode", "Y", Access::Revoked);
+        }
+        assert_eq!(send().await.unwrap().status(), StatusCode::FORBIDDEN);
+        assert!(seen.try_recv().is_err());
+        drop(turn);
+        fixture.abort();
+    }
+}
+
+#[tokio::test]
 async fn changing_grants_or_cost_rules_stops_follow_on_posts() {
     use crate::compute::policy::Rule;
     for change in ["revoke", "pause", "external", "pay"] {
