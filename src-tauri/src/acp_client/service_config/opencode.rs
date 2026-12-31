@@ -8,7 +8,7 @@ use super::{Map, ServiceSnapshot, Value, json};
 
 pub(in crate::acp_client) const UNAVAILABLE: &str = "该服务暂时无法安全连接 OpenCode，原配置已保留";
 const NATIVE_ONLY: &str =
-    "指定 API 需要 OpenCode 原生程序，请在程序管理中选择原生版本。原有设置和对话已保留";
+    "请在程序管理中选择可直接启动的 OpenCode 版本，再使用指定 API。原有设置和对话已保留";
 
 pub(in crate::acp_client) fn check_program(
     row: &crate::meta_store::AgentRow,
