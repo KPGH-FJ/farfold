@@ -31,6 +31,10 @@ impl Vault for TestVault {
 }
 
 impl TestVault {
+    pub(crate) fn edit(&self, store: &MetaStore, input: super::super::SaveInput) {
+        super::super::save(store, self, input).unwrap();
+    }
+
     pub(crate) fn snapshot(
         &self,
         store: &MetaStore,

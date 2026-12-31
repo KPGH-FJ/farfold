@@ -69,6 +69,9 @@ pub(crate) struct Service {
     pub models: Vec<String>,
     pub revision: String,
     pub fingerprint: String,
+    // Opaque scope for spending restrictions only. A model edit changes
+    // dispatch authority, never the identity of the saved credential.
+    pub limit_id: String,
     pub rotated: bool,
 }
 
@@ -83,6 +86,13 @@ impl Service {
         Ok(Self {
             revision: service_revision(&endpoint, &item.api_type, &models, &item.secret_ref),
             fingerprint: service_fingerprint(&endpoint, &item.api_type),
+            limit_id: super::digest(&(
+                "service-limit",
+                &item.id,
+                &endpoint,
+                &item.api_type,
+                &item.secret_ref,
+            )),
             id: item.id,
             endpoint,
             api_type: item.api_type,

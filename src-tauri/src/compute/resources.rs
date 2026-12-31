@@ -295,17 +295,19 @@ fn valid_currency(currency: &str) -> bool {
 pub(super) fn restrict_read(
     store: &MetaStore,
     fact: &SourceFact,
+    limit_id: &str,
+    scope: Option<super::policy::BudgetScope>,
     limited: impl Fn(&str) -> bool,
 ) -> Result<(), String> {
-    let (_, payer, _) = fact.ownership();
+    let (billing, payer, _) = fact.ownership();
     store.with_resource_settings(None, |_, _, values, raw| {
-        let service = resource::selected(values, &fact.service_id, &fact.model)?;
+        let service = resource::services(values)?
+            .into_iter()
+            .find(|s| s.id == fact.service_id && s.limit_id == limit_id)
+            .ok_or(CHANGED)?;
         let mut policy = Policy::read(raw)?;
         // An outdated permission form cannot grant or clear anything, but
         // it cannot suppress a restriction confirmed for this same key.
-        if service.revision != fact.service_revision {
-            return Err(CHANGED.into());
-        }
         live(store, |state| {
             state.check_read(
                 &service,
@@ -315,7 +317,8 @@ pub(super) fn restrict_read(
                 now()?,
             )
         })?;
-        let mut changed = false;
+        let mut changed =
+            fact.workspace_only && policy.note_budget(&service, &billing, &payer, scope);
         for model in &service.models {
             if limited(model) {
                 changed |= policy.restrict(&service, model, &payer);

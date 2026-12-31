@@ -1027,3 +1027,5 @@ fn approved_chat_tools_cannot_select_chargeable_server_work_or_more_generations(
         }
     }
 }
+
+pub(crate) mod budgets;

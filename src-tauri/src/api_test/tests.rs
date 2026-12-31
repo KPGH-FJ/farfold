@@ -471,3 +471,19 @@ fn explicit_tests_never_delegate_model_selection_or_add_an_online_operation() {
         assert!(request(&client, &config, Some("vendor/model")).is_ok());
     }
 }
+
+#[test]
+fn adding_a_model_cannot_turn_a_known_key_limit_into_a_test_request() {
+    crate::compute::source::tests::budgets::check_added_model(|store, path| {
+        let saved = ApiSource::Saved {
+            id: path.service_id.clone(),
+            revision: path.service_revision.clone(),
+        };
+        assert!(
+            model_test_configuration(store, &saved, &path.model, || panic!(
+                "must not read the key"
+            ))
+            .is_err()
+        );
+    });
+}

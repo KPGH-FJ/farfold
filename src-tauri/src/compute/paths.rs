@@ -31,6 +31,8 @@ pub(crate) struct ResourcePath {
     pub instance_id: String,
     pub service_id: String,
     pub service_revision: String,
+    #[serde(skip)]
+    pub(super) limit_id: String,
     pub model: String,
     pub access: Access,
     pub paid: Rule,
@@ -205,6 +207,7 @@ fn collect(store: &MetaStore, data: &Path, workspace: Option<&Path>) -> Result<S
                         instance_id: instance.clone(),
                         service_id: service.id.clone(),
                         service_revision: service.revision.clone(),
+                        limit_id: service.limit_id.clone(),
                         model: model.clone(),
                         access: access.access,
                         paid: access.paid,

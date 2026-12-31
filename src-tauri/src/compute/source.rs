@@ -63,6 +63,12 @@ pub(crate) fn fixed_model(endpoint: &str, model: &str) -> bool {
     }
 }
 
+// A confirmed key reading covers the issuer's free-model tier, including
+// other eligible models added to that saved key after the reading.
+pub(super) fn tier_counter(endpoint: &str, model: &str) -> bool {
+    endpoint == openrouter::BASE && model.ends_with(":free")
+}
+
 pub(crate) fn allows_body(upstream: &reqwest::Url, model: &str, body: &serde_json::Value) -> bool {
     // The local Agent may describe callable functions. Hosted search,
     // inference fanout or a different service tier need separate approval.
@@ -219,9 +225,17 @@ impl Target {
         report: &Report,
         first: &ResourcePath,
     ) -> Result<(), String> {
-        resources::restrict_read(store, &report.fact(first), |model| {
-            report.has_windows(model)
-        })
+        let scope = match report {
+            Report::OpenRouter(data) => data.budget_scope(),
+            Report::Grok(_) => None,
+        };
+        resources::restrict_read(
+            store,
+            &report.fact(first),
+            &first.limit_id,
+            scope,
+            |model| report.has_windows(model),
+        )
     }
 
     fn request(&self, store: &MetaStore) -> Result<reqwest::RequestBuilder, String> {
@@ -254,6 +268,14 @@ impl Target {
                         && self.paths.get(&path.path_id) != Some(&path.reading)
                 }))
         {
+            // A model-list edit invalidates every positive observation.
+            // It must not erase a definitive limit just read on the same key.
+            if current.services.get(&self.selection.id) != Some(&self.service_revision)
+                && let Ok(report) = &result
+                && report.provider() == self.provider
+            {
+                self.restrict(store, report, &self.first)?;
+            }
             return Err(CHANGED.into());
         }
         if let Err(ReadError::Refused) = result {

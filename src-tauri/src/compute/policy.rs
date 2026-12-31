@@ -92,10 +92,19 @@ pub(super) struct Policy {
     global: Option<Restrictions>,
     scopes: BTreeMap<String, Restrictions>,
     grants: BTreeMap<String, Grant>,
-    // Only remember that this exact service revision and model require a
-    // new reading. No account names, balances, requests or grants.
+    // Guard the saved key and any separately limited model. No account
+    // names, balances, requests or grants are stored with these marks.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    budget_peers: BTreeMap<String, [String; 2]>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     rechecks: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum BudgetScope {
+    Key,
+    Member,
+    Workspace,
 }
 
 pub(super) struct Effective {
@@ -156,6 +165,7 @@ impl Policy {
                 scopes: BTreeMap::new(),
                 grants: BTreeMap::new(),
                 rechecks: BTreeMap::new(),
+                budget_peers: BTreeMap::new(),
             });
         };
         let policy: Self = serde_json::from_value(value).map_err(|_| INVALID)?;
@@ -164,6 +174,8 @@ impl Policy {
                 .rechecks
                 .keys()
                 .chain(policy.rechecks.values())
+                .chain(policy.budget_peers.keys())
+                .chain(policy.budget_peers.values().flatten())
                 .any(|id| {
                     id.len() != 64
                         || !id
@@ -215,43 +227,100 @@ impl Policy {
     }
 
     fn key(service: &Service, model: &str) -> String {
-        digest(&(&service.id, &service.revision, model))
+        digest(&(&service.limit_id, model))
     }
 
     pub fn requires_reading(&self, service: &Service, model: &str) -> bool {
-        !self.rechecks.is_empty() && self.rechecks.contains_key(&Self::key(service, model))
+        if self.budget_peers.contains_key(&service.limit_id)
+            && super::source::tier_counter(&service.endpoint, model)
+        {
+            return true;
+        }
+        !self.rechecks.is_empty()
+            && (self.rechecks.contains_key(&service.limit_id)
+                || self.rechecks.contains_key(&Self::key(service, model))
+                || self
+                    .rechecks
+                    .contains_key(&digest(&(&service.id, &service.revision, model))))
     }
 
     pub fn restrict(&mut self, service: &Service, model: &str, payer: &str) -> bool {
         let key = Self::key(service, model);
         let proof = digest(&(&key, payer));
-        if self.rechecks.get(&key) == Some(&proof) {
+        self.mark(&key, &proof)
+    }
+
+    fn mark(&mut self, key: &str, proof: &str) -> bool {
+        if self.rechecks.get(key).is_some_and(|value| value == proof) {
             return false;
         }
-        self.rechecks.insert(key, proof);
+        self.rechecks.insert(key.into(), proof.into());
         true
+    }
+
+    // Remember only opaque, credential-specific comparisons. A match can
+    // tighten a different service, never grant, clear or transfer a balance.
+    pub fn note_budget(
+        &mut self,
+        service: &Service,
+        workspace: &str,
+        payer: &str,
+        scope: Option<BudgetScope>,
+    ) -> bool {
+        let id = &service.limit_id;
+        let peer = [digest(&(id, workspace)), digest(&(id, payer))];
+        let mut changed = self.budget_peers.get(id) != Some(&peer);
+        if changed {
+            self.budget_peers.insert(id.clone(), peer);
+        }
+        if let Some(scope) = scope {
+            for (key, [group, member]) in &self.budget_peers {
+                let applies = key == id
+                    || match scope {
+                        BudgetScope::Key => false,
+                        BudgetScope::Member => member == &digest(&(key, payer)),
+                        BudgetScope::Workspace => group == &digest(&(key, workspace)),
+                    };
+                if applies && self.rechecks.get(key) != Some(member) {
+                    self.rechecks.insert(key.clone(), member.clone());
+                    changed = true;
+                }
+            }
+        }
+        changed
     }
 
     pub fn clear_restriction(&mut self, service: &Service, model: &str, payer: &str) -> bool {
-        let key = Self::key(service, model);
-        if self.rechecks.get(&key) != Some(&digest(&(&key, payer))) {
-            return false;
+        let mut changed = false;
+        for key in [
+            Self::key(service, model),
+            // Accept a matching pre-upgrade mark only on its exact revision.
+            digest(&(&service.id, &service.revision, model)),
+            service.limit_id.clone(),
+        ] {
+            if self.rechecks.get(&key) == Some(&digest(&(&key, payer))) {
+                self.rechecks.remove(&key);
+                changed = true;
+            }
         }
-        self.rechecks.remove(&key);
-        true
+        changed
     }
 
     pub fn prune_rechecks(&mut self, services: &[Service]) -> bool {
-        if self.rechecks.is_empty() {
+        if self.rechecks.is_empty() && self.budget_peers.is_empty() {
             return false;
         }
-        let current: BTreeSet<_> = services
-            .iter()
-            .flat_map(|service| service.models.iter().map(|model| Self::key(service, model)))
-            .collect();
-        let before = self.rechecks.len();
+        let before = (self.rechecks.len(), self.budget_peers.len());
+        let mut current: BTreeSet<_> = services.iter().map(|s| s.limit_id.clone()).collect();
+        self.budget_peers.retain(|key, _| current.contains(key));
+        for service in services {
+            for model in &service.models {
+                current.insert(Self::key(service, model));
+                current.insert(digest(&(&service.id, &service.revision, model)));
+            }
+        }
         self.rechecks.retain(|key, _| current.contains(key));
-        before != self.rechecks.len()
+        before != (self.rechecks.len(), self.budget_peers.len())
     }
 
     pub fn automatic(&self) -> bool {

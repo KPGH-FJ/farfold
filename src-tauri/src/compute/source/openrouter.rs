@@ -5,6 +5,7 @@ use super::ResourcePath;
 use crate::{
     acp_client::session_index::iso8601_millis,
     compute::{
+        policy::BudgetScope,
         quota::Limit,
         resources::{SourceFact, Usage},
     },
@@ -62,7 +63,7 @@ pub(super) fn budget_denied(body: &[u8]) -> bool {
 
 struct Budget {
     window: Limit,
-    per_key: bool,
+    scope: BudgetScope,
 }
 
 // Only opaque references survive parsing. In particular neither the label
@@ -80,8 +81,12 @@ pub(super) struct Report {
 }
 
 impl Report {
+    pub(super) fn budget_scope(&self) -> Option<BudgetScope> {
+        self.budgets.iter().map(|b| b.scope).max()
+    }
+
     pub(super) fn has_windows(&self, model: &str) -> bool {
-        !self.budgets.is_empty() || model.ends_with(":free")
+        !self.budgets.is_empty() || super::tier_counter(BASE, model)
     }
 
     pub(super) fn fact(&self, path: &ResourcePath) -> SourceFact {
@@ -90,7 +95,7 @@ impl Report {
             .iter()
             .map(|budget| {
                 let mut window = budget.window.clone();
-                if budget.per_key {
+                if budget.scope == BudgetScope::Key {
                     // Key-scoped readings belong to this saved credential revision.
                     // Sharing it across Agents does not create a second allowance.
                     // A local revision is not evidence of a different entitlement.
@@ -99,7 +104,7 @@ impl Report {
                 window
             })
             .collect();
-        if path.model.ends_with(":free") {
+        if super::tier_counter(BASE, &path.model) {
             windows.push(self.free_requests.clone());
         }
         let expires_at_ms = windows
@@ -303,7 +308,11 @@ fn budget(layer: &Value, subject: &str, now: u64, expires: u64) -> Option<(Budge
     Some((
         Budget {
             window,
-            per_key: matches!(scope, "key_limit" | "api_key" | "workspace_default_key"),
+            scope: match scope {
+                "workspace" => BudgetScope::Workspace,
+                "member" | "workspace_default_member" => BudgetScope::Member,
+                _ => BudgetScope::Key,
+            },
         },
         rule,
     ))
