@@ -1,4 +1,4 @@
-//! Account-free interpretation of an official Grok inference response.
+//! Account-free interpretation of direct Grok and MiMo responses.
 //! A confirmed charge covers one HTTP request, including a title or tool
 //! continuation. It is never a task total, a balance or a spending bound.
 use super::{Value, WireApi};
@@ -19,6 +19,37 @@ pub(super) fn include_usage(upstream: &reqwest::Url, body: &mut Value) -> bool {
     };
     options.insert("include_usage".into(), Value::Bool(true));
     true
+}
+
+// https://mimo.mi.com/docs/zh-CN/api/chat/openai-api-post
+// The direct chat response and every chat chunk identify the generating
+// model. A reported hosted search contradicts the admitted tool boundary.
+// Decode the original frame so duplicate keys cannot mask a mismatch. No
+// account, price or zero-fee guarantee is inferred from this observation.
+pub(super) fn mimo_model(bytes: &[u8], selected: &str) -> Option<()> {
+    #[derive(Deserialize)]
+    struct Model<'a> {
+        model: &'a str,
+        usage: Option<Usage>,
+    }
+    #[derive(Deserialize)]
+    struct Usage {
+        web_search_usage: Option<Search>,
+    }
+    #[derive(Deserialize)]
+    struct Search {
+        tool_usage: Option<u64>,
+        page_usage: Option<u64>,
+    }
+    let result: Model = serde_json::from_slice(bytes).ok()?;
+    (result.model == selected
+        && result
+            .usage
+            .and_then(|usage| usage.web_search_usage)
+            .is_none_or(|used| {
+                used.tool_usage.unwrap_or_default() == 0 && used.page_usage.unwrap_or_default() == 0
+            }))
+    .then_some(())
 }
 
 #[derive(Deserialize)]

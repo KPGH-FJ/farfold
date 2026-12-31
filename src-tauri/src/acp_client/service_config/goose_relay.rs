@@ -306,6 +306,7 @@ struct Forward {
     input: String,
     issued: Arc<access::Issued>,
     receipt: Option<(receipt::Receipt, crate::meta_store::MetaStore)>,
+    mimo: bool,
     complete: bool,
 }
 
@@ -322,6 +323,7 @@ impl Forward {
             failed: route.failed.clone(),
             active: route.active.clone(),
             input,
+            mimo: route.upstream.as_str() == "https://api.xiaomimimo.com/v1/chat/completions",
             receipt: if crate::compute::source::grok_inference(&route.upstream) {
                 Some((
                     receipt::Receipt::default(),
@@ -336,6 +338,9 @@ impl Forward {
     }
 
     fn verify(&mut self, data: &[u8], wire: WireApi, event: bool) -> Option<()> {
+        if self.mimo {
+            receipt::mimo_model(data, &self.issued.permit.model)?;
+        }
         if let Some((receipt, _)) = &mut self.receipt {
             receipt.verify(data, wire, &self.issued.permit.model, event)?;
         }
@@ -889,6 +894,7 @@ fn respond(status: StatusCode, content_type: &'static str, body: RelayBody) -> R
 
 #[cfg(test)]
 mod tests {
+    mod mimo;
     mod overlap;
     #[cfg(any(
         all(target_os = "macos", target_arch = "aarch64"),
