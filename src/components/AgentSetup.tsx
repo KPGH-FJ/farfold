@@ -372,8 +372,13 @@ export function AgentSetup({
       choice === "existing" &&
       !selection.service,
   });
+  const independentProfile =
+    !selection.service && !!installation.officialConversationCheck;
   const passed =
-    sameSource && prerequisitesReady && controller.verified(program);
+    !independentProfile &&
+    sameSource &&
+    prerequisitesReady &&
+    controller.verified(program);
   const source =
     conversation?.sourceContext ??
     (selection.service
@@ -770,8 +775,7 @@ export function AgentSetup({
     }
   };
   const readingModels = sameSource && test.phase === "opening";
-  // A fresh session can resolve a session-open failure. A prior prompt failure
-  // still needs an explicit successful request; model options alone are weaker.
+  // Re-reading model options cannot confirm a failed prompt.
   const canReadModels =
     !busy &&
     !authBusy &&
@@ -908,7 +912,12 @@ export function AgentSetup({
             agentId={card.id}
             selectedProgram={card.programPath}
             inventory={inventory}
-            refreshKey={program}
+            refreshKey={
+              authJob?.operation?.kind === "preparation" &&
+              authJob.operation.purpose?.startsWith("separate_profile_")
+                ? JSON.stringify([program, authJob.attemptId, authBusy])
+                : program
+            }
             onChange={setPrerequisitesReady}
             onInstallReadyChange={setInstallPrerequisitesReady}
             onInfoChange={installation.onInfoChange}
@@ -1116,7 +1125,11 @@ export function AgentSetup({
           })}
         {step === 2 && !conversation && (
           <section className="agent-setup-selection">
-            {agentSetupModelHeading(draftReview, choice === "api")}
+            {agentSetupModelHeading(
+              draftReview,
+              choice === "api",
+              independentProfile,
+            )}
             {!draftReview && choice === "api" && (
               <ServiceModelPicker
                 value={selection.service}
@@ -1256,6 +1269,7 @@ export function AgentSetup({
               </p>
             )}
             {!draftReview &&
+              (!independentProfile || testing) &&
               agentSetupTestNote({
                 open:
                   sameSource &&

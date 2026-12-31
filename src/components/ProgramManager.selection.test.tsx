@@ -958,6 +958,7 @@ it.each([true, false])(
       inventory,
       installation: {
         ready: true,
+        officialConversationCheck: undefined,
         read,
         onInfoChange: () => {},
         fieldProps: {

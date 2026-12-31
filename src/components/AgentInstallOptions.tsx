@@ -37,6 +37,7 @@ export function useInstallationReview(
   };
   return {
     ready: read() !== null,
+    officialConversationCheck: info?.officialConversationCheck,
     read,
     onInfoChange: (next: PreparationInfo | null) => {
       live.current.info = next;

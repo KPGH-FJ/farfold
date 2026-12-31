@@ -16,6 +16,7 @@ import type { ConfigOptionView, ThreadState } from "../runtime/session_types";
 export function agentSetupModelHeading(
   draftReview: boolean,
   apiChoice: boolean,
+  independentProfile: boolean,
 ) {
   return (
     <>
@@ -23,9 +24,11 @@ export function agentSetupModelHeading(
       <p className="agent-setup-subtitle">
         {draftReview
           ? M.draftModelScope
-          : apiChoice
-            ? R.serviceModelHint
-            : M.managementHint}
+          : independentProfile
+            ? M.independentProfile
+            : apiChoice
+              ? R.serviceModelHint
+              : M.managementHint}
       </p>
     </>
   );

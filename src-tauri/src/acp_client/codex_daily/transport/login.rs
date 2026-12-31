@@ -50,6 +50,9 @@ fn location(row: &AgentRow, data: &Path) -> Result<(PathBuf, ReviewedProgram)> {
 
 #[cfg(windows)]
 fn location(row: &AgentRow, data: &Path) -> Result<(PathBuf, ReviewedProgram)> {
+    if !offline::available() {
+        return Err(Code::PlatformUnsupported.into());
+    }
     let base = offline::private_directory(data)?;
     let original = offline::original_home(row)?;
     if !offline::disjoint(&base, &original) {
@@ -180,6 +183,11 @@ pub(in crate::acp_client) fn check(
         if program.path() != Path::new(&expected.command) {
             return Err(CHANGED.into());
         }
+        // Check support for the actual read-only account policy before leaving
+        // a selected profile on disk. Preparing the command starts no process.
+        #[cfg(windows)]
+        let _probe =
+            offline::launch(&row).map_err(|_| "此电脑暂时无法隔离核对原账号，未开始独立登录")?;
         create_if_missing(&root).map_err(|_| CHANGED)?;
         let selected = selection(&row, &data).map_err(|_| CHANGED)?;
         let profile = selected.profile;

@@ -20,6 +20,49 @@ import { AGENT_SETUP_STRINGS as M } from "../runtime/agent_setup_strings";
 import { preparationProgram } from "../runtime/agent_preparation";
 import { freshThreadState } from "../runtime/session_projection";
 
+it("keeps model reads but hides the original test and its old reply for an independent profile", () => {
+  props.intent = "use";
+  props.conversation = undefined;
+  props.progress = initialAgentSetupProgress(
+    { service: null, config: { model: "chosen" } },
+    true,
+  );
+  const controls = render().find((node) => node.type === AgentPrerequisites)!;
+  const update = controls.props.onInfoChange as (info: unknown) => void;
+  (controls.props.onChange as (ready: boolean) => void)(true);
+  confirmModelRead();
+  expect(
+    render().some((node) => node.props.className === "agent-setup-test-note"),
+  ).toBe(true);
+  update({
+    dependencies: [],
+    links: [],
+    officialConversationCheck: {
+      id: "codex-official-check",
+      modelOptionId: "model",
+      reasoningOptionId: "reasoning_effort",
+    },
+  });
+  const visible = () => render().map((node) => node.props.children);
+  expect(visible()).toContain(
+    "这里只读取模型选项。请在新对话中核对独立登录和权限，再决定是否发送。",
+  );
+  expect(
+    render().some((node) => node.props.className === "agent-setup-test-note"),
+  ).toBe(false);
+  h.preparation = {
+    ...(h.preparation as object),
+    phase: "passed",
+    reply: "previous connection reply",
+  };
+  expect(visible()).not.toContain("previous connection reply");
+  expect(visible()).not.toContain(S.testPassed);
+  expect(h.prepare).toHaveBeenCalledWith(
+    expect.objectContaining({ readOptionsOnly: true }),
+  );
+  expect(props.onStart).not.toHaveBeenCalled();
+});
+
 it("reads models for a connected first-use entry and returns its choice without a required test", async () => {
   props.intent = "use";
   props.conversation = undefined;

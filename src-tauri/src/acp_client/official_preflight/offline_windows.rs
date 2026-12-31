@@ -185,12 +185,15 @@ impl Launch {
     }
 }
 
-pub(in crate::acp_client) fn launch(row: &AgentRow) -> Result<Launch> {
-    if !mxc_sdk::v1::platform_support()
+pub(in crate::acp_client) fn available() -> bool {
+    mxc_sdk::v1::platform_support()
         .available_methods
         .iter()
         .any(|method| method.eq_ignore_ascii_case("processcontainer"))
-    {
+}
+
+pub(in crate::acp_client) fn launch(row: &AgentRow) -> Result<Launch> {
+    if !available() {
         return Err(Code::PlatformUnsupported.into());
     }
     let original = Original::capture(original_home(row)?)?;

@@ -540,6 +540,14 @@ impl AcpManager {
         use super::service_connection::{ServiceRecord, recorded_service};
         let official_work = matches!(intent, SessionOpenIntent::OfficialWork(_));
         let service_reconnect = intent == SessionOpenIntent::ServiceReconnect;
+        let profile_check = (matches!(
+            intent,
+            SessionOpenIntent::Preparation | SessionOpenIntent::Regular
+        ) && native_session_id.is_none()
+            && selection.is_none()
+            && super::extension_inventory::launch::codex_registration(&agent.id))
+        .then(|| super::codex_daily::Preparation::new(agent, self.data_directory(), store))
+        .transpose()?;
         let existing_settings_preparation = intent == SessionOpenIntent::Preparation
             && native_session_id.is_none()
             && selection.is_none()
@@ -669,6 +677,13 @@ impl AcpManager {
                 .await?;
             (connection, None)
         };
+        if let Some(check) = profile_check {
+            command_tx
+                .life
+                .profile_check
+                .set(check)
+                .map_err(|_| "无法确认这段对话的账号来源")?;
+        }
         let mut working_open = working_owner
             .as_ref()
             .map(|_| super::codex_work::Opening::own(&command_tx));

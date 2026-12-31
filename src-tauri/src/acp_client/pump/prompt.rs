@@ -170,6 +170,9 @@ pub(super) async fn send(
     if grant.connection_id != ctx.ops.connection_id || grant.session_id != ctx.session_id {
         return Err("SESSION_UNAVAILABLE".into());
     }
+    if let Some(check) = ctx.ops.life.profile_check.get() {
+        check.check(config_store)?;
+    }
     ctx.tools.require_prompt_ready()?;
     if ctx.compactions.busy() {
         return Err("上下文整理尚未结束，请等待明确结果".into());
@@ -283,6 +286,9 @@ pub(super) async fn send(
         mutation,
     );
     config_store.validate_provider(configuration.modern_options())?;
+    if let Some(check) = ctx.ops.life.profile_check.get() {
+        check.check(config_store)?;
+    }
     ctx.tools.require_prompt_ready()?;
     if ctx.compactions.busy() {
         return Err("上下文整理尚未结束，请等待明确结果".into());
@@ -382,6 +388,9 @@ pub(super) async fn send(
             _ => "PROMPT_QUEUE_CANCELLED",
         })?;
     *service_revision_rejected = false;
+    if let Some(check) = ctx.ops.life.profile_check.get() {
+        check.offered();
+    }
     // Commit is conservative: a panic/SDK registration error from here cannot
     // return an unsent rejection or release the exact process resource.
     let _ = (grant.progress)(Progress {

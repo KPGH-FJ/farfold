@@ -205,6 +205,7 @@ struct Activity {
 pub(super) type RetirementObserver = Arc<dyn Fn(serde_json::Value) + Send + Sync>;
 
 pub(crate) struct ConnectionLife {
+    pub(super) profile_check: std::sync::OnceLock<super::codex_daily::Preparation>,
     pub(super) existing: std::sync::OnceLock<crate::compute::resources::Existing>,
     pub(super) resource: std::sync::OnceLock<Arc<super::compute_dispatch::Launch>>,
     pub(super) routes: Arc<super::session_routes::Routes>,
@@ -271,6 +272,7 @@ impl ConnectionLife {
 
     pub(super) fn for_preparation(preparation_view: Option<PreparationView>) -> Arc<Self> {
         Arc::new(Self {
+            profile_check: Default::default(),
             existing: Default::default(),
             resource: Default::default(),
             state: Arc::new(AtomicU8::new(CONNECTING)),

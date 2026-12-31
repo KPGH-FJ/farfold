@@ -95,6 +95,50 @@ pub(super) fn descriptor(
     Ok(None)
 }
 
+// Each new conversation has its own process. Reading the original ACP
+// options is allowed, but that peer cannot test the independent profile.
+// After a real offer the conversation stays on its original connection.
+pub(super) struct Preparation {
+    data: std::path::PathBuf,
+    selected: bool,
+    offered: std::sync::atomic::AtomicBool,
+}
+
+impl Preparation {
+    pub(super) fn new(
+        row: &AgentRow,
+        data: &std::path::Path,
+        store: &crate::meta_store::MetaStore,
+    ) -> Result<Self, String> {
+        Ok(Self {
+            data: data.into(),
+            selected: account::profile_selected(row, data, store)?,
+            offered: false.into(),
+        })
+    }
+
+    pub(super) fn check(&self, config: &super::model_guard::ConfigStore) -> Result<(), String> {
+        use std::sync::atomic::Ordering;
+        if self.offered.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        const REVIEW: &str = "请在新对话中核对独立登录和权限后再发送";
+        if self.selected {
+            return Err(REVIEW.into());
+        }
+        let row = config.store.get_agent(&config.agent_id)?.ok_or(REVIEW)?;
+        if account::profile_selected(&row, &self.data, &config.store)? {
+            return Err(REVIEW.into());
+        }
+        Ok(())
+    }
+
+    pub(super) fn offered(&self) {
+        self.offered
+            .store(true, std::sync::atomic::Ordering::Release);
+    }
+}
+
 pub(super) use account::checked_work_account;
 #[cfg(target_os = "macos")]
 pub(super) use owner::{OpenRequest, open};
