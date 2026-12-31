@@ -743,6 +743,15 @@ pub(super) struct Request<'a> {
 }
 
 pub(super) fn review<'a>(policy: &Policy, state: &'a Live, request: Request<'_>) -> Review<'a> {
+    review_intent(policy, state, request, None)
+}
+
+fn review_intent<'a>(
+    policy: &Policy,
+    state: &'a Live,
+    request: Request<'_>,
+    issued: Option<&str>,
+) -> Review<'a> {
     let Request {
         path,
         model,
@@ -822,7 +831,16 @@ pub(super) fn review<'a>(policy: &Policy, state: &'a Live, request: Request<'_>)
             return Err(VERIFY.into());
         }
         if let Some(source) = evidence {
-            state.quota.check(&source.billing, &source.windows, now)?;
+            if let Some(intent) = issued {
+                if !state
+                    .quota
+                    .held(&source.billing, &source.windows, intent, now)
+                {
+                    return Err(VERIFY.into());
+                }
+            } else {
+                state.quota.check(&source.billing, &source.windows, now)?;
+            }
         } else if state.sources.get(path).is_some_and(|source| {
             source.service_revision == service.revision && !source.windows.is_empty()
         }) {
@@ -1141,6 +1159,61 @@ pub(crate) fn with_permit<T, E>(
                 commit()
             };
             Ok((Some(result), None))
+        })
+    })
+}
+
+/// The local adapter may ask for a tool continuation after the queue handed
+/// off the turn. Recheck the same scope and its existing hold at the last
+/// local boundary. Never mint a new grant or re-run routing here.
+pub(crate) fn with_issued_permit(
+    store: &MetaStore,
+    service_id: &str,
+    revision: &str,
+    permit: &Permit,
+    accept: impl FnOnce(bool) -> bool,
+) -> Result<bool, String> {
+    if permit.connection_only
+        || !permit.consumed.load(Ordering::Acquire)
+        || !permit.owner.ptr_eq(&store.resource_lifetime())
+        || permit.service_revision != revision
+    {
+        return Err(CHANGED.into());
+    }
+    store.with_resource_settings(Some(&permit.agent_id), |row, sdk, values, raw| {
+        let row = row.ok_or(CHANGED)?;
+        let instance = instance_id(&row, sdk.as_ref().and_then(Value::as_str));
+        let service = resource::selected(values, service_id, &permit.model)?;
+        let path = path_id(&instance, service_id, &permit.model);
+        if instance != permit.instance_id || path != permit.path_id || service.revision != revision
+        {
+            return Err(CHANGED.into());
+        }
+        let policy = Policy::read(raw)?;
+        live(store, |state| {
+            let review = review_intent(
+                &policy,
+                state,
+                Request {
+                    path: &path,
+                    model: &permit.model,
+                    service: &service,
+                    workspace: Some(&permit.workspace),
+                    automatic: permit.automatic,
+                    now: now()?,
+                },
+                Some(&permit.intent),
+            );
+            review.require(permit.consent)?;
+            if review.queue_revision != permit.queue_revision
+                || !permit.matches_settings(review.settings)
+            {
+                return Err(CHANGED.into());
+            }
+            let bounded = review
+                .evidence
+                .is_some_and(|source| !source.windows.is_empty() || source.maximum.is_some());
+            Ok((accept(bounded), None))
         })
     })
 }

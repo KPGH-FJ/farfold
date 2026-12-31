@@ -248,6 +248,20 @@ impl Quota {
             .collect()
     }
 
+    // A second check of an already offered intent must not charge it twice.
+    // A settled, replaced or expired reading cannot authorize further work.
+    pub fn held(&self, billing: &str, limits: &[Limit], intent: &str, now: u64) -> bool {
+        limits.iter().all(|limit| {
+            limit.allowance(now).is_some()
+                && self
+                    .windows
+                    .get(&limit.key(billing))
+                    .filter(|window| limit.same_reading(&window.reading))
+                    .and_then(|window| window.holds.get(intent))
+                    .is_some_and(|hold| !hold.settled && Some(hold.amount) == limit.bound)
+        })
+    }
+
     pub fn check(&self, billing: &str, limits: &[Limit], now: u64) -> Result<(), String> {
         let mut seen = BTreeSet::new();
         for limit in limits {

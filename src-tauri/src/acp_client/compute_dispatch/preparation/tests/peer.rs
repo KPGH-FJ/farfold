@@ -913,7 +913,11 @@ async fn a_failed_relay_retires_only_its_connection_before_the_next_prompt() {
     let connection = m.session_connection(A, &f.cwd, &session).unwrap();
     let launch = connection.life.resource.get().unwrap();
     let failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    launch.watch_relay(failed.clone()).unwrap();
+    launch
+        .watch_relay(crate::acp_client::service_config::goose_relay::Gate::new(
+            failed.clone(),
+        ))
+        .unwrap();
     assert!(matches!(
         manual_review(&f, &m, A, &session, "first"),
         Ok(Response::Current { .. })

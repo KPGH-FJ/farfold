@@ -809,6 +809,17 @@ impl AcpManager {
         if let Some(resource) = resource {
             resource.before_start(store, registered, cwd, service.as_ref())?;
         }
+        if let Some(relay) = service_relay
+            .as_ref()
+            .or_else(|| copilot.as_ref().map(|(_, launch)| &launch.relay))
+        {
+            let authority = resource.ok_or("无法核对模型服务的连接授权")?;
+            authority.watch_relay(relay.observe_denial(
+                store,
+                &authority.service_id,
+                &authority.binding.revision,
+            )?)?;
+        }
         if let Some(existing) = existing {
             let checked = crate::compute::resources::existing(store, registered, cwd, pooled)?;
             if existing.revision() != checked.revision() {

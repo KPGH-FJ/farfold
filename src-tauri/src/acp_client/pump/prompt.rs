@@ -407,6 +407,11 @@ pub(super) async fn send(
         .service_record
         .as_ref()
         .is_some_and(ServiceRecord::uses_copilot_sdk);
+    // Model traffic is scoped to this committed turn. A dropped pending
+    // result, a failed send or cancellation also closes this exact lease.
+    let gate = resource_launch.and_then(|launch| launch.relay.get());
+    let relay_required = gate.is_some();
+    let transmission = gate.and_then(|gate| gate.start(permit?));
     let reply = super::super::compute_dispatch::Reply::start(
         resource_launch,
         ctx.session_id,
@@ -419,6 +424,9 @@ pub(super) async fn send(
         .on_receiving_result({
             let turn = turn.clone();
             async move |outcome| {
+                // An ACP message alone cannot establish a route when we
+                // also require a confirmed response from the selected service.
+                let relayed = !relay_required || transmission.is_some_and(|turn| turn.finish());
                 let matched_wire_error = outcome.as_ref().is_err_and(|error| {
                     !agent_client_protocol::is_incoming_transport_closed(error)
                         && observation.matched_wire_error()
@@ -454,7 +462,8 @@ pub(super) async fn send(
                 observation.observe(&outcome);
                 if let Some(reply) = reply {
                     reply.finish(
-                        !result_unconfirmed
+                        relayed
+                            && !result_unconfirmed
                             && outcome
                                 .as_ref()
                                 .is_ok_and(|value| value["stopReason"] == "end_turn"),
@@ -514,6 +523,16 @@ fn send_cancel_notification(
     prompt_in_flight: bool,
     mcp_requests: Option<&super::super::transient_mcp::SessionMcpRequests>,
 ) {
+    if prompt_in_flight
+        && let Some(gate) = ctx
+            .ops
+            .life
+            .resource
+            .get()
+            .and_then(|launch| launch.relay.get())
+    {
+        gate.stop();
+    }
     let sent = cx
         .send_notification_to(Agent, CancelNotification::new(ctx.session_id.to_owned()))
         .map_err(describe_acp_error);

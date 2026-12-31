@@ -42,7 +42,11 @@ const START_ERROR: &str = "无法准备所选 API 服务，请检查配置后重
 
 type RelayBody = UnsyncBoxBody<Bytes, io::Error>;
 
+mod access;
+pub(in crate::acp_client) use access::Gate;
+
 struct Denial {
+    gate: Arc<Gate>,
     store: crate::meta_store::MetaStore,
     service: String,
     revision: String,
@@ -67,15 +71,17 @@ impl Relay {
         store: &crate::meta_store::MetaStore,
         service: &str,
         revision: &str,
-    ) -> Result<Arc<AtomicBool>, String> {
+    ) -> Result<Arc<Gate>, String> {
+        let gate = Gate::new(self.failed.clone());
         self.denial
             .set(Denial {
+                gate: gate.clone(),
                 store: store.clone(),
                 service: service.into(),
                 revision: revision.into(),
             })
             .map_err(|_| START_ERROR)?;
-        Ok(self.failed.clone())
+        Ok(gate)
     }
     #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
     pub(crate) fn port(&self) -> u16 {
@@ -212,10 +218,12 @@ async fn serve(listener: TcpListener, route: Arc<Route>) {
                     continue;
                 }
                 let route = route.clone();
+                let issued = route.denial.get().and_then(|guard|guard.gate.capture());
                 connections.spawn(async move {
                     let service = service_fn(move |request| {
                         let route = route.clone();
-                        async move { Ok::<_, Infallible>(dispatch(request, &route).await) }
+                        let issued = issued.clone();
+                        async move { Ok::<_, Infallible>(dispatch(request, &route, issued).await) }
                     });
                     let mut http = http1::Builder::new();
                     http.keep_alive(false)
@@ -238,7 +246,11 @@ fn one_header(headers: &HeaderMap, name: HeaderName) -> Option<&HeaderValue> {
     iter.next().is_none().then_some(value)
 }
 
-async fn dispatch(request: Request<Incoming>, route: &Route) -> Response<RelayBody> {
+async fn dispatch(
+    request: Request<Incoming>,
+    route: &Route,
+    issued: Option<Arc<access::Issued>>,
+) -> Response<RelayBody> {
     if request.uri().authority().is_some()
         || request.uri().scheme().is_some()
         || one_header(request.headers(), HOST).map(HeaderValue::as_bytes)
@@ -271,7 +283,10 @@ async fn dispatch(request: Request<Incoming>, route: &Route) -> Response<RelayBo
         }
         (WireApi::ChatCompletions, &Method::POST, Some("/v1/chat/completions"))
         | (WireApi::Responses, &Method::POST, Some("/v1/responses")) => {
-            inference(request, route).await
+            let Some(issued) = issued else {
+                return error(StatusCode::FORBIDDEN, "此连接没有进行中的任务");
+            };
+            inference(request, route, issued).await
         }
         _ => error(StatusCode::NOT_FOUND, "当前连接未提供此操作"),
     }
@@ -288,11 +303,12 @@ struct Forward {
     failed: Arc<AtomicBool>,
     active: ActiveInputs,
     input: String,
+    issued: Arc<access::Issued>,
     complete: bool,
 }
 
 impl Forward {
-    fn begin(route: &Route, body: &Value) -> Option<Self> {
+    fn begin(route: &Route, body: &Value, issued: Arc<access::Issued>) -> Option<Self> {
         // Changing a transport flag does not change the input being sent.
         let input =
             crate::credentials::digest(&(&body["messages"], &body["input"], &body["instructions"]));
@@ -304,8 +320,14 @@ impl Forward {
             failed: route.failed.clone(),
             active: route.active.clone(),
             input,
+            issued,
             complete: false,
         })
+    }
+
+    fn confirm(&mut self) {
+        self.complete = true;
+        self.issued.completed.store(true, Ordering::Release);
     }
 }
 
@@ -320,7 +342,11 @@ impl Drop for Forward {
     }
 }
 
-async fn inference(request: Request<Incoming>, route: &Route) -> Response<RelayBody> {
+async fn inference(
+    request: Request<Incoming>,
+    route: &Route,
+    issued: Arc<access::Issued>,
+) -> Response<RelayBody> {
     if !has_mime(request.headers(), "application/json") {
         return error(StatusCode::BAD_REQUEST, "模型请求格式无效");
     }
@@ -363,9 +389,22 @@ async fn inference(request: Request<Incoming>, route: &Route) -> Response<RelayB
     } else {
         "application/json"
     };
-    let Some(mut forward) = Forward::begin(route, &body) else {
+    let Some(mut forward) = Forward::begin(route, &body, issued) else {
         return error(StatusCode::CONFLICT, "上次请求未完成，请核对结果后重新连接");
     };
+    if route
+        .denial
+        .get()
+        .is_none_or(|guard| !guard.accepts(&forward.issued, &route.model))
+    {
+        // An old, slow local body cannot borrow permission from a later turn.
+        // No upstream request was offered, and an earlier stream is unaffected.
+        forward.complete = true;
+        return error(
+            StatusCode::FORBIDDEN,
+            "任务已结束或授权已改变，请核对所选服务",
+        );
+    }
     // Re-encode validated JSON so duplicate input keys cannot be interpreted
     // differently by this relay and the selected service. No client headers
     // or client URL participate in this outbound request.
@@ -419,7 +458,9 @@ async fn inference(request: Request<Incoming>, route: &Route) -> Response<RelayB
         );
     }
     let result = non_streaming(response, route.wire_api).await;
-    forward.complete = result.status().is_success();
+    if result.status().is_success() {
+        forward.confirm();
+    }
     result
 }
 
@@ -509,8 +550,11 @@ impl Sse {
                 let bytes: Vec<_> = self.pending.drain(..end).collect();
                 self.cursor = 0;
                 self.line_start = 0;
-                self.forward.complete |= event_complete(&bytes, self.wire_api, &mut self.output)
-                    .ok_or_else(response_interrupted)?;
+                if event_complete(&bytes, self.wire_api, &mut self.output)
+                    .ok_or_else(response_interrupted)?
+                {
+                    self.forward.confirm();
+                }
                 return Ok(Some(Bytes::from(bytes)));
             }
             if self.pending.len() > EVENT_LIMIT {
@@ -814,7 +858,7 @@ mod tests {
         event_complete(bytes, wire_api, &mut true).is_some()
     }
 
-    const MODEL: &str = "synthetic_model";
+    const MODEL: &str = "same-model";
     const KEY: &str = "synthetic-upstream-key";
     const PRIVATE_ERROR: &str = "secret upstream error canary";
 
@@ -904,6 +948,7 @@ mod tests {
         })
         .await;
         let relay = start_for_fixture(&upstream).await;
+        let _running = overlap::activate(&relay, "Y");
         let local = client(false).unwrap();
         let list = format!("{}/models", relay.base_url());
         let models: Value = local
@@ -975,6 +1020,7 @@ mod tests {
         )
         .await
         .unwrap();
+        let _running = overlap::activate(&relay, "X");
         let local = client(false).unwrap();
         let send = |path, body: &Value| {
             local
@@ -1050,6 +1096,7 @@ mod tests {
             (false, StatusCode::UNAUTHORIZED),
         ] {
             let relay = start_for_fixture(&upstream).await;
+            let _running = overlap::activate(&relay, "Y");
             let response = post(&relay, &prompt(MODEL, streaming))
                 .send()
                 .await
@@ -1068,17 +1115,12 @@ mod tests {
 
     #[tokio::test]
     async fn payment_required_stops_peer_retries_on_the_same_connection() {
-        use crate::compute::resources::tests::Fixture;
-        let f = Fixture::new();
         let (upstream, mut received, fixture) = mocked_upstream(|_| {
             json_response(StatusCode::PAYMENT_REQUIRED, json!({"error":PRIVATE_ERROR}))
         })
         .await;
         let relay = start_for_fixture(&upstream).await;
-        let chosen = f.get("opencode", "Y");
-        relay
-            .observe_denial(&f.store, "Y", &chosen.service_revision)
-            .unwrap();
+        let (_turn, f, _gate) = overlap::activate(&relay, "Y");
         for streaming in [false, true] {
             let response = post(&relay, &prompt(MODEL, streaming))
                 .send()
@@ -1108,6 +1150,7 @@ mod tests {
                 mocked_upstream(move |_| json_response(status, json!({"error":PRIVATE_ERROR})))
                     .await;
             let relay = start_for_fixture(&upstream).await;
+            let _running = overlap::activate(&relay, "Y");
             for _ in 0..2 {
                 let reply = post(&relay, &prompt(MODEL, false)).send().await.unwrap();
                 assert!(!reply.status().is_success());
@@ -1140,6 +1183,7 @@ mod tests {
         })
         .await;
         let relay = start_for_fixture(&upstream).await;
+        let _running = overlap::activate(&relay, "Y");
         for streaming in [false, true, false] {
             let reply = post(&relay, &prompt(MODEL, streaming))
                 .send()
@@ -1167,6 +1211,7 @@ mod tests {
             })
             .await;
             let relay = start_for_fixture(&upstream).await;
+            let _running = overlap::activate(&relay, "Y");
             if let Ok(reply) = post(&relay, &prompt(MODEL, true)).send().await {
                 assert!(reply.bytes().await.is_err());
             }
@@ -1195,6 +1240,7 @@ mod tests {
             })
             .await;
             let relay = start_for_fixture(&upstream).await;
+            let _running = overlap::activate(&relay, "Y");
             if let Ok(reply) = post(&relay, &prompt(MODEL, true)).send().await {
                 assert!(reply.bytes().await.is_err());
             }
@@ -1222,6 +1268,7 @@ mod tests {
             let (upstream, mut received, fixture) =
                 mocked_upstream(move |_| json_response(StatusCode::OK, outside.clone())).await;
             let relay = start_for_fixture(&upstream).await;
+            let _running = overlap::activate(&relay, "Y");
             for _ in 0..2 {
                 let reply = post(&relay, &prompt(MODEL, false)).send().await.unwrap();
                 assert!(!reply.status().is_success());
@@ -1327,6 +1374,7 @@ mod tests {
         })
         .await;
         let relay = start_for_fixture(&upstream).await;
+        let _running = overlap::activate(&relay, "Y");
         let closed_exchange = relay.failed.clone();
         let address = reqwest::Url::parse(relay.base_url())
             .unwrap()

@@ -3,6 +3,7 @@
 pub(crate) mod input;
 pub(crate) mod preparation;
 mod selection;
+use super::service_config::goose_relay::Gate;
 use super::{
     manager::ManagedConnection,
     model_guard::Snapshot,
@@ -63,18 +64,16 @@ pub(super) struct Launch {
     confirm: bool,
     prepared: Option<Arc<Prepared>>,
     text: Mutex<TextEvidence>,
-    relay_failure: std::sync::OnceLock<Arc<AtomicBool>>,
+    pub(super) relay: std::sync::OnceLock<Arc<Gate>>,
 }
 
 impl Launch {
-    pub(super) fn watch_relay(&self, failure: Arc<AtomicBool>) -> Result<(), String> {
-        self.relay_failure.set(failure).map_err(|_| CHANGED.into())
+    pub(super) fn watch_relay(&self, gate: Arc<Gate>) -> Result<(), String> {
+        self.relay.set(gate).map_err(|_| CHANGED.into())
     }
 
     pub(super) fn needs_reconnect(&self) -> bool {
-        self.relay_failure
-            .get()
-            .is_some_and(|failed| failed.load(Ordering::Acquire))
+        self.relay.get().is_some_and(|gate| gate.failed())
     }
 
     pub(super) fn display(&self) -> DisplayBinding {
@@ -226,7 +225,7 @@ pub(super) fn before_launch(
         source: review.display,
         prepared,
         text: Default::default(),
-        relay_failure: Default::default(),
+        relay: Default::default(),
     }))
 }
 

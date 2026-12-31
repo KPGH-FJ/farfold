@@ -1,4 +1,30 @@
+use super::super::access::Turn;
 use super::*;
+use crate::compute::{
+    policy::Access,
+    resources::{self, tests::Fixture},
+};
+
+fn issue(gate: &Arc<Gate>, f: &Fixture, service: &str, intent: &str) -> Turn {
+    let permit = f.permit("opencode", service, false, intent).unwrap();
+    let (identity, revision) = f.launch(service);
+    resources::with_permit(&f.store, &permit, &identity, &revision, || Ok::<_, ()>(()))
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    gate.start(&permit).unwrap()
+}
+
+pub(super) fn activate(relay: &Relay, service: &str) -> (Turn, Fixture, Arc<Gate>) {
+    let f = Fixture::new();
+    let chosen = f.get("opencode", service);
+    f.grant("opencode", service, Access::Manual);
+    let gate = relay
+        .observe_denial(&f.store, service, &chosen.service_revision)
+        .unwrap();
+    let turn = issue(&gate, &f, service, "first");
+    (turn, f, gate)
+}
 
 #[tokio::test]
 async fn identical_input_is_not_reoffered_while_the_original_stream_remains_open() {
@@ -31,6 +57,7 @@ async fn identical_input_is_not_reoffered_while_the_original_stream_remains_open
     })
     .await;
     let relay = start_for_fixture(&upstream).await;
+    let _running = activate(&relay, "Y");
     let mut original = post(&relay, &prompt(MODEL, true)).send().await.unwrap();
     assert!(original.chunk().await.unwrap().is_some());
     assert!(seen.try_recv().is_ok());
@@ -74,6 +101,7 @@ async fn a_completed_responses_envelope_without_answer_text_stops_the_next_post(
         )
         .await
         .unwrap();
+        let _running = activate(&relay, "X");
         let send = || {
             client(false)
                 .unwrap()
@@ -123,4 +151,179 @@ fn completed_is_not_output_and_opaque_reasoning_is_not_an_answer() {
         event_complete(completed, WireApi::Responses, &mut output),
         Some(true)
     );
+}
+
+#[tokio::test]
+async fn an_open_connection_alone_cannot_start_an_inference() {
+    let (upstream, mut seen, fixture) = mocked_upstream(|_| {
+        json_response(
+            StatusCode::OK,
+            json!({"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}),
+        )
+    })
+    .await;
+    let relay = start_for_fixture(&upstream).await;
+    let f = crate::compute::resources::tests::Fixture::new();
+    let chosen = f.get("opencode", "Y");
+    let _active = relay
+        .observe_denial(&f.store, "Y", &chosen.service_revision)
+        .unwrap();
+    for streaming in [false, true] {
+        let reply = post(&relay, &prompt(MODEL, streaming))
+            .send()
+            .await
+            .unwrap();
+        assert!(reply.status().is_client_error());
+        assert!(seen.try_recv().is_err());
+    }
+    fixture.abort();
+}
+
+fn successful_chat(_: &Observation) -> Response<RelayBody> {
+    json_response(
+        StatusCode::OK,
+        json!({"choices":[{"message":{"content":"ok"},"finish_reason":"stop"}]}),
+    )
+}
+
+#[tokio::test]
+async fn cancelled_or_finished_turns_cannot_keep_spending_after_reuse() {
+    let (upstream, mut seen, fixture) = mocked_upstream(successful_chat).await;
+    let relay = start_for_fixture(&upstream).await;
+    let (original, f, gate) = activate(&relay, "Y");
+    let send = || post(&relay, &prompt(MODEL, false)).send();
+    gate.stop();
+    assert_eq!(send().await.unwrap().status(), StatusCode::FORBIDDEN);
+    let next = issue(&gate, &f, "Y", "next");
+    drop(original);
+    assert_eq!(send().await.unwrap().status(), StatusCode::OK);
+    assert!(seen.try_recv().is_ok());
+    assert!(next.finish());
+    assert_eq!(send().await.unwrap().status(), StatusCode::FORBIDDEN);
+    let no_traffic = issue(&gate, &f, "Y", "pretend");
+    assert!(!no_traffic.finish());
+    assert!(seen.try_recv().is_err());
+    fixture.abort();
+}
+
+#[tokio::test]
+async fn changing_grants_or_cost_rules_stops_follow_on_posts() {
+    use crate::compute::policy::Rule;
+    for change in ["revoke", "pause", "external", "pay"] {
+        let (upstream, mut seen, fixture) = mocked_upstream(successful_chat).await;
+        let relay = start_for_fixture(&upstream).await;
+        let (turn, f, _gate) = activate(&relay, "Y");
+        let send = || post(&relay, &prompt(MODEL, false)).send();
+        assert_eq!(send().await.unwrap().status(), StatusCode::OK);
+        assert!(seen.try_recv().is_ok());
+        match change {
+            "revoke" => f.grant("opencode", "Y", Access::Revoked),
+            "pause" => f.pause("Y", true),
+            "external" => f.global(Rule::Allow, Rule::Deny),
+            _ => f.global(Rule::Deny, Rule::Allow),
+        }
+        assert_eq!(
+            send().await.unwrap().status(),
+            StatusCode::FORBIDDEN,
+            "{change}"
+        );
+        if change == "revoke" {
+            f.grant("opencode", "Y", Access::Manual);
+            assert_eq!(send().await.unwrap().status(), StatusCode::FORBIDDEN);
+        }
+        assert!(seen.try_recv().is_err());
+        drop(turn);
+        fixture.abort();
+    }
+}
+
+// The 100 response proves that the first connection has already entered
+// dispatch and is waiting for its body. Do not rely on a scheduler delay.
+#[tokio::test]
+async fn a_slow_body_cannot_borrow_the_next_turn() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (upstream, mut seen, fixture) = mocked_upstream(successful_chat).await;
+    let relay = start_for_fixture(&upstream).await;
+    let (first, f, gate) = activate(&relay, "Y");
+    let addr = reqwest::Url::parse(relay.base_url())
+        .unwrap()
+        .socket_addrs(|| None)
+        .unwrap()[0];
+    let mut client = tokio::net::TcpStream::connect(addr).await.unwrap();
+    let body = prompt(MODEL, false).to_string();
+    let header = format!(
+        "POST /v1/chat/completions HTTP/1.1\r\nHost: {addr}\r\nAuthorization: Bearer {}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nExpect: 100-continue\r\n\r\n",
+        relay.token(),
+        body.len()
+    );
+    client.write_all(header.as_bytes()).await.unwrap();
+    let mut ack = *b"HTTP/1.1 100 Continue\r\n\r\n";
+    ack.fill(0);
+    timeout(Duration::from_secs(3), client.read_exact(&mut ack))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(&ack, b"HTTP/1.1 100 Continue\r\n\r\n");
+    drop(first);
+    let second = issue(&gate, &f, "Y", "second");
+    client.write_all(body.as_bytes()).await.unwrap();
+    let mut result = Vec::new();
+    timeout(Duration::from_secs(3), client.read_to_end(&mut result))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(result.starts_with(b"HTTP/1.1 403 "));
+    assert!(seen.try_recv().is_err());
+    assert_eq!(
+        post(&relay, &prompt(MODEL, false))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::OK
+    );
+    assert!(second.finish());
+    assert!(seen.try_recv().is_ok());
+    assert!(seen.try_recv().is_err());
+    fixture.abort();
+}
+
+#[tokio::test]
+async fn the_last_held_unit_can_be_forwarded_once_without_another_charge() {
+    let (upstream, mut seen, fixture) = mocked_upstream(successful_chat).await;
+    let relay = start_for_fixture(&upstream).await;
+    let f = Fixture::new();
+    let mut fact = f.fact("opencode", "Y");
+    let time = fact.observed_at_ms;
+    fact.windows.push(crate::compute::quota::Limit {
+        pool: "team".into(),
+        window: "day".into(),
+        unit: "request".into(),
+        revision: 1,
+        observed_at_ms: time,
+        expires_at_ms: time + 60_000,
+        reset_at_ms: time + 120_000,
+        remaining: Some(1),
+        limit: None,
+        used: None,
+        reserve: 0,
+        bound: Some(1),
+        enforced: true,
+        reconciled: true,
+    });
+    let gate = relay
+        .observe_denial(&f.store, "Y", &fact.service_revision)
+        .unwrap();
+    resources::observe(&f.store, fact).unwrap();
+    f.grant("opencode", "Y", Access::Manual);
+    let turn = issue(&gate, &f, "Y", "last");
+    assert!(f.permit("opencode", "Y", false, "extra").is_err());
+    let send = || post(&relay, &prompt(MODEL, false)).send();
+    assert_eq!(send().await.unwrap().status(), StatusCode::OK);
+    assert_eq!(send().await.unwrap().status(), StatusCode::FORBIDDEN);
+    assert!(turn.finish());
+    assert!(seen.try_recv().is_ok());
+    assert!(seen.try_recv().is_err());
+    assert_eq!(f.get("opencode", "Y").quota[0].remaining, Some(0));
+    fixture.abort();
 }

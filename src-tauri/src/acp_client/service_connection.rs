@@ -479,19 +479,6 @@ impl AcpManager {
         } else {
             None
         };
-        if let Some(authority) = &resource {
-            let relay = prepared
-                .as_ref()
-                .and_then(|p| p.relay.as_ref())
-                .or_else(|| copilot.as_ref().map(|(_, launch)| &launch.relay));
-            if let Some(relay) = relay {
-                authority.watch_relay(relay.observe_denial(
-                    store,
-                    &authority.service_id,
-                    &authority.binding.revision,
-                )?)?;
-            }
-        }
         let key = ConnectionKey {
             agent_id: current.id.clone(),
             cwd: cwd.to_path_buf(),
