@@ -255,6 +255,7 @@ pub(in crate::acp_client) fn launch(row: &AgentRow) -> Result<Launch> {
         .tempdir_in(&tmp.path)
         .map_err(|_| Code::CwdUnavailable)?;
     private_directory(scratch.path())?;
+    isolation::check_support(native.path(), &original, scratch.path())?;
     let mut command = Command::new(
         crate::windows_process::helper_executable().map_err(|_| Code::EntryUnverified)?,
     );
@@ -315,7 +316,14 @@ pub(crate) fn helper_if_requested() -> Option<i32> {
             if mode == HISTORY {
                 history(first, second).is_ok()
             } else {
-                isolation::probe(first, second).is_ok()
+                use std::io::Write;
+                isolation::probe(first, second).is_ok_and(|digest| {
+                    let mut output = std::io::stdout().lock();
+                    output
+                        .write_all(digest.as_bytes())
+                        .and_then(|_| output.flush())
+                        .is_ok()
+                })
             }
         }
         _ => false,

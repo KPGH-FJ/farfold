@@ -1,6 +1,7 @@
 //! Narrow Windows equivalent of the offline account probe. No firewall,
 //! package ACL, elevation, profile provisioning or non-isolated fallback.
 use super::*;
+use crate::acp_client::codex_daily::account_probe;
 use mxc_sdk::v1::{self, policy::*};
 
 fn text(path: &Path) -> Result<String> {
@@ -164,7 +165,44 @@ fn request(
     Ok(request)
 }
 
-pub(super) fn probe(native: &Path, home: &Path) -> Result<()> {
+// A listed backend is insufficient: the OS build has to support this
+// particular policy, including any denied paths. Probe without starting a
+// process. Check again in the helper, before handing over the account.
+fn supported(request: &v1::ContainerRequest) -> Result<()> {
+    let probe = v1::probe(Some(request)).map_err(|_| Code::PlatformUnsupported)?;
+    if probe.tier != Some("base-container")
+        || probe.needs_dacl_augmentation != Some(false)
+        || probe.error.is_some()
+        || !probe.warnings.is_empty()
+    {
+        return Err(Code::PlatformUnsupported.into());
+    }
+    Ok(())
+}
+
+pub(super) fn check_support(native: &Path, original: &Original, scratch: &Path) -> Result<()> {
+    supported(&policy(native, original, scratch)?)
+}
+
+fn exchange(process: &mut v1::MxcProcess) -> Result<String> {
+    let writer = process.take_stdin().ok_or(Code::QueryFailed)?;
+    let reader = process.take_stdout().ok_or(Code::QueryFailed)?;
+    let errors = process.take_stderr().ok_or(Code::QueryFailed)?;
+    // Wait with the container deadline while draining both pipes. The
+    // existing outer owner still governs the complete helper job on cancel.
+    std::thread::scope(|scope| {
+        let account = scope.spawn(move || account_probe::drive(reader, writer));
+        let diagnostics = scope.spawn(move || account_probe::discard_diagnostics(errors));
+        if !matches!(process.wait(), Ok(v1::WaitResult::Exited(0))) {
+            let _ = process.kill();
+            return Err(Code::QueryFailed.into());
+        }
+        diagnostics.join().map_err(|_| Code::QueryFailed)??;
+        account.join().map_err(|_| Code::QueryFailed)?
+    })
+}
+
+pub(super) fn probe(native: &Path, home: &Path) -> Result<String> {
     let native = program::native_file(native)?;
     let original = Original::capture(original(home)?)?;
     let cwd = std::env::current_dir().map_err(|_| Code::CwdUnavailable)?;
@@ -188,11 +226,12 @@ pub(super) fn probe(native: &Path, home: &Path) -> Result<()> {
         private_directory(&path)?;
     }
     let request = policy(Path::new(&native.path), &original, &cwd)?;
+    supported(&request)?;
     if !original.current() || native.verify().is_err() || scratch.verify().is_err() {
         return Err(Code::ConfigurationChanged.into());
     }
     let mut options = v1::SpawnExtendedOptions::default();
-    options.stdio = v1::SpawnStdio::Inherit;
+    options.stdio = v1::SpawnStdio::Pipes;
     options.telemetry = Some(v1::TelemetryConfig {
         enabled: Some(false),
     });
@@ -203,15 +242,18 @@ pub(super) fn probe(native: &Path, home: &Path) -> Result<()> {
         let _ = process.wait();
         return Err(Code::PlatformUnsupported.into());
     }
-    if !matches!(process.wait(), Ok(v1::WaitResult::Exited(0)))
-        || !process.warnings().is_empty()
+    let digest = exchange(&mut process).inspect_err(|_| {
+        let _ = process.kill();
+        let _ = process.wait();
+    })?;
+    if !process.warnings().is_empty()
         || !original.current()
         || native.verify().is_err()
         || scratch.verify().is_err()
     {
         return Err(Code::ConfigurationChanged.into());
     }
-    Ok(())
+    Ok(digest)
 }
 
 #[cfg(test)]

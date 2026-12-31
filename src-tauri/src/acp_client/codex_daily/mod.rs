@@ -1,6 +1,8 @@
 //! Official account verification and work in a separately signed-in Codex profile.
 #[cfg(any(target_os = "macos", windows))]
 mod account;
+#[cfg(any(windows, test))]
+pub(in crate::acp_client) mod account_probe;
 #[cfg(target_os = "macos")]
 mod owner;
 #[cfg(target_os = "macos")]

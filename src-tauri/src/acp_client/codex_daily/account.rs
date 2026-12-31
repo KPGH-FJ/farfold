@@ -1,6 +1,9 @@
 //! One offline comparison against the original official account per connection.
+#[cfg(target_os = "macos")]
 use super::wire;
-use crate::acp_client::extension_inventory::{launch, output, process};
+#[cfg(target_os = "macos")]
+use crate::acp_client::extension_inventory::output;
+use crate::acp_client::extension_inventory::{launch, process};
 use crate::acp_client::official_preflight::offline;
 use crate::meta_store::{AgentRow, MetaStore};
 use std::path::Path;
@@ -79,18 +82,31 @@ pub(in crate::acp_client) async fn checked_work_account(
             let _ = error;
             ACCOUNT
         })?;
-        let identity = exchange(
-            original.command.take().ok_or(ACCOUNT)?,
+        let command = original.command.take().ok_or(ACCOUNT)?;
+        #[cfg(target_os = "macos")]
+        let fingerprint = exchange(
+            command,
             &admission,
             wire::Exchange::account().map_err(|_| ACCOUNT)?,
             wire::Exchange::finish_account,
         )
-        .map_err(|_| ACCOUNT)?;
+        .map_err(|_| ACCOUNT)?
+        .fingerprint();
+        #[cfg(windows)]
+        let fingerprint = {
+            // The helper keeps the protocol private. It cannot consume a
+            // caller-supplied method or return the underlying session list.
+            let mut output =
+                process::run_owned(command, &admission, None, 64).map_err(|_| ACCOUNT)?;
+            let digest = super::account_probe::receipt(&output);
+            output.fill(0);
+            digest.map_err(|_| ACCOUNT)?
+        };
         attempt.check()?;
         if !original.unchanged() {
             return Err(ACCOUNT.into());
         }
-        Ok(identity.fingerprint())
+        Ok(fingerprint)
     })
     .await
     .map_err(|_| ACCOUNT.to_owned())?
@@ -119,6 +135,7 @@ impl process::Control for Admission {
     fn pending_cleanup(&self) {}
 }
 
+#[cfg(target_os = "macos")]
 pub(super) fn exchange<T>(
     command: std::process::Command,
     admission: &Admission,
