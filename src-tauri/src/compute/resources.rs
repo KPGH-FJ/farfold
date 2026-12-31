@@ -98,6 +98,7 @@ struct Transport {
     expires_at_ms: u64,
     text_workspace: Option<PathBuf>,
     last_text_ms: u64,
+    last_inference: Option<InferenceCost>,
     equivalence: Option<String>,
 }
 
@@ -109,6 +110,7 @@ impl Transport {
             expires_at_ms,
             text_workspace: None,
             last_text_ms: 0,
+            last_inference: None,
             equivalence: None,
         }
     }
@@ -607,6 +609,60 @@ pub(crate) fn retire_settings(
         }
         Ok(())
     })
+}
+
+// One current reading per verified connection setting, without any task
+// identifier or history. Never add it to cumulative usage or settle a hold.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct InferenceCost {
+    pub usd_ticks: String,
+    pub observed_at_ms: u64,
+}
+
+impl Evidence {
+    pub(super) fn last_inference(&self, now: u64) -> Option<InferenceCost> {
+        let proof = self.transport.as_ref().filter(|t| t.current(now))?;
+        proof
+            .last_inference
+            .clone()
+            .filter(|charge| charge.observed_at_ms <= now)
+    }
+}
+
+pub(crate) fn inference_charge(store: &MetaStore, permit: &Permit, ticks: u64) {
+    if !permit.owner.ptr_eq(&store.resource_lifetime()) || !permit.consumed.load(Ordering::Acquire)
+    {
+        return;
+    }
+    let _ = live(store, |state| {
+        let time = now()?;
+        let Some(source) = state.sources.get_mut(&permit.path_id) else {
+            return Ok(());
+        };
+        if source.workspace_only
+            || Some(&source.source_id) != permit.source_id.as_ref()
+            || source.service_revision != permit.service_revision
+            || time < source.observed_at_ms
+            || time >= source.expires_at_ms
+        {
+            return Ok(());
+        }
+        if let Some(proof) = source.transport.as_mut()
+            && proof.current(time)
+            && permit.matches_settings(Some(&proof.settings))
+            && proof
+                .last_inference
+                .as_ref()
+                .is_none_or(|prior| prior.observed_at_ms <= time)
+        {
+            proof.last_inference = Some(InferenceCost {
+                usd_ticks: ticks.to_string(),
+                observed_at_ms: time,
+            });
+        }
+        Ok(())
+    });
 }
 
 /// A successful reply proves only the text transport just observed, under

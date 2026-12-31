@@ -254,3 +254,29 @@ fn usage_only_refresh_keeps_inflight_holds_but_requires_a_fresh_preparation() {
     assert!(f.commit(&f.permit(AGENT_A, "X", false, "waiting").unwrap(), "X"));
     assert_eq!(f.get(AGENT_A, "X").quota[0].remaining, Some(4));
 }
+
+#[test]
+fn a_single_service_charge_cannot_grant_access_change_a_balance_or_cross_a_regrant() {
+    let f = Fixture::new();
+    observe(&f.store, reading(&f, 0)).unwrap();
+    confirm(&f, "original").unwrap();
+    let permit = f.permit(AGENT_A, "X", false, "one").unwrap();
+    inference_charge(&f.store, &permit, 10);
+    assert!(f.get(AGENT_A, "X").last_inference.is_none());
+    assert!(f.commit(&permit, "X"));
+    inference_charge(&f.store, &permit, 37756000);
+    let a = f.get(AGENT_A, "X");
+    assert_eq!(a.last_inference.as_ref().unwrap().usd_ticks, "37756000");
+    assert_eq!(a.usage.unwrap().minor, 500);
+    assert!(!a.text_confirmed && a.maximum.is_none() && !a.automatic_eligible);
+    assert!(f.get(AGENT_B, "X").last_inference.is_none());
+    assert!(f.get(AGENT_A, "Y").last_inference.is_none());
+    inference_charge(&f.store, &permit, u64::MAX);
+    let latest = serde_json::to_value(f.get(AGENT_A, "X")).unwrap();
+    assert_eq!(latest["lastInference"]["usdTicks"], u64::MAX.to_string());
+    f.grant(AGENT_A, "X", Access::Revoked);
+    f.grant(AGENT_A, "X", Access::Manual);
+    confirm(&f, "original").unwrap();
+    inference_charge(&f.store, &permit, 0);
+    assert!(f.get(AGENT_A, "X").last_inference.is_none());
+}

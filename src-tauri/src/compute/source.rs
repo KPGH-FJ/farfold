@@ -64,20 +64,59 @@ pub(crate) fn fixed_model(endpoint: &str, model: &str) -> bool {
 }
 
 pub(crate) fn allows_body(upstream: &reqwest::Url, model: &str, body: &serde_json::Value) -> bool {
-    for base in [openrouter::BASE, grok::BASE] {
-        if matches!(
+    // The local Agent may describe callable functions. Hosted search,
+    // inference fanout or a different service tier need separate approval.
+    // Apply this even on compatible servers without a usage endpoint.
+    if !body.is_object()
+        || body.get("model").is_some_and(|value| value != model)
+        || body.get("n").is_some_and(|n| n.as_u64() != Some(1))
+        || body.get("tools").is_some_and(|tools| {
+            tools.as_array().is_none_or(|list| {
+                list.iter()
+                    .any(|tool| tool["type"] != "function" || !tool["function"].is_object())
+            })
+        })
+        || body.get("tool_choice").is_some_and(|choice| {
+            !(matches!(choice.as_str(), Some("auto" | "none" | "required"))
+                || (choice["type"] == "function" && choice["function"].is_object()))
+        })
+        || [
+            "service_tier",
+            "best_of",
+            "provider",
+            "preset",
+            "route",
+            "models",
+            "transforms",
+            "plugins",
+            "web_search_options",
+            "search_parameters",
+            "auto_router",
+            "user_routing",
+            "modalities",
+            "collections",
+            "mcp",
+            "web_search",
+            "enable_search",
+        ]
+        .iter()
+        .any(|name| body.get(name).is_some())
+    {
+        return false;
+    }
+    [openrouter::BASE, grok::BASE].into_iter().all(|base| {
+        !matches!(
             upstream.as_str().strip_prefix(base),
             Some("/chat/completions" | "/responses" | "/messages")
-        ) {
-            return fixed_model(base, model)
-                && match base {
-                    openrouter::BASE => openrouter::fixed_request(body),
-                    grok::BASE => grok::fixed_request(body),
-                    _ => false,
-                };
-        }
-    }
-    true
+        ) || fixed_model(base, model)
+    })
+}
+
+pub(crate) fn grok_inference(url: &reqwest::Url) -> bool {
+    matches!(
+        url.as_str().strip_prefix(grok::BASE),
+        Some("/chat/completions" | "/responses")
+    )
 }
 
 // Do not let two reads of a shared account overtake each other. A second

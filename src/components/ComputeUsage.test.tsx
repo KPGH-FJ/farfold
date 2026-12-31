@@ -82,3 +82,27 @@ it("reports when a team was checked without inventing usage or a spending limit"
   team.sourceExpiresAtMs = now;
   expect(display()).not.toContain(S.observed);
 });
+
+it("keeps a precise charge separate from team totals and unknown balance", () => {
+  const now = Date.now();
+  const entry = path("A", "X");
+  entry.source = "Grok · a4a15498";
+  entry.verification = { provider: "Grok" };
+  entry.sourceObservedAtMs = now - 1000;
+  entry.sourceExpiresAtMs = now + 120000;
+  entry.lastInference = { usdTicks: "37756000", observedAtMs: now };
+  const display = () => JSON.stringify(ComputeUsage({ path: entry }));
+  expect(display()).toContain("USD 0.0037756");
+  expect(display()).toContain(S.individualCharge);
+  expect(usageSummary([entry])).toBe(S.usageUnknown);
+  entry.lastInference.usdTicks = "18446744073709551615";
+  expect(display()).toContain("USD 1844674407.3709551615");
+  for (const raw of ["", "-1", "10.5", "00", "18446744073709551616"]) {
+    entry.lastInference.usdTicks = raw;
+    expect(display()).not.toContain("USD");
+  }
+  entry.lastInference.usdTicks = "0";
+  expect(display()).toContain("USD 0.00");
+  entry.sourceExpiresAtMs = now;
+  expect(display()).not.toContain("USD");
+});

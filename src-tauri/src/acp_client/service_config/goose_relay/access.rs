@@ -10,7 +10,7 @@ pub(in crate::acp_client) struct Gate {
 }
 
 pub(super) struct Issued {
-    permit: Permit,
+    pub(super) permit: Permit,
     forwarded: AtomicBool,
     pub(super) completed: AtomicBool,
 }

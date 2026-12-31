@@ -4,7 +4,6 @@
 use super::{Read, ReadError, Report, ResourcePath, UNVERIFIED};
 use crate::{compute::resources::SourceFact, credentials::digest};
 use serde::Deserialize;
-use serde_json::Value;
 
 pub(super) const BASE: &str = "https://api.grok.com/v1";
 pub(super) const ENDPOINT: &str = "https://api.grok.com/v1/api-key";
@@ -19,25 +18,6 @@ pub(super) fn fixed_model(model: &str) -> bool {
                 || ["auto", "router", "latest"]
                     .iter()
                     .any(|word| s.eq_ignore_ascii_case(word))
-        })
-}
-
-pub(super) fn fixed_request(body: &Value) -> bool {
-    [
-        "service_tier",
-        "search_parameters",
-        "web_search_options",
-        "models",
-        "plugins",
-        "collections",
-        "mcp",
-    ]
-    .iter()
-    .all(|key| body.get(key).is_none())
-        && body.get("tools").is_none_or(|tools| {
-            tools
-                .as_array()
-                .is_some_and(|tools| tools.iter().all(|tool| tool["type"] == "function"))
         })
 }
 

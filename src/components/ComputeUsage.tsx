@@ -24,6 +24,37 @@ function money(value: number | null, currency: string) {
   return "USD " + digits.slice(0, -2) + "." + digits.slice(-2);
 }
 
+// A single response is reported in tenths of a billionth of a dollar.
+// Keep its decimal precision and never include it in account totals.
+function inferenceCost(path: ComputePath) {
+  const receipt = path.lastInference;
+  if (
+    !hasVerifiedSource(path) ||
+    path.verification?.provider !== "Grok" ||
+    !receipt ||
+    typeof receipt.usdTicks !== "string" ||
+    !/^(?:0|[1-9][0-9]{0,19})$/.test(receipt.usdTicks) ||
+    (receipt.usdTicks.length === 20 &&
+      receipt.usdTicks > "18446744073709551615") ||
+    receipt.observedAtMs > Date.now()
+  )
+    return null;
+  const when = observed(receipt.observedAtMs);
+  if (!when) return null;
+  const digits = receipt.usdTicks.padStart(11, "0");
+  const amount =
+    digits.slice(0, -10) +
+    "." +
+    digits.slice(-10).replace(/0+$/, "").padEnd(2, "0");
+  return (
+    <p>
+      {S.lastInference} · {"USD " + amount} · {when}
+      <br />
+      {S.individualCharge}
+    </p>
+  );
+}
+
 function usageSource(path: ComputePath) {
   if (hasVerifiedSource(path)) return path.source;
   return hasWorkspaceReading(path) ? path.billingWorkspace : undefined;
@@ -84,6 +115,7 @@ export function ComputeUsage({ path }: { path: ComputePath }) {
           {checked ? " · " + S.observed + " " + checked : ""}
         </p>
       )}
+      {inferenceCost(path)}
       {quota.length ? (
         quota.map((window, index) => {
           const checked = observed(window.observedAtMs);

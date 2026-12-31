@@ -43,6 +43,7 @@ const START_ERROR: &str = "无法准备所选 API 服务，请检查配置后重
 type RelayBody = UnsyncBoxBody<Bytes, io::Error>;
 
 mod access;
+mod receipt;
 pub(in crate::acp_client) use access::Gate;
 
 struct Denial {
@@ -304,6 +305,7 @@ struct Forward {
     active: ActiveInputs,
     input: String,
     issued: Arc<access::Issued>,
+    receipt: Option<(receipt::Receipt, crate::meta_store::MetaStore)>,
     complete: bool,
 }
 
@@ -320,13 +322,36 @@ impl Forward {
             failed: route.failed.clone(),
             active: route.active.clone(),
             input,
+            receipt: if crate::compute::source::grok_inference(&route.upstream) {
+                Some((
+                    receipt::Receipt::default(),
+                    route.denial.get()?.store.clone(),
+                ))
+            } else {
+                None
+            },
             issued,
             complete: false,
         })
     }
 
+    fn verify(&mut self, data: &[u8], wire: WireApi, event: bool) -> Option<()> {
+        if let Some((receipt, _)) = &mut self.receipt {
+            receipt.verify(data, wire, &self.issued.permit.model, event)?;
+        }
+        Some(())
+    }
+
     fn confirm(&mut self) {
         self.complete = true;
+        if let Some((receipt, store)) = &mut self.receipt {
+            if !receipt.matched() {
+                return;
+            }
+            if let Some(ticks) = receipt.charge() {
+                crate::compute::resources::inference_charge(store, &self.issued.permit, ticks);
+            }
+        }
         self.issued.completed.store(true, Ordering::Release);
     }
 }
@@ -366,12 +391,13 @@ async fn inference(
         Ok(Err(_)) => return error(StatusCode::BAD_REQUEST, "无法读取模型请求"),
         Err(_) => return error(StatusCode::REQUEST_TIMEOUT, "读取模型请求超时"),
     };
-    let Ok(body) = serde_json::from_slice::<Value>(&input) else {
+    let Ok(mut body) = serde_json::from_slice::<Value>(&input) else {
         return error(StatusCode::BAD_REQUEST, "模型请求格式无效");
     };
     if body.get("model").and_then(Value::as_str) != Some(route.model.as_str())
         || body.get("models").is_some()
         || !crate::compute::source::allows_body(&route.upstream, &route.model, &body)
+        || !receipt::include_usage(&route.upstream, &mut body)
         || !match route.wire_api {
             WireApi::ChatCompletions => body.get("messages").and_then(Value::as_array).is_some(),
             WireApi::Responses => responses_text_body(&body),
@@ -457,7 +483,7 @@ async fn inference(
             stream(response, route.wire_api, forward),
         );
     }
-    let result = non_streaming(response, route.wire_api).await;
+    let result = non_streaming(response, route.wire_api, &mut forward).await;
     if result.status().is_success() {
         forward.confirm();
     }
@@ -550,9 +576,15 @@ impl Sse {
                 let bytes: Vec<_> = self.pending.drain(..end).collect();
                 self.cursor = 0;
                 self.line_start = 0;
-                if event_complete(&bytes, self.wire_api, &mut self.output)
-                    .ok_or_else(response_interrupted)?
-                {
+                let complete = inspect_event(
+                    &bytes,
+                    self.wire_api,
+                    &mut self.output,
+                    Some(&mut self.forward),
+                )
+                .ok_or_else(response_interrupted)?;
+                // Usage may follow the last choice in its own SSE frame.
+                if complete || self.forward.complete {
                     self.forward.confirm();
                 }
                 return Ok(Some(Bytes::from(bytes)));
@@ -646,7 +678,12 @@ fn chat_choices(value: &Value) -> Option<&[Value]> {
 }
 
 // Some clients stop reading immediately at the terminal event.
-fn event_complete(bytes: &[u8], wire_api: WireApi, output: &mut bool) -> Option<bool> {
+fn inspect_event(
+    bytes: &[u8],
+    wire_api: WireApi,
+    output: &mut bool,
+    forward: Option<&mut Forward>,
+) -> Option<bool> {
     let Ok(text) = std::str::from_utf8(bytes) else {
         return None;
     };
@@ -680,6 +717,9 @@ fn event_complete(bytes: &[u8], wire_api: WireApi, output: &mut bool) -> Option<
         } else {
             Some(false)
         };
+    }
+    if let Some(forward) = forward {
+        forward.verify(data.as_bytes(), wire_api, true)?;
     }
     let value = serde_json::from_str::<Value>(data).ok()?;
     if !usable_json(&value) {
@@ -755,7 +795,11 @@ fn response_interrupted() -> io::Error {
     io::Error::other("无法继续读取模型服务的响应")
 }
 
-async fn non_streaming(mut response: reqwest::Response, wire_api: WireApi) -> Response<RelayBody> {
+async fn non_streaming(
+    mut response: reqwest::Response,
+    wire_api: WireApi,
+    forward: &mut Forward,
+) -> Response<RelayBody> {
     let mut body = Vec::new();
     loop {
         match response.chunk().await {
@@ -769,6 +813,7 @@ async fn non_streaming(mut response: reqwest::Response, wire_api: WireApi) -> Re
     match serde_json::from_slice::<Value>(&body) {
         Ok(value)
             if usable_json(&value)
+                && forward.verify(&body, wire_api, false).is_some()
                 && match wire_api {
                     WireApi::ChatCompletions => chat_choices(&value).is_some_and(|choices| {
                         choices.iter().any(|item| chat_output(&item["message"]))
@@ -853,6 +898,10 @@ mod tests {
     use super::*;
     use hyper::header::LOCATION;
     use tokio::sync::{mpsc, oneshot};
+
+    fn event_complete(bytes: &[u8], wire_api: WireApi, output: &mut bool) -> Option<bool> {
+        inspect_event(bytes, wire_api, output, None)
+    }
 
     fn usable_event(bytes: &[u8], wire_api: WireApi) -> bool {
         event_complete(bytes, wire_api, &mut true).is_some()

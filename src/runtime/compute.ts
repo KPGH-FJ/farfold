@@ -31,6 +31,7 @@ export interface ComputePath {
   sourceExpiresAtMs?: number;
   billingWorkspace?: string;
   verification?: { provider: string } | null;
+  lastInference?: { usdTicks: string; observedAtMs: number };
   usage?: {
     currency: string;
     minor: number;

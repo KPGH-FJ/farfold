@@ -985,3 +985,45 @@ fn incomplete_identity_does_not_hide_a_budget_or_a_restricted_key() {
 }
 
 pub(crate) mod team;
+
+#[test]
+fn approved_chat_tools_cannot_select_chargeable_server_work_or_more_generations() {
+    for base in [
+        "https://api.xiaomimimo.com/v1",
+        "https://openrouter.ai/api/v1",
+        "https://api.grok.com/v1",
+        "https://example.test/v1",
+    ] {
+        let to = reqwest::Url::parse(&format!("{base}/chat/completions")).unwrap();
+        let model = "selected";
+        assert!(allows_body(
+            &to,
+            model,
+            &json!({"model":model,"n":1,"tool_choice":"auto",
+                "tools":[{"type":"function","function":{"name":"read_file", "parameters":{"type":"object"}}}]
+            })
+        ));
+        for change in [
+            json!({"tools":[{"type":"web_search","force_search":true}]}),
+            json!({"tools":[{"type":"openrouter:web_search"}]}),
+            json!({"tools":[{"type":"function","function":{"name":"read_file"}},{"type":"code_interpreter"}]}),
+            json!({"tool_choice":{"type":"web_search"}}),
+            json!({"n":2}),
+            json!({"n":"1"}),
+            json!({"best_of":3}),
+            json!({"service_tier":"priority"}),
+            json!({"plugins":[{"id":"web"}]}),
+            json!({"web_search_options":{}}),
+            json!({"search_parameters":{}}),
+            json!({"models":["other"]}),
+            json!({"provider":{"allow_fallbacks":true}}),
+        ] {
+            let mut request = json!({"model":model,"messages":[]});
+            request
+                .as_object_mut()
+                .unwrap()
+                .extend(change.as_object().unwrap().clone());
+            assert!(!allows_body(&to, model, &request), "{base} {change}");
+        }
+    }
+}

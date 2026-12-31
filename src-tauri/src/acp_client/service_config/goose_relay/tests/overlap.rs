@@ -327,3 +327,34 @@ async fn the_last_held_unit_can_be_forwarded_once_without_another_charge() {
     assert_eq!(f.get("opencode", "Y").quota[0].remaining, Some(0));
     fixture.abort();
 }
+
+#[tokio::test]
+async fn hosted_extras_and_multiple_completions_never_reach_the_service() {
+    let (upstream, mut seen, fixture) = mocked_upstream(successful_chat).await;
+    let relay = start_for_fixture(&upstream).await;
+    let (turn, _fixture, _gate) = activate(&relay, "Y");
+    for (field, value) in [
+        ("tools", json!([{"type":"web_search","force_search":true}])),
+        ("tools", json!([{"type":"openrouter:web_search"}])),
+        ("n", json!(2)),
+        ("service_tier", json!("priority")),
+        ("best_of", json!(2)),
+    ] {
+        let mut request = prompt(MODEL, false);
+        request[field] = value;
+        assert_eq!(
+            post(&relay, &request).send().await.unwrap().status(),
+            StatusCode::BAD_REQUEST
+        );
+        assert!(seen.try_recv().is_err());
+    }
+    let mut request = prompt(MODEL, false);
+    request["tools"] = json!([{"type":"function","function":{"name":"approved"}}]);
+    assert_eq!(
+        post(&relay, &request).send().await.unwrap().status(),
+        StatusCode::OK
+    );
+    assert!(turn.finish());
+    assert!(seen.try_recv().is_ok());
+    fixture.abort();
+}

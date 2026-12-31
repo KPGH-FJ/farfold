@@ -56,6 +56,8 @@ export const STRINGS = {
     costSource: "费用来源",
     unknown: "尚未核实",
     usageUnknown: "用量未知",
+    lastInference: "最近一次已核实的模型调用",
+    individualCharge: "一条任务可能包含多次调用。",
     usageDetails: "分项用量",
     usage: "已用",
     remaining: "剩余",

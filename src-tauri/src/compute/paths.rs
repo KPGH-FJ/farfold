@@ -49,6 +49,8 @@ pub(crate) struct ResourcePath {
     pub verification: Option<Verification>,
     pub available: bool,
     pub usage: Option<Usage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) last_inference: Option<resources::InferenceCost>,
     pub quota: Vec<Balance>,
     #[serde(skip)]
     pub source_id: Option<String>,
@@ -222,6 +224,7 @@ fn collect(store: &MetaStore, data: &Path, workspace: Option<&Path>) -> Result<S
                         verification: verification(&service.endpoint, &service.api_type),
                         available: *installed && manual.allowed.is_ok(),
                         usage: known.and_then(|e| e.usage.clone()),
+                        last_inference: known.and_then(|e| e.last_inference(now)),
                         quota: known.map_or_else(Vec::new, |e| {
                             state.quota.balances(&e.billing, &e.windows, now)
                         }),

@@ -28,24 +28,6 @@ pub(super) fn fixed_model(model: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'/' | b'_' | b'.'))
 }
 
-pub(super) fn fixed_request(body: &Value) -> bool {
-    [
-        "service_tier",
-        "provider",
-        "preset",
-        "route",
-        "models",
-        "transforms",
-        "plugins",
-        "web_search_options",
-        "auto_router",
-        "user_routing",
-        "modalities",
-    ]
-    .iter()
-    .all(|name| body.get(name).is_none())
-}
-
 const MAX_AGE: u64 = 5 * 60 * 1000;
 const DAY: u64 = 86_400_000;
 const SAFE_INTEGER: u64 = (1 << 53) - 1;
