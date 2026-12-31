@@ -25,6 +25,40 @@ pub(in crate::acp_client) fn quote(path: &std::path::Path) -> Result<String> {
     serde_json::to_string(text).map_err(|_| Code::InvalidExecutablePath.into())
 }
 
+/// No override means the program bundled with the registered adapter.
+/// A parent process must not silently replace the choice in Program Manager.
+fn registered_program(env: &[(String, String)]) -> Result<Option<&std::path::Path>> {
+    let mut entries = env
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("CODEX_PATH"));
+    let Some((key, value)) = entries.next() else {
+        return Ok(None);
+    };
+    if entries.next().is_some()
+        || (!cfg!(windows) && key != "CODEX_PATH")
+        || value.trim().is_empty()
+    {
+        return Err(Code::EnvironmentUnavailable.into());
+    }
+    Ok(Some(std::path::Path::new(value)))
+}
+
+#[cfg(test)]
+#[test]
+fn a_program_selection_comes_only_from_one_registered_override() {
+    assert!(registered_program(&[]).unwrap().is_none());
+    let mut entries = vec![("CODEX_PATH".to_owned(), "chosen".to_owned())];
+    assert_eq!(
+        registered_program(&entries).unwrap(),
+        Some(std::path::Path::new("chosen"))
+    );
+    entries.push(("codex_path".into(), "other".into()));
+    assert!(registered_program(&entries).is_err());
+    entries[1].0 = "CODEX_PATH".into();
+    assert!(registered_program(&entries).is_err());
+    assert!(registered_program(&[("CODEX_PATH".into(), String::new())]).is_err());
+}
+
 const CHECK: &str = "app-server-readonly";
 
 #[derive(Debug, Serialize)]

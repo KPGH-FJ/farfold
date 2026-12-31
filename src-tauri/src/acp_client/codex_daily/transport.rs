@@ -91,6 +91,7 @@ impl Profile {
             && metadata.uid() == unsafe { libc::geteuid() }
             && metadata.mode() & 0o7777 == 0o700
             && self.identity.current()
+            && workspace::clean_profile(&self.root)
     }
 
     fn auth_file_present(&self) -> bool {
@@ -123,7 +124,7 @@ fn selection(row: &AgentRow, app_data: &Path) -> Result<Selection> {
     }
     let environment = offline::reviewed_environment(row)?;
     let original = offline::reviewed_original_home(&environment)?;
-    let program = offline::reviewed_program(row, &environment, &original)?;
+    let program = offline::reviewed_program(row, &original)?;
     let profile = Profile::open(app_data, &original)?;
     if program.path().starts_with(&profile.root) {
         return Err(Code::EntryUnverified.into());
@@ -434,6 +435,17 @@ mod tests {
         DirBuilder::new().mode(0o700).create(&path).unwrap();
         let profile = Profile::open(&base, &original).unwrap();
         assert!(!profile.auth_file_present());
+        for name in [".env", "environments.toml"] {
+            let config = path.join(name);
+            fs::write(&config, b"synthetic launch change").unwrap();
+            assert!(!profile.current(), "{name}");
+            assert!(Profile::open(&base, &original).is_err());
+            fs::remove_file(&config).unwrap();
+            symlink(other.path().join("missing"), &config).unwrap();
+            assert!(!profile.current());
+            fs::remove_file(&config).unwrap();
+            assert!(profile.current());
+        }
         let auth = path.join("auth.json");
         let other_auth = other.path().join("auth.json");
         fs::write(&other_auth, b"not credentials").unwrap();

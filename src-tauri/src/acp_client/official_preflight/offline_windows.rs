@@ -104,6 +104,10 @@ impl Original {
         if file_access::stamp(&id).ok().as_ref() != Some(&stamp) {
             return Err(Code::ConfigurationChanged.into());
         }
+        // The official reader uses a shared file lock too. Take it without
+        // waiting before the first byte, and keep it until the job has exited.
+        id.try_lock_shared()
+            .map_err(|_| Code::ConfigurationReadOnly)?;
         let hash = installation(&id).ok_or(Code::ConfigurationReadOnly)?;
         let original = Self {
             home,
@@ -135,6 +139,9 @@ impl Original {
 fn installation(file: &File) -> Option<[u8; 32]> {
     let mut buffer = [0u8; 65];
     let count = file.seek_read(&mut buffer, 0).ok()?;
+    if u64::try_from(count).ok()? != file.metadata().ok()?.len() {
+        return None;
+    }
     let bytes = &buffer[..count];
     let text = bytes
         .strip_suffix(b"\r\n")
@@ -342,6 +349,31 @@ mod tests {
             assert_eq!(read(), None);
             assert_eq!(fs::read_to_string(&path).unwrap(), bad);
         }
+    }
+
+    #[test]
+    fn original_id_cannot_be_read_during_repair_or_replaced_during_the_check() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let path = tmp.path().join("installation_id");
+        fs::write(
+            &path,
+            format!("{:08x}-{:04x}-{:04x}-{:04x}-{:012x}", 9, 2, 3, 4, 5),
+        )
+        .unwrap();
+        fs::write(tmp.path().join("auth.json"), b"synthetic").unwrap();
+        let open = || Original::capture(private_directory(tmp.path()).unwrap());
+        let peer = File::options().read(true).write(true).open(&path).unwrap();
+        peer.try_lock().unwrap();
+        assert!(open().is_err());
+        peer.unlock().unwrap();
+        let held = open().unwrap();
+        assert!(peer.try_lock().is_err());
+        peer.try_lock_shared().unwrap();
+        assert!(held.current());
+        assert!(fs::rename(&path, tmp.path().join("moved")).is_err());
+        peer.unlock().unwrap();
+        drop(held);
+        peer.try_lock().unwrap();
     }
 
     #[test]

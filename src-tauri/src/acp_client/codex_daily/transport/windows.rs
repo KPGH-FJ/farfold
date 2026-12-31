@@ -7,28 +7,48 @@ use crate::file_access::{self, PinnedPath};
 use crate::meta_store::AgentRow;
 use std::{
     collections::HashMap,
-    ffi::OsString,
+    ffi::{OsStr, OsString},
     path::{Path, PathBuf},
 };
 
+#[path = "windows_profile.rs"]
+mod windows_profile;
 #[path = "work_network.rs"]
 mod work_network;
 #[path = "workspace.rs"]
 mod workspace;
 pub(in crate::acp_client) use workspace::{WorkLaunch, launch_work};
 
+fn no_overrides(directory: &PinnedPath) -> bool {
+    [".env", "environments.toml"].iter().all(|name| {
+        file_access::metadata_child(directory.file(), OsStr::new(name)).is_ok_and(|v| v.is_none())
+    })
+}
+
 struct Profile {
     root: PathBuf,
     base: PinnedPath,
     directory: PinnedPath,
     original: PinnedPath,
+    // Hold the directory identities through process retirement. Files remain
+    // writable and replaceable by the official client (e.g. auth and SQLite).
+    children: Vec<PinnedPath>,
 }
 
 impl Profile {
     fn current(&self) -> bool {
         [&self.base, &self.directory, &self.original]
-            .iter()
+            .into_iter()
+            .chain(&self.children)
             .all(|pin| pin.verify().is_ok() && file_access::private_owner(pin.file()).is_ok())
+            && no_overrides(&self.directory)
+            && workspace::clean_profile(&self.root)
+    }
+
+    fn admit_children(&mut self) -> Result<()> {
+        self.children =
+            windows_profile::verify(&self.directory).ok_or(Code::ConfigurationReadOnly)?;
+        Ok(())
     }
 
     fn auth_file_present(&self) -> bool {
@@ -75,6 +95,7 @@ fn selection(row: &AgentRow, app_data: &Path) -> Result<Selection> {
         root,
         directory,
         original,
+        children: Vec::new(),
     };
     if !profile.current() {
         return Err(Code::ConfigurationChanged.into());

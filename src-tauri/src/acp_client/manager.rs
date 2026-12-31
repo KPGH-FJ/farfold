@@ -807,6 +807,9 @@ impl AcpManager {
 
         // The store, runtime and previous owner may all have awaited work
         // since the credential was read. Drop the private launch on change.
+        if let Some(launch) = work.take() {
+            work = Some(launch.before_start().await?);
+        }
         if let Some(resource) = resource {
             resource.before_start(store, registered, cwd, service.as_ref())?;
         }

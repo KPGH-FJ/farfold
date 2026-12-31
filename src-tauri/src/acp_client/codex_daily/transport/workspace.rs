@@ -14,6 +14,17 @@ use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+// The CLI reads .env during arg0 setup, before any protocol response.
+// Only proven absence is safe. Never open either file or follow a link.
+pub(super) fn clean_profile(profile: &Path) -> bool {
+    [".env", "environments.toml"].iter().all(|leaf| {
+        profile
+            .join(leaf)
+            .symlink_metadata()
+            .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+    })
+}
+
 pub(in crate::acp_client) struct WorkLaunch {
     command: Option<Command>,
     identity: LaunchIdentity,
@@ -58,11 +69,18 @@ impl WorkLaunch {
         self.identity.current()
     }
 
-    pub(in crate::acp_client) fn enable_network(&self) -> Result<()> {
-        if !self.current() {
+    pub(in crate::acp_client) fn enable_network(&mut self) -> Result<()> {
+        #[cfg(windows)]
+        self.identity.profile.admit_children()?;
+        if !self.current() || !self.identity.profile.auth_file_present() {
             return Err(Code::ConfigurationChanged.into());
         }
-        self.network.enable()
+        self.network.enable()?;
+        if !self.current() || !self.identity.profile.auth_file_present() {
+            self.close_network();
+            return Err(Code::ConfigurationChanged.into());
+        }
+        Ok(())
     }
 
     pub(in crate::acp_client) fn close_network(&self) {
@@ -116,12 +134,7 @@ pub(in crate::acp_client) fn launch_work(
     if !disjoint(&cwd, app_data) || !disjoint(&cwd, &original) {
         return Err(Code::CwdUnavailable.into());
     }
-    if !profile
-        .root
-        .join("environments.toml")
-        .symlink_metadata()
-        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-    {
+    if !profile.current() {
         return Err(Code::ConfigurationChanged.into());
     }
     let workspace = Directory::open(cwd.to_str().ok_or(Code::CwdUnavailable)?)?;

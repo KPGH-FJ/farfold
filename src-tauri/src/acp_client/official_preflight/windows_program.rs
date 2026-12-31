@@ -148,17 +148,15 @@ impl ReviewedProgram {
         if node.file_name() != Some(OsStr::new("node.exe")) {
             return Err(Code::EntryUnverified.into());
         }
-        let mut override_path = std::env::var_os("CODEX_PATH");
-        for (key, value) in &row.env {
-            if key.eq_ignore_ascii_case("CODEX_PATH") {
-                override_path = Some(value.into());
-            } else if !key.eq_ignore_ascii_case("CODEX_HOME") {
-                return Err(Code::EnvironmentUnavailable.into());
-            }
+        let override_path = super::super::registered_program(&row.env)?;
+        if row.env.iter().any(|(key, _)| {
+            !key.eq_ignore_ascii_case("CODEX_PATH") && !key.eq_ignore_ascii_case("CODEX_HOME")
+        }) {
+            return Err(Code::EnvironmentUnavailable.into());
         }
         let entry_pin = program_file(&entry)?;
         let native = match override_path {
-            Some(value) => ordinary(Path::new(&value))?,
+            Some(value) => ordinary(value)?,
             None => resolve(&entry)?,
         };
         let result = Self {

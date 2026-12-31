@@ -33,6 +33,19 @@ pub(super) struct Launch {
 }
 
 impl Launch {
+    // Check again only after the manager has waited for any previous owner,
+    // immediately before connection admission. Keep directory IO off the UI.
+    pub(super) async fn before_start(mut self) -> Result<Self, String> {
+        tauri::async_runtime::spawn_blocking(move || {
+            self._native
+                .enable_network()
+                .map_err(|error| launch_failure("work_network", error.code))?;
+            Ok(self)
+        })
+        .await
+        .map_err(|_| UNCONFIRMED)?
+    }
+
     pub(super) fn close_network(&self) {
         self._native.close_network();
     }
@@ -190,14 +203,6 @@ pub(super) async fn connect(
         if !native.current() || native.cwd() != expected {
             return Err(UNCONFIRMED.into());
         }
-        let native = tauri::async_runtime::spawn_blocking(move || {
-            native
-                .enable_network()
-                .map_err(|error| launch_failure("work_network", error.code))?;
-            Ok::<_, String>(native)
-        })
-        .await
-        .map_err(|_| UNCONFIRMED)??;
         let work = Launch {
             command: program,
             args,
