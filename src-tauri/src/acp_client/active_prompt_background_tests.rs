@@ -24,7 +24,7 @@ for line in sys.stdin:
  elif method=="session/new": send(id=m["id"],result=dict(sessionId=sid))
  elif method=="session/prompt":
   first=not (root/"sent").exists()
-  with (root/"sent").open("a") as f: f.write("sent\n")
+  with (root/"sent").open("ab") as f: f.write(b"sent\n")
   if first:
    update("tool_call",toolCallId="cmd",title="Synthetic",kind="execute",status="in_progress")
    update("tool_call_update",toolCallId="cmd",status="completed")
