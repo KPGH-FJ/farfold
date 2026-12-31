@@ -1,6 +1,10 @@
 import { useEffect, useRef, useState } from "react";
 import { AuthElicitationList } from "./AuthElicitationList";
-import { authSectionStatus } from "./AgentAuthSection.status";
+import {
+  accountSummary,
+  authSectionStatus,
+  preparationStatus,
+} from "./AgentAuthSection.status";
 import { AuthBrowserConfirmation } from "./AgentAuthSection.browser";
 import { useAuthCancelReturn } from "./useAuthCancelReturn";
 import { invoke } from "@tauri-apps/api/core";
@@ -19,6 +23,7 @@ import {
   beginAuthentication,
   beginPreparationAction,
   recheckAuthentication,
+  reviewProfile,
   refreshAuthentication,
 } from "../runtime/auth_actions";
 import { authActive, isProtocolLogin } from "../runtime/auth_activity";
@@ -35,7 +40,11 @@ import { InlineTerminal } from "./InlineTerminal";
 import { AgentAccountLinks } from "./AgentAccountLinks";
 import { SETUP_PRESENTATION as P } from "../runtime/setup_presentation_strings";
 import { AgentPreparationActions } from "./AgentPreparationActions";
-import { PREPARATION_ACTION_STRINGS as C } from "../runtime/preparation_action_strings";
+import {
+  PREPARATION_ACTION_STRINGS as C,
+  profileEnvironment,
+  profilePurpose,
+} from "../runtime/preparation_action_strings";
 import { officialLink, type PreparationAction } from "../runtime/preparation";
 import { useConnectionPreparation } from "./useConnectionPreparation";
 import {
@@ -125,7 +134,15 @@ export function AgentAuthSection({
     count: 0,
   });
   const info = methodsOwner.current === targetKey ? loadedInfo : null;
-  const preparation = useConnectionPreparation(agentId, program, !!info);
+  const job = useAuthenticationActivity(agentId);
+  const profile = profilePurpose(job?.operation);
+  const preparation = useConnectionPreparation(
+    agentId,
+    profile && job
+      ? JSON.stringify([program, job.attemptId, authActive(job)])
+      : program,
+    !!info,
+  );
   const { info: preparationInfo, error: actionsError } = preparation;
   const { actions = [], connectionGuidance = [] } = preparationInfo ?? {};
   const officialMethodRoles = currentMethodRoles(
@@ -177,7 +194,6 @@ export function AgentAuthSection({
   );
   const accountExit = useAccountExitReview(logoutConnectionId);
   const manualOwned = useRef(false);
-  const job = useAuthenticationActivity(agentId);
   const ownCancelReturn = useAuthCancelReturn(
     job,
     active,
@@ -531,7 +547,9 @@ export function AgentAuthSection({
       const check = loginConfirmed
         ? refreshAuthentication
         : recheckAuthentication;
-      await activity.recheck(() => check(job.target, onChanged));
+      await activity.recheck(() =>
+        profile ? reviewProfile(job, onChanged) : check(job.target, onChanged),
+      );
     } else {
       const release = acquireManual(true);
       if (!release) return;
@@ -652,6 +670,7 @@ export function AgentAuthSection({
     job.terminal.getSnapshot().exit === null &&
     !job.terminal.getSnapshot().closing;
   const finishAllowed =
+    !profile &&
     terminalReady &&
     authActive(job) &&
     job?.phase !== "checking" &&
@@ -664,6 +683,7 @@ export function AgentAuthSection({
     return (
       target.current === targetKey &&
       current?.attemptId === attemptId &&
+      !profilePurpose(current.operation) &&
       authActive(current) &&
       current.phase !== "checking" &&
       current.phase !== "cancelling" &&
@@ -678,6 +698,7 @@ export function AgentAuthSection({
     );
   };
   const modelsAvailable =
+    profile !== "separate_profile_logout" &&
     selectedJob &&
     job?.phase === "completed" &&
     job.checked &&
@@ -693,6 +714,7 @@ export function AgentAuthSection({
       current?.attemptId !== job?.attemptId ||
       current?.phase !== "completed" ||
       !current.checked ||
+      profilePurpose(current.operation) === "separate_profile_logout" ||
       current.target.agentId !== agentId ||
       current.target.cwd !== directory ||
       (current.target.source ?? null) !== (source ?? null) ||
@@ -706,20 +728,7 @@ export function AgentAuthSection({
       return;
     onOpenModels?.();
   };
-  const configurationResult =
-    !configuring || !terminalOutcome
-      ? null
-      : terminalOutcome.kind === "failed"
-        ? uiError(terminalOutcome.error, C.failed)
-        : terminalOutcome.kind === "cancelled"
-          ? C.cancelled
-          : terminalOutcome.code === 0
-            ? C.ended
-            : job?.finishRequested
-              ? S.finishEnded
-              : terminalOutcome.cancelled
-                ? C.cancelled
-                : C.exitFailed(terminalOutcome.code);
+  const configurationResult = preparationStatus(job, configuring);
   const loginAgain = (method: AuthMethodInfo) =>
     loginConfirmed &&
     job?.operation.kind === "authentication" &&
@@ -820,21 +829,12 @@ export function AgentAuthSection({
       job?.operation.kind === "authentication" &&
       method.id === job.operation.methodId,
   );
-  const summaryTitle =
-    job?.terminal || configuring
-      ? R.terminal
-      : completedMethod
-        ? methodTitle(completedMethod)
-        : (job?.operation.title ?? R.existing);
-  const summaryStatus = loginConfirmed
-    ? job?.cancelRequested
-      ? S.loginReturnedAfterCancel
-      : completedMethod?.apiKeyProvider
-        ? R.keyConfirmed
-        : R.confirmed
-    : job?.terminal || configuring
-      ? R.terminalChecked
-      : R.checked;
+  const { summaryTitle, summaryStatus } = accountSummary(
+    job,
+    completedMethod,
+    loginConfirmed,
+    status,
+  );
   const changeConnection = () => {
     if (
       target.current !== targetKey ||
@@ -864,6 +864,7 @@ export function AgentAuthSection({
     !authActive(job) &&
     !apiSelected &&
     !selectedAction &&
+    !(selectedJob && profile) &&
     stage === "account";
   const executeSelected = () => {
     if (
@@ -1122,7 +1123,7 @@ export function AgentAuthSection({
               : A.connectionChecked}
           </p>
         )}
-      {!apiSelected && (
+      {!apiSelected && !(selectedJob && profile) && (
         <ConnectionAccount
           connectionId={logoutConnectionId}
           agentId={agentId}
@@ -1176,7 +1177,8 @@ export function AgentAuthSection({
             <details className="journey-details">
               <summary>{R.details}</summary>
               <p className="auth-note">
-                {S.source}：{job.target.cwd}
+                {profileEnvironment(profile) ??
+                  `${S.source}：${job.target.cwd}`}
               </p>
             </details>
             <div className="auth-note" role="status">

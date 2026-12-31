@@ -1420,3 +1420,40 @@ it("retains an explicitly chosen action completion after refreshed declarations 
   expect(receive.mock.calls.at(-1)?.[0] ?? null).toBeNull();
   expect(h.prepare).toHaveBeenCalledOnce();
 });
+
+it.each(["separate_profile_logout", "separate_profile_login"] as const)(
+  "distinguishes a confirmed %s from an original account or a model test",
+  async (purpose) => {
+    const job = authenticationActivity(agentId);
+    const logout = purpose === "separate_profile_logout";
+    job.begin(
+      { agentId, cwd: "/original" },
+      {
+        kind: "preparation",
+        actionId: "independent",
+        purpose,
+        title: "Test profile",
+        completion: "exit_code",
+      },
+      "test-profile",
+    );
+    job.terminal({
+      start: async () => "terminal",
+      wait: async () => 0,
+      close: async () => 1,
+      reconnect: async () => {},
+    });
+    await vi.waitFor(() => expect(job.getSnapshot()?.phase).toBe("completed"));
+    const nodes = await settled();
+    const content = nodes.map((node) => node.props.children);
+    expect(content).toContain(
+      logout ? S.profileLogoutChecked : S.profileLoginChecked,
+    );
+    expect(content).not.toContain(R.terminalChecked);
+    expect(
+      nodes.find((node) => node.type === ConnectionAccount),
+    ).toBeUndefined();
+    expect(button(nodes, "继续选择模型") !== undefined).toBe(!logout);
+    expect(beginAuthentication).not.toHaveBeenCalled();
+  },
+);

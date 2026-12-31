@@ -1,5 +1,5 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
-import type { AuthTarget } from "./auth_activity";
+import type { AuthActivitySnapshot, AuthTarget } from "./auth_activity";
 import { authenticationActivity } from "./authentication";
 import {
   authRun,
@@ -9,9 +9,13 @@ import {
   type AuthMethodInfo,
   type PtyChunk,
 } from "./agents";
-import type { PreparationAction } from "./preparation";
+import { getAgentPreparation, type PreparationAction } from "./preparation";
 import { preparationFor } from "./agent_preparation";
-import { preparationCopy } from "./preparation_action_strings";
+import {
+  preparationCopy,
+  profilePurpose,
+  PREPARATION_ACTION_STRINGS as P,
+} from "./preparation_action_strings";
 import { STRINGS } from "./strings";
 import { AUTH_ACTIVITY_STRINGS as A } from "./auth_strings";
 import { authMethodUnavailable } from "./auth_method";
@@ -185,6 +189,33 @@ export function beginAuthentication(input: {
   return activity;
 }
 
+// Rechecking the original ACP connection says nothing about the
+// independent directory. An exit code alone is also insufficient.
+export async function reviewProfile(
+  job: AuthActivitySnapshot | null,
+  onChanged: () => Promise<void>,
+) {
+  const purpose = profilePurpose(job?.operation);
+  if (
+    !job ||
+    !purpose ||
+    !job.operationConfirmed ||
+    job.terminalOutcome?.kind !== "ended" ||
+    job.terminalOutcome.code !== 0 ||
+    job.terminalOutcome.cancelled ||
+    job.cancelRequested
+  )
+    throw new Error(P.profileUnchecked);
+  const info = await getAgentPreparation(job.target.agentId);
+  const next =
+    purpose === "separate_profile_login"
+      ? "separate_profile_logout"
+      : "separate_profile_login";
+  if (info.actions?.length !== 1 || info.actions[0].purpose !== next)
+    throw new Error(P.profileUnchecked);
+  await onChanged();
+}
+
 export function beginPreparationAction(input: {
   target: AuthTarget;
   action: PreparationAction;
@@ -228,7 +259,10 @@ export function beginPreparationAction(input: {
     wait: ptyAwait,
     close: ptyClose,
     cancel: () => invoke("auth_cancel", { agentId: target.agentId, attemptId }),
-    reconnect: () => recheckAuthentication(target, input.onChanged),
+    reconnect: () =>
+      profilePurpose(activity.getSnapshot()?.operation)
+        ? reviewProfile(activity.getSnapshot(), input.onChanged)
+        : recheckAuthentication(target, input.onChanged),
   });
   return activity;
 }

@@ -250,6 +250,43 @@ async fn an_existing_conversation_keeps_its_peer_after_independent_profile_setup
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn profile_change_reserves_both_registrations_and_keeps_the_original_idle_peer() {
+    let mut f = Fixture::new();
+    f.row.id = "registry:codex-acp".into();
+    f.row.source = "registry".into();
+    f.store.insert_agent(&f.row).unwrap();
+    let (id, _) = open(&f).await;
+    let peer = f
+        .manager
+        .session_connection(&f.row.id, &f.cwd, &id)
+        .unwrap();
+    let mut other = f.row.clone();
+    other.id = "codex".into();
+    other.command = f.cwd.join("other").to_string_lossy().into_owned();
+    other.args.clear();
+    let reserve = || {
+        f.manager
+            .reserve_preparation_action(&other, &other.command, &["logout".into()])
+    };
+    let active = peer.life.work().unwrap();
+    assert!(reserve().is_err());
+    drop(active);
+    let scope = reserve().unwrap();
+    assert!(peer.life.work().is_err());
+    assert!(f.manager.reserve_account_change(&f.row.id).is_err());
+    scope.retire_profile_copies().await.unwrap();
+    drop(scope);
+    assert!(peer.life.work().is_ok());
+    assert_eq!(
+        f.manager
+            .session_connection(&f.row.id, &f.cwd, &id)
+            .unwrap()
+            .connection_id,
+        peer.connection_id
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn rejected_existing_settings_preparation_reaps_only_its_new_process() {
     use crate::acp_client::session::SessionOpenIntent;
 

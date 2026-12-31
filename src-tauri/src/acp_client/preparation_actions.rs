@@ -333,8 +333,18 @@ fn run_terminal(
     if action.id == amp_login::ACTION {
         amp_login::check_environment(&env)?;
     }
-    let check = (action.id == profile_login::ACTION)
-        .then(|| profile_login::check(row, manager.data_directory(), action));
+    let check = if profile_login::applies(action) {
+        // This preparation runs on the blocking owner. Keep the family claim
+        // until every idle independent process has retired and the PTY exits.
+        // Original ACP and configured API sessions keep their own credentials.
+        super::manager::runtime().block_on(scope.retire_profile_copies())?;
+        if !operation.interested() || manager.shutting_down.load(Ordering::SeqCst) {
+            return Err("AUTH_CANCELLED".into());
+        }
+        Some(profile_login::check(row, manager.data_directory(), action))
+    } else {
+        None
+    };
     let env: Vec<_> = env.into_iter().collect();
     let sink = auth::terminal_output(
         ownership.output,

@@ -7,6 +7,7 @@ import {
 import {
   PREPARATION_ACTION_STRINGS as S,
   preparationCopy,
+  profileEnvironment,
 } from "../runtime/preparation_action_strings";
 import { uiError } from "../runtime/ui_error";
 import { useWorkPolicy } from "../runtime/work_policy";
@@ -102,6 +103,7 @@ export function AgentPreparationActions({
   ]);
   const blocked = disabled || !!source || !targetCwd || !!currentError;
   const reviewCopy = preparationCopy(review?.action.purpose);
+  const environment = profileEnvironment(review?.action.purpose);
   const runReviewed = () => {
     if (
       blocked ||
@@ -186,8 +188,8 @@ export function AgentPreparationActions({
           <p>{reviewCopy.effects}</p>
           <details className="journey-details">
             <summary>{S.details}</summary>
-            {review.action.purpose === "separate_profile_login" ? (
-              <p className="auth-note">{S.separateProfileLogin.environment}</p>
+            {environment ? (
+              <p className="auth-note">{environment}</p>
             ) : (
               <>
                 <p className="auth-note">{S.environment}</p>

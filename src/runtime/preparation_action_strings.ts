@@ -10,6 +10,19 @@ export const PREPARATION_ACTION_STRINGS = {
       "官方程序会在应用的独立目录中启动。登录后，打开对话时会再核对账号、模型和权限。费用需另行确认。",
     run: "启动登录终端",
   },
+  separateProfileLogout: {
+    title: "退出新对话的独立登录",
+    hint: "登录的账号或工作区不对时，先退出，再由你重新登录。",
+    effects:
+      "官方程序将退出独立目录中的全部账号，并可能撤销共享的远端或组织授权，其他会话可能需要重新登录。原目录的登录文件和对话历史保留。操作开始后，取消也可能已经生效。",
+    environment:
+      "官方程序在独立目录中执行退出。完成后会核对本机登录状态，不会自动登录。",
+    run: "确认退出独立登录",
+  },
+  profileLoginChecked: "独立登录已保存。请在新对话中核对账号、工作区和权限。",
+  profileLogoutChecked:
+    "独立目录中已没有本机登录记录。请返回账号与服务，选择单独登录。",
+  profileUnchecked: "独立登录的结果尚未确认，请返回账号与服务重新检查。",
   accountLogin: {
     title: "使用官方程序登录账号",
     hint: "按所选程序的官方流程登录，使用它保存的账号。",
@@ -54,9 +67,30 @@ export const PREPARATION_ACTION_STRINGS = {
 export function preparationCopy(
   purpose?: import("./preparation").PreparationAction["purpose"],
 ) {
+  if (purpose === "separate_profile_logout")
+    return PREPARATION_ACTION_STRINGS.separateProfileLogout;
   if (purpose === "separate_profile_login")
     return PREPARATION_ACTION_STRINGS.separateProfileLogin;
   if (purpose === "account_login")
     return PREPARATION_ACTION_STRINGS.accountLogin;
   return PREPARATION_ACTION_STRINGS;
+}
+
+export function profilePurpose(
+  operation?: import("./auth_activity").AuthOperation,
+) {
+  const kind =
+    operation?.kind === "preparation" ? operation.purpose : undefined;
+  return kind === "separate_profile_login" || kind === "separate_profile_logout"
+    ? kind
+    : undefined;
+}
+
+export function profileEnvironment(
+  purpose?: import("./preparation").PreparationAction["purpose"],
+) {
+  if (purpose === "separate_profile_login")
+    return PREPARATION_ACTION_STRINGS.separateProfileLogin.environment;
+  if (purpose === "separate_profile_logout")
+    return PREPARATION_ACTION_STRINGS.separateProfileLogout.environment;
 }

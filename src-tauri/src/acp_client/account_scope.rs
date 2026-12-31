@@ -85,16 +85,16 @@ impl LaunchIdentity {
 struct Claim {
     agent_id: String,
     entries: Vec<LaunchIdentity>,
-    plugin_configuration: bool,
+    whole_family: bool,
 }
 impl Claim {
     fn includes(&self, agent_id: &str, entry: Option<&LaunchIdentity>) -> bool {
         self.agent_id == agent_id
-            || (self.plugin_configuration && plugin_family(agent_id))
+            || (self.whole_family && shares_profile(agent_id))
             || entry.is_some_and(|entry| self.entries.contains(entry))
     }
 }
-fn plugin_family(agent_id: &str) -> bool {
+fn shares_profile(agent_id: &str) -> bool {
     matches!(agent_id, "codex" | "registry:codex-acp")
 }
 
@@ -125,8 +125,8 @@ impl AccountAdmission {
         claims.retain(|claim| claim.strong_count() != 0);
         if claims.iter().filter_map(Weak::upgrade).any(|other| {
             other.agent_id == claim.agent_id
-                || (other.plugin_configuration && plugin_family(&claim.agent_id))
-                || (claim.plugin_configuration && plugin_family(&other.agent_id))
+                || (other.whole_family && shares_profile(&claim.agent_id))
+                || (claim.whole_family && shares_profile(&other.agent_id))
                 || claim
                     .entries
                     .iter()
@@ -162,9 +162,24 @@ impl AccountScope {
         &self,
         confirmed_preparation: Option<&ManagedConnection>,
     ) -> Result<(), String> {
+        self.retire(confirmed_preparation, false).await
+    }
+
+    pub(crate) async fn retire_profile_copies(&self) -> Result<(), String> {
+        self.retire(None, true).await
+    }
+
+    async fn retire(
+        &self,
+        confirmed_preparation: Option<&ManagedConnection>,
+        profile_only: bool,
+    ) -> Result<(), String> {
         let mut retiring = Vec::new();
         let mut failure = None;
         for connection in &self.connections {
+            if profile_only && !connection.single_session_worker {
+                continue;
+            }
             if connection.service.is_some()
                 || confirmed_preparation
                     .is_some_and(|kept| Arc::ptr_eq(&kept.life, &connection.life))
@@ -204,7 +219,7 @@ impl AccountScope {
             _claim: Arc::new(Claim {
                 agent_id: String::new(),
                 entries: Vec::new(),
-                plugin_configuration: false,
+                whole_family: false,
             }),
         }
     }
@@ -241,7 +256,7 @@ impl AcpManager {
         command: &str,
         args: &[String],
     ) -> Result<AccountScope, String> {
-        self.reserve_configuration_scope(
+        self.reserve_configuration_scope_for(
             &row.id,
             [
                 LaunchIdentity::of(row),
@@ -249,6 +264,7 @@ impl AcpManager {
             ]
             .into_iter()
             .flatten(),
+            shares_profile(&row.id),
         )
     }
 
@@ -267,7 +283,7 @@ impl AcpManager {
         &self,
         row: &AgentRow,
     ) -> Result<AccountScope, String> {
-        if !plugin_family(&row.id) {
+        if !shares_profile(&row.id) {
             return Err("此程序尚未提供可核查的插件管理".into());
         }
         self.reserve_configuration_scope_for(&row.id, LaunchIdentity::of(row), true)
@@ -277,7 +293,7 @@ impl AcpManager {
         &self,
         agent_id: &str,
         entries: impl IntoIterator<Item = LaunchIdentity>,
-        plugin_configuration: bool,
+        whole_family: bool,
     ) -> Result<AccountScope, String> {
         let connections = self.lock()?;
         let mut entries: Vec<_> = entries.into_iter().collect();
@@ -289,7 +305,7 @@ impl AcpManager {
         let claim = self.account_admission.reserve(Claim {
             agent_id: agent_id.into(),
             entries,
-            plugin_configuration,
+            whole_family,
         })?;
         let mut operations = Vec::new();
         let mut protected = Vec::new();
@@ -326,7 +342,7 @@ mod plugin_configuration_tests {
             .reserve(Claim {
                 agent_id: "codex".into(),
                 entries: vec![],
-                plugin_configuration: true,
+                whole_family: true,
             })
             .unwrap();
         assert!(admission.check("registry:codex-acp", None).is_err());
@@ -335,7 +351,7 @@ mod plugin_configuration_tests {
                 .reserve(Claim {
                     agent_id: "registry:codex-acp".into(),
                     entries: vec![],
-                    plugin_configuration: false
+                    whole_family: false
                 })
                 .is_err()
         );
@@ -350,7 +366,7 @@ mod plugin_configuration_tests {
             .reserve(Claim {
                 agent_id: "registry:codex-acp".into(),
                 entries: vec![],
-                plugin_configuration: false,
+                whole_family: false,
             })
             .unwrap();
         assert!(
@@ -358,7 +374,7 @@ mod plugin_configuration_tests {
                 .reserve(Claim {
                     agent_id: "codex".into(),
                     entries: vec![],
-                    plugin_configuration: true
+                    whole_family: true
                 })
                 .is_err()
         );

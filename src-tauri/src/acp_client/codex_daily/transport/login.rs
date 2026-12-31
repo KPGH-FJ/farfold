@@ -10,17 +10,25 @@ use crate::pty::PreparationCheck;
 use portable_pty::CommandBuilder;
 use std::{ffi::OsStr, fs, sync::OnceLock};
 
-pub(in crate::acp_client) const ACTION: &str = "login-official-work-profile";
+const ACTION: &str = "login-official-work-profile";
 const CHANGED: &str = "请重新核对官方程序和独立登录目录";
-const ARGS: &[&str] = &[
+const FLAGS: &[&str] = &[
     "-c",
     "cli_auth_credentials_store=\"file\"",
     "-c",
     "project_root_markers=[]",
     "-c",
     "analytics.enabled=false",
-    "login",
 ];
+
+fn arguments(logout: bool) -> Vec<String> {
+    FLAGS
+        .iter()
+        .copied()
+        .chain([if logout { "logout" } else { "login" }])
+        .map(str::to_owned)
+        .collect()
+}
 
 #[cfg(target_os = "macos")]
 fn location(row: &AgentRow, data: &Path) -> Result<(PathBuf, ReviewedProgram)> {
@@ -78,12 +86,15 @@ fn missing(path: &Path) -> bool {
 // A cancelled first attempt may have created an empty or partially initialized
 // profile. Never replace a saved login or run pre-existing local configuration.
 fn unconfigured(root: &Path) -> bool {
+    no_settings(root) && missing(&root.join("auth.json"))
+}
+
+fn no_settings(root: &Path) -> bool {
     [
         ".env",
         "config.toml",
         "environments.toml",
         "requirements.toml",
-        "auth.json",
     ]
     .iter()
     .all(|leaf| missing(&root.join(leaf)))
@@ -103,16 +114,71 @@ fn candidate(row: &AgentRow, data: &Path) -> Result<(PathBuf, ReviewedProgram)> 
     Ok((root, program))
 }
 
+// Keep the reviewed logout tied to the private regular file, without
+// opening its contents or handing file metadata to the webview.
+fn logout_id(profile: &super::Profile) -> Option<String> {
+    use std::hash::{BuildHasher, RandomState};
+    static REVIEW: OnceLock<RandomState> = OnceLock::new();
+    if !profile.current() || !no_settings(&profile.root) || !profile.auth_file_present() {
+        return None;
+    }
+    #[cfg(target_os = "macos")]
+    let stamp = {
+        use std::os::unix::fs::MetadataExt;
+        let file = profile.root.join("auth.json").symlink_metadata().ok()?;
+        (
+            file.dev(),
+            file.ino(),
+            file.len(),
+            file.ctime(),
+            file.ctime_nsec(),
+            file.mtime(),
+            file.mtime_nsec(),
+        )
+    };
+    #[cfg(windows)]
+    let stamp = {
+        let file = offline::auth(&profile.directory).ok()?;
+        (
+            file.identity.device,
+            file.identity.inode,
+            file.size,
+            file.modified,
+            file.changed,
+        )
+    };
+    let revision = REVIEW
+        .get_or_init(RandomState::new)
+        .hash_one((&profile.root, stamp));
+    Some(format!("logout-official-work-profile-{revision:016x}"))
+}
+
 pub(in crate::acp_client) fn action(row: &AgentRow, data: &Path) -> Option<PreparationAction> {
-    let (_, program) = candidate(row, data).ok()?;
+    let (id, program, logout) = if let Ok((_, program)) = candidate(row, data) {
+        (ACTION.into(), program, false)
+    } else {
+        let selected = selection(row, data).ok()?;
+        (logout_id(&selected.profile)?, selected.program, true)
+    };
     Some(PreparationAction {
-        id: ACTION.into(),
-        purpose: "separate_profile_login",
+        id,
+        purpose: if logout {
+            "separate_profile_logout"
+        } else {
+            "separate_profile_login"
+        },
         transport: "terminal",
         command: program.path().to_str()?.to_owned(),
-        args: ARGS.iter().map(|s| s.to_string()).collect(),
+        args: arguments(logout),
         source_url: "https://developers.openai.com/codex/auth/".into(),
     })
+}
+
+pub(in crate::acp_client) fn applies(action: &PreparationAction) -> bool {
+    matches!(
+        action.purpose,
+        "separate_profile_login" | "separate_profile_logout"
+    )
 }
 
 fn create_if_missing(root: &Path) -> Result<()> {
@@ -176,19 +242,18 @@ pub(in crate::acp_client) fn check(
     let expected = action.clone();
     let held = OnceLock::new();
     Box::new(move |cmd| {
-        if expected.id != ACTION || expected.args != ARGS || held.get().is_some() {
+        if held.get().is_some() || self::action(&row, &data).as_ref() != Some(&expected) {
             return Err(CHANGED.into());
         }
-        let (root, program) = candidate(&row, &data).map_err(|_| CHANGED)?;
-        if program.path() != Path::new(&expected.command) {
-            return Err(CHANGED.into());
+        if expected.id == ACTION {
+            let (root, _) = candidate(&row, &data).map_err(|_| CHANGED)?;
+            // Check the actual read-only policy before leaving a selected
+            // profile on disk. Building this command starts no process.
+            #[cfg(windows)]
+            let _probe = offline::launch(&row)
+                .map_err(|_| "此电脑暂时无法隔离核对原账号，未开始独立登录")?;
+            create_if_missing(&root).map_err(|_| CHANGED)?;
         }
-        // Check support for the actual read-only account policy before leaving
-        // a selected profile on disk. Preparing the command starts no process.
-        #[cfg(windows)]
-        let _probe =
-            offline::launch(&row).map_err(|_| "此电脑暂时无法隔离核对原账号，未开始独立登录")?;
-        create_if_missing(&root).map_err(|_| CHANGED)?;
         let selected = selection(&row, &data).map_err(|_| CHANGED)?;
         let profile = selected.profile;
         #[cfg(windows)]
@@ -197,15 +262,20 @@ pub(in crate::acp_client) fn check(
             profile.admit_children().map_err(|_| CHANGED)?;
             profile
         };
-        if profile.root != root
+        let program = selected.program;
+        let scope_matches = if expected.id == ACTION {
+            unconfigured(&profile.root)
+        } else {
+            logout_id(&profile).as_deref() == Some(&expected.id)
+        };
+        if !scope_matches
             || !profile.current()
-            || !unconfigured(&root)
             || !program.current()
-            || program.path() != selected.program.path()
+            || program.path() != Path::new(&expected.command)
         {
             return Err(CHANGED.into());
         }
-        environment(cmd, &root);
+        environment(cmd, &profile.root);
         held.set((profile, program))
             .map_err(|_| CHANGED.to_string())
     })
@@ -251,12 +321,53 @@ mod tests {
     }
 
     #[test]
+    fn independent_logout_binds_only_the_last_reviewed_private_file() {
+        let tmp = crate::test_support::tempdir().unwrap();
+        let other = crate::test_support::tempdir().unwrap();
+        let base = tmp.path().canonicalize().unwrap();
+        let root = base.join(PROFILE);
+        let original = other.path().canonicalize().unwrap();
+        create_if_missing(&root).unwrap();
+        #[cfg(unix)]
+        let profile = super::super::Profile::open(&base, &original).unwrap();
+        #[cfg(windows)]
+        let profile = super::super::Profile {
+            root: root.clone(),
+            base: offline::private_directory(&base).unwrap(),
+            directory: offline::private_directory(&root).unwrap(),
+            original: offline::private_directory(&original).unwrap(),
+            children: vec![],
+        };
+        let file = root.join("auth.json");
+        assert!(logout_id(&profile).is_none());
+        fs::write(&file, b"synthetic").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+            assert!(logout_id(&profile).is_none());
+            fs::set_permissions(&file, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let reviewed = logout_id(&profile).unwrap();
+        assert_eq!(logout_id(&profile), Some(reviewed.clone()));
+        fs::write(&file, b"replacement").unwrap();
+        assert_ne!(logout_id(&profile).unwrap(), reviewed);
+        fs::write(root.join("config.toml"), b"unreviewed").unwrap();
+        assert!(logout_id(&profile).is_none());
+        fs::remove_file(root.join("config.toml")).unwrap();
+        fs::hard_link(&file, original.join("other")).unwrap();
+        assert!(logout_id(&profile).is_none());
+        assert_eq!(fs::read(&file).unwrap(), b"replacement");
+        assert!(!unconfigured(&root));
+    }
+
+    #[test]
     fn the_official_login_keeps_the_system_home_and_separates_the_work_location() {
         let tmp = crate::test_support::tempdir().unwrap();
         let root = tmp.path().join(PROFILE);
         let mut cmd = CommandBuilder::new("never-executed");
         cmd.cwd(tmp.path());
-        cmd.args(ARGS.iter().copied());
+        cmd.args(arguments(false));
         let before = cmd.get_argv().clone();
         let home = cmd.get_env("HOME").map(OsStr::to_owned);
         let user = cmd.get_env("USERPROFILE").map(OsStr::to_owned);
@@ -290,7 +401,9 @@ mod tests {
         for key in removed {
             assert!(cmd.get_env(key).is_none(), "{key}");
         }
-        assert_eq!(ARGS.last(), Some(&"login"));
+        assert_eq!(arguments(false).last().unwrap(), "login");
+        assert_eq!(arguments(true).last().unwrap(), "logout");
+        assert_eq!(&arguments(true)[..FLAGS.len()], FLAGS);
         assert!(!root.exists());
     }
 }

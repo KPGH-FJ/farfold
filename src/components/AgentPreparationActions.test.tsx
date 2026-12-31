@@ -376,3 +376,32 @@ it.each([
     expect(h.run).not.toHaveBeenCalled();
   },
 );
+
+it("explains the independent sign-out scope and rejects a different saved login at confirmation", async () => {
+  const logout: PreparationAction = {
+    ...action,
+    id: "isolated-1",
+    purpose: "separate_profile_logout",
+    args: ["logout"],
+  };
+  props.data = { actions: [logout], error: null, onRetry: vi.fn() };
+  let nodes = await settle();
+  (button(nodes, S.review).props.onClick as () => void)();
+  nodes = render();
+  const text = JSON.stringify(nodes.map((n) => n.props.children));
+  expect(text).toContain("独立目录");
+  expect(text).toContain("全部账号");
+  expect(text).toContain("共享");
+  expect(text).not.toContain("/original");
+  expect(h.run).not.toHaveBeenCalled();
+  props.data = { ...props.data, actions: [{ ...logout, id: "isolated-2" }] };
+  nodes = render();
+  (button(nodes, "确认退出独立登录").props.onClick as () => void)();
+  expect(h.run).not.toHaveBeenCalled();
+  (button(nodes, S.review).props.onClick as () => void)();
+  (button(render(), "确认退出独立登录").props.onClick as () => void)();
+  expect(h.run).toHaveBeenCalledExactlyOnceWith(
+    { ...logout, id: "isolated-2" },
+    "/original",
+  );
+});

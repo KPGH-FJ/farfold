@@ -78,7 +78,10 @@ import {
 import { useAgentSetupSavedCheck } from "./AgentSetupSavedCheck";
 import { AgentOfficialReadOnlyCheck } from "./AgentOfficialReadOnlyCheck";
 import { WORKSPACE_STRINGS } from "../runtime/workspace_strings";
-import { PREPARATION_ACTION_STRINGS as C } from "../runtime/preparation_action_strings";
+import {
+  PREPARATION_ACTION_STRINGS as C,
+  profilePurpose,
+} from "../runtime/preparation_action_strings";
 import {
   setupStorage,
   type AgentSetupProgress,
@@ -423,6 +426,7 @@ export function AgentSetup({
       authJob.operation.methodId === setupProgress.authMethodId) ||
       (choice === "existing" &&
         authJob.operation.kind === "preparation" &&
+        authJob.operation.purpose !== "separate_profile_logout" &&
         authJob.operation.actionId === setupProgress.preparationActionId));
   const canContinueModel =
     (choice === "api" &&
@@ -913,8 +917,7 @@ export function AgentSetup({
             selectedProgram={card.programPath}
             inventory={inventory}
             refreshKey={
-              authJob?.operation?.kind === "preparation" &&
-              authJob.operation.purpose?.startsWith("separate_profile_")
+              authJob && profilePurpose(authJob.operation)
                 ? JSON.stringify([program, authJob.attemptId, authBusy])
                 : program
             }

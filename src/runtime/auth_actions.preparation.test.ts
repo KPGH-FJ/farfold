@@ -202,3 +202,64 @@ it("rejects API configuration before starting an action or touching preparation"
   ).toThrow();
   expect(h.invoke).not.toHaveBeenCalled();
 });
+
+it.each([
+  ["separate_profile_logout", "separate_profile_login", true],
+  ["separate_profile_logout", "separate_profile_logout", false],
+  ["separate_profile_login", "separate_profile_logout", true],
+  ["separate_profile_login", "separate_profile_login", false],
+  ["separate_profile_logout", null, false],
+] as const)(
+  "checks the independent profile after %s with next action %s",
+  async (purpose, next, checked) => {
+    const target = {
+      agentId: "profile-" + purpose + "-" + next,
+      cwd: "/original",
+    };
+    h.invoke.mockImplementation(async (cmd) => {
+      if (cmd === "agent_preparation_action_run") return "profile";
+      if (cmd === "pty_await") return 0;
+      if (cmd === "agent_preparation")
+        return { actions: next ? [{ ...action, purpose: next }] : [] };
+      throw new Error("unexpected action");
+    });
+    const job = beginPreparationAction({
+      target,
+      action: { ...action, purpose },
+      onChanged: vi.fn(async () => {}),
+    });
+    await vi.waitFor(() => expect(job.getSnapshot()?.phase).toBe("completed"));
+    expect(job.getSnapshot()).toMatchObject({
+      checked,
+      operationConfirmed: true,
+    });
+    expect(h.invoke.mock.calls.map(([cmd]) => cmd)).toEqual([
+      "agent_preparation_action_run",
+      "pty_await",
+      "agent_preparation",
+    ]);
+  },
+);
+
+it("a failed independent logout cannot be converted into a successful review", async () => {
+  const target = { agentId: "profile-stale", cwd: "/original" };
+  h.invoke.mockImplementation(async (cmd) => {
+    if (cmd === "agent_preparation_action_run") return "profile";
+    if (cmd === "pty_await") return 1;
+    throw new Error("unexpected action");
+  });
+  const job = beginPreparationAction({
+    target,
+    action: { ...action, purpose: "separate_profile_logout" },
+    onChanged: vi.fn(async () => {}),
+  });
+  await vi.waitFor(() => expect(job.getSnapshot()?.phase).toBe("failed"));
+  expect(job.getSnapshot()).toMatchObject({
+    checked: false,
+    operationConfirmed: false,
+  });
+  expect(h.invoke.mock.calls.map(([cmd]) => cmd)).toEqual([
+    "agent_preparation_action_run",
+    "pty_await",
+  ]);
+});
