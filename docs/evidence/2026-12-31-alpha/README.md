@@ -12,7 +12,7 @@
 ## 核过的范围
 
 - [原 21 家、8 大项、168 格](../2026-11-15-cycle12-continuation/acceptance-roster.json)未改。核 180 份不同的仓库内引用文件与对应 Git 对象一致，包括证据索引和规则文件。受限端只定位的文件不据此当作已读原件。查旧细项用 `corepack pnpm acceptance:index --agent opencode --standard S7`，换成对应 ID 即可。
-- 对照 39 个可定位的源码基点（含主线和后续修订）至本候选的文件清单和关键补丁。旧版身份不清或只能定位安装摘要的观察保留待核。主线至本候选未改依赖锁和安装配置。实际程序、模型、收费及授权要与各原件同条件另核，目录新版不能替代实测版本。
+- 对照 39 个可定位的源码基点（含主线和后续修订）至本候选的文件清单和关键补丁。旧版身份不清或只能定位安装摘要的观察保留待核。首轮比对后 Windows 的只读接法增加了 [MXC 和套接字依赖](../../../src-tauri/Cargo.toml)并更新 Rust 锁文件，需实核该端安装与隔离。实际程序、模型、收费及授权要与各原件同条件另核，目录新版不能替代实测版本。
 - 每组均涉及新稿、手选、会话准备与队列到原生提交的公共变化。手选和自动共用[准备](../../../src-tauri/src/acp_client/compute_dispatch/preparation.rs)与[提交复核](../../../src-tauri/src/acp_client/pump/prompt.rs)。旧对话也经过服务绑定和恢复。错配可能影响每个身份，两端逐家在一个有效配置上核手选实际目标、首答、同会话追问和可用成果。按实际协议与反例核取消、权限、恢复和隔离。一次任务兼核多个条件，不另加全员回归。
 - 先沿用能隔离的历史事实。例如 [#227](https://github.com/KPGH-FJ/farfold/pull/227) 两端 OpenCode 同址换页旧确认失效、截图与文字分开授权。至本候选原生网页许可判定未改，前端另改待回应提示。核实际配置和调用归属后可保留相同页面的授权观察，单独查新提示、请求归属与实际提交。旧版产物的内容校验也保留，不能由此推定本包正常派发。
 - 12 月 31 日 03:06（北京时间）查 [ACP 官方目录](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json) 快照，21 家均列安装入口。按二进制、npx、uvx 分，Mac 为 10、10、1，Windows 为 9、11、1。仅核分发声明。Goose 目录版本 1.64.0，不能拿来替代已核 1.59.1 的指定服务接法。
@@ -65,7 +65,7 @@
 - `14b1b03aa` 在[会话与通知测试](../../../src/runtime/desktop_notifications.success-channel.test.ts)复现并修复后台启动结果迟到、点继续误派发、上一轮重复正文误放行。受控重载仅保留空队列的未知状态，另核原会话恢复和未重复发送。未据此认定后台进程已经停止。
 - `0bc81f42b` 在[手选及原对话](../../../src-tauri/src/acp_client/compute_dispatch/preparation/tests/peer.rs)复现「必须全程在本机处理」误放行，和[模型必须免费、组合限制及引用](../../../src-tauri/src/compute/routing/tests.rs)一同补验。只覆盖受测的中英文表达。
 - 复现[旧环境授权](../../../src-tauri/src/api_test/tests/denial/legacy.rs)无模型时未随已存服务的拒绝暂停。现核 401、429 后旧授权不可继续，恢复后旧待发仍失效。另核[服务暂停和恢复](../../../src/components/ComputeSettings.selection.test.tsx)在没有兼容程序、模型不完整或去重后修订不同的情形。恢复只改暂停状态，不替用户授权和提交。
-- [费用来源读回](../../../src-tauri/src/compute/source.rs)当前限用户主动检查指定 OpenRouter 服务。用量、限额或免费标识不能单独证明一次任务的费用上界。未核实 MiMo 的费用主体和 Codex 的订阅超额条件，不据服务名称或旧用量放行零新增费用的操作。
+- [费用来源读回](../../../src-tauri/src/compute/source.rs)由用户主动检查指定 OpenRouter 服务，后续扩展到 [Grok](../../../src-tauri/src/compute/source/grok.rs) 的团队和权限。用量、限额或免费标识不能单独证明一次任务的费用上界。未核实 MiMo 的费用主体和 Codex 的订阅超额条件，不据服务名称或旧用量放行零新增费用的操作。
 - `5e28dcc2e` 的 Mac 七项工程检查通过，独立冷接手和源码审查发现首版问题。后续已在本地分别修正[组合与来源顺序](../../../src-tauri/src/acp_client/compute_dispatch/preparation/tests.rs)、[服务拒绝后的暂停](../../../src-tauri/src/api_test/tests/denial.rs)、[新稿模型及思考选项](../../../src/components/EmptyState.official-model.test.tsx)和[本机与免费限制](../../../src-tauri/src/acp_client/compute_dispatch/preparation/tests/peer.rs)。旧版本成功不替代修订后的检查。
 - `36a9a045c` [逐家手选](../../../src/components/EmptyState.first-send-return.test.tsx)用已准备的合成配置，核每个身份进入既有发送入口一次。[独立新稿](../../../src/runtime/sessions.draft-intent.test.ts)分别撤回，原稿、队首与后写内容分开保留。
 - `53433129c` [本机合成进程](../../../src-tauri/src/acp_client/compute_dispatch/preparation/tests/peer/distribution.rs)核 A+X、B+X、A+Y 和原会话回到 X，B 撤权后不取钥。后续补核自动等待期间选择变化、费用与外发限制、断开重连和停止归属。真实付款主体、额度、扣费及三组正式交付仍缺。
@@ -78,3 +78,6 @@
 - [限制表达](../../../src-tauri/src/compute/routing/tests/limit_tokens.rs)复核不带空格的半角句号、在本机处理指定资料、数字零在费用前。保留小数、版本、域名和主题内容对照。[派发检查](../../../src-tauri/src/acp_client/compute_dispatch/preparation/tests/peer.rs)核同组约束在选择与提交时的结果。自然语言用例仅覆盖所列样本。对所有任务都适用的费用和材料限制应在「账号与服务」中设置。
 - `ed50aaa8e` 在 Mac 七项工程检查通过，前端 14,827 项通过、11 项跳过，Rust 3,370 项通过、11 项忽略。独审另指出新对话和冷开后的首次发送尚无上一轮标记。用[更新通道与进度交错](../../../src/runtime/desktop_notifications.success-channel.test.ts)复现进度先到、接纳先到、收到其他编号时积压正文会误放下一条。后续修复要求同一连接的本轮标记先在更新通道出现。保留原 ID 冷开后的历史，区分标记之前的旧正文与后到的新答复。仅为合成通道，未证明真实厂商的消息先后。
 - `6403dc95c` 在 Mac 七项工程检查通过，前端 14,833 项通过、11 项跳过，Rust 3,370 项通过、11 项忽略。复核[三组合成进程](../../../src-tauri/src/acp_client/compute_dispatch/preparation/tests/peer/distribution.rs)，其中原对话续做是同进程重连，B 的模型回显无法独自证明自动选择所需的提供方。另用同一数据库重建存储和连接管理器，费用读数缺失或换成获准的另一付款项目时，原对话均未取钥、启动或提交。恢复原项目并确认手选权限后，原 ID 只提交一次续答。费用来源恢复时原文字能力未自动恢复，须在同一工作位置和设置下重新取得有效回答。此处没有重启正式应用或查询真实账户。
+- [两种执行者](../../../src-tauri/src/acp_client/compute_dispatch/preparation/tests/peer/distribution/team.rs)用合成的 Goose、OpenCode 及同团队 Grok 服务回执，核手选、撤权后由剩余获准组合单侧交出和拒绝重复提交。另用[合成连接](../../../src-tauri/src/acp_client/compute_dispatch/preparation/tests/peer/distribution/goose_peer.rs)核组合顺序。Goose 增加 Windows x64 1.64.0 的托管接法。没有 Windows 正式运行或外部扣费证据。
+- [OpenCode 指定服务](../../../src-tauri/src/acp_client/service_config/opencode.rs)复核配置冲突与实际模型选择，限制后台任务。[Goose 服务回执](../../../src-tauri/src/acp_client/service_config/goose_relay.rs)核模型不符、额外搜索与取消。MiMo 使用明确模型的回执只能核该次模型信息，无法从中认定同一付款项目。
+- 截至 \`e51331dcf\`，[独立登录准备](../../../src-tauri/src/acp_client/codex_daily/transport/login.rs)与官方历史读回使用合成目录及进程。Windows 只读路径仅在 Mac 对 Windows x64 目标做了交叉静态检查。未在云端运行、尝试登录或读真实账号。后续独审核登录重试、限额连续性、交出后关闭自动及回执缺失对队列的影响。
