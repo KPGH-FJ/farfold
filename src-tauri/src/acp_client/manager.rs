@@ -660,7 +660,7 @@ impl AcpManager {
             )
             .await?
         };
-        use super::service_config::{copilot, goose};
+        use super::service_config::{copilot, goose, goose_relay::Relay};
         let goose_version = (service.is_some() && goose::registered(agent))
             .then(|| agent.version.clone().unwrap_or_default());
         let copilot_api_type = copilot::launched_api_type(&environment);
@@ -735,6 +735,9 @@ impl AcpManager {
             None
         };
         let selected_opencode = agent.id == "opencode" && service.is_some();
+        let opencode_owner = selected_opencode
+            .then(|| Relay::require_opencode(service_relay.as_ref()))
+            .transpose()?;
         let cline = super::session_config::registered_cline(agent);
         let cline_image_package = if sdk.is_none() && !managed_copilot {
             super::handshake::cline_text_only_image_package(agent)
@@ -1200,7 +1203,16 @@ impl AcpManager {
             .is_some_and(|worker| worker.name == "farfold-copilot-sdk-text")
             && init_response.typed.agent_capabilities.load_session
             && init_response.auth_ids().is_empty();
-        if (managed_copilot && !verified_text_worker)
+        let verified_caller = match opencode_owner {
+            Some(owner) => {
+                owner
+                    .bind(&startup_process, &agent.command, &init_response)
+                    .await
+            }
+            None => true,
+        };
+        if !verified_caller
+            || (managed_copilot && !verified_text_worker)
             || (!managed_copilot
                 && service.is_some()
                 && copilot::registered(agent)

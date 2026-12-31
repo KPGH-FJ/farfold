@@ -4,7 +4,7 @@ use super::*;
 fn compile_with(selected: &ServiceSnapshot, config: Value) -> Result<Value, String> {
     let inherited = HashMap::from([("OPENCODE_CONFIG_CONTENT".into(), config.to_string())]);
     let original = inherited.clone();
-    let launch = compile(&agent("opencode"), selected, &inherited);
+    let launch = local_config(&agent("opencode"), selected, &inherited);
     assert_eq!(inherited, original);
     let env: HashMap<_, _> = launch?.env_overrides.into_iter().collect();
     let content = &env["OPENCODE_CONFIG_CONTENT"];
@@ -95,7 +95,7 @@ fn opencode_interpolation_and_variant_suffixes_cannot_redirect_a_selection() {
         assert!(compile_with(&selected, json!({})).is_err(), "{model}");
     }
     for key in ["synthetic\"override", "synthetic\\path", "synthetic\nother"] {
-        let mut selected = service("messages");
+        let mut selected = service("responses");
         selected.secret = key.into();
         assert!(compile_with(&selected, json!({})).is_err());
     }
@@ -109,4 +109,59 @@ fn opencode_interpolation_and_variant_suffixes_cannot_redirect_a_selection() {
             .unwrap()
             .ends_with("/owner/model:free")
     );
+}
+
+#[test]
+fn direct_open_never_exposes_a_long_lived_credential_in_either_protocol() {
+    for api in ["chat-completions", "responses", "messages"] {
+        let selected = service(api);
+        let inherited = HashMap::new();
+        let row = agent("opencode");
+        assert!(
+            super::super::compile(&row, &selected, &inherited).is_err(),
+            "{api}"
+        );
+    }
+}
+
+#[test]
+fn a_protocol_without_private_delivery_is_not_an_open_or_recovery_candidate() {
+    for source in ["registry", "discovered"] {
+        let mut row = agent("opencode");
+        row.source = source.into();
+        let capability = capability(&row);
+        assert!(!capability.api_types.contains(&"messages"));
+        assert!(capability.validated_api_types.is_empty());
+    }
+}
+
+#[test]
+fn local_credentials_do_not_cross_inherited_proxies_or_shadow_existing_keys() {
+    let row = agent("opencode");
+    let selected = service("chat-completions");
+    let mut inherited = HashMap::from([
+        ("no_proxy".into(), "example.test".into()),
+        ("NO_PROXY".into(), "sample.test".into()),
+    ]);
+    use crate::shell_env::EnvNames;
+    let config = compile_with_names(
+        &row,
+        &selected,
+        &inherited,
+        EnvNames::CaseSensitive,
+        Some(LOCAL),
+    )
+    .unwrap();
+    let env: HashMap<_, _> = config.env_overrides.into_iter().collect();
+    assert_eq!(env["no_proxy"], "example.test,127.0.0.1");
+    assert_eq!(env["NO_PROXY"], "sample.test,127.0.0.1");
+    assert!(
+        compile_with_names(&row, &selected, &inherited, EnvNames::Windows, Some(LOCAL)).is_err()
+    );
+    inherited.clear();
+    inherited.insert(
+        "OTHER_SETTING".into(),
+        format!("access {}", selected.secret),
+    );
+    assert!(local_config(&row, &selected, &inherited).is_err());
 }

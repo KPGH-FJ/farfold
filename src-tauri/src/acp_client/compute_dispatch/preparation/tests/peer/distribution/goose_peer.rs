@@ -72,7 +72,7 @@ async fn send(
     let (session, ended) = if agent == G {
         let (relay, received, worker) = Relay::local_provider("grok-4.3", "synthetic-X").await;
         provider = Some((received, worker));
-        open_selected(f, m, (G, "X"), guard, None, |_, choice, expected| {
+        open_selected(f, m, (G, "X"), guard, None, |_, choice, expected, _| {
             let snapshot = vault.snapshot(&f.store, choice, expected);
             let model = snapshot.identity.model.clone();
             assert_eq!(snapshot.api_type, "chat-completions");

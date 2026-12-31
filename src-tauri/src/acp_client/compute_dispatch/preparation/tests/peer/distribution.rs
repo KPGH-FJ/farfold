@@ -1,5 +1,5 @@
 //! Two synthetic ACP identities exercise the two catalog configuration formats.
-//! They have no provider client. Only the local fixture supplies billing facts.
+//! Only the loopback provider and the local fixture supply synthetic receipts.
 use super::*;
 use crate::{
     acp_client::service_config,
@@ -41,13 +41,19 @@ else:
  variable=entry["env_key"]
  extra.append({"id":"mode","category":"mode","name":"Mode","type":"select","currentValue":"read-only",
                "options":[{"value":v,"name":v} for v in ["read-only","agent","agent-full-access"]]})
-team=url=="https://api.grok.com/v1"
-if team:
- target={"synthetic-X":"X","synthetic-Y":"Y"}[os.environ[variable]]
+team=raw.startswith("grok-")
+if role=="A":
+ assert url.startswith("http://127.0.0.1:") and not os.environ[variable].startswith("synthetic-")
+ target={"grok-4.3":"X","grok-4.20":"Y"}[raw] if team else {"@ai-sdk/openai":"X","@ai-sdk/openai-compatible":"Y"}[entry["npm"]]
 else:
- target={"https://service.fixture.test/v1":"X","https://second.fixture.test/v1":"Y"}[url]
+ if team:
+  assert url=="https://api.grok.com/v1"
+  target={"synthetic-X":"X","synthetic-Y":"Y"}[os.environ[variable]]
+ else:
+  target={"https://service.fixture.test/v1":"X","https://second.fixture.test/v1":"Y"}[url]
+ assert os.environ[variable]=="synthetic-"+target
 expected={"X":"grok-4.3","Y":"grok-4.20"}[target] if team else "same-model"
-if raw!=expected or os.environ[variable]!="synthetic-"+target:
+if raw!=expected:
  raise ValueError("wrong model or synthetic credential")
 def initialize():
  suffix="-"+str(len(Path("seen").read_text(encoding="utf-8").splitlines())) if team else ""
@@ -99,21 +105,35 @@ async fn connect_guarded(
     previous: Option<(&str, Value)>,
     guard: Option<Arc<Prepared>>,
 ) -> Result<(String, Arc<Ended>), String> {
-    open_selected(f, m, pair, guard, previous, |row, selection, expected| {
-        let snapshot = vault.snapshot(&f.store, selection, expected);
-        let config = service_config::compile(row, &snapshot, &Default::default()).unwrap();
-        let revision = selected_service_revision(&snapshot.identity, &snapshot.connection_revision);
-        PreparedService {
-            environment: config.env_overrides.into_iter().collect(),
-            context: ServiceContext {
-                identity: snapshot.identity,
-                revision,
-                model_id: config.model_id,
-            },
-            delivery: config.delivery,
-            relay: None,
-        }
-    })
+    open_selected(
+        f,
+        m,
+        pair,
+        guard,
+        previous,
+        |row, selection, expected, relay| {
+            let snapshot = vault.snapshot(&f.store, selection, expected);
+            assert_eq!(snapshot.secret, format!("synthetic-{}", selection.id));
+            let config = if let Some(relay) = relay {
+                service_config::compile_opencode(row, &snapshot, &Default::default(), relay)
+                    .unwrap()
+            } else {
+                service_config::compile(row, &snapshot, &Default::default()).unwrap()
+            };
+            let revision =
+                selected_service_revision(&snapshot.identity, &snapshot.connection_revision);
+            PreparedService {
+                environment: config.env_overrides.into_iter().collect(),
+                context: ServiceContext {
+                    identity: snapshot.identity,
+                    revision,
+                    model_id: config.model_id,
+                },
+                delivery: config.delivery,
+                relay: None,
+            }
+        },
+    )
     .await
 }
 

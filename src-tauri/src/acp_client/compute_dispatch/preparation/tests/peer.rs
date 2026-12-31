@@ -2,6 +2,7 @@
 //! active prompt and turn observer. The synthetic launch replaces only
 //! installation, vault access and the external provider.
 use super::*;
+use crate::acp_client::service_config::goose_relay::Relay;
 use crate::acp_client::{
     active_prompt::{Input, Request},
     compute_dispatch::{self as dispatch, Submission},
@@ -17,12 +18,23 @@ mod distribution;
 
 #[derive(Default)]
 struct Ended {
+    provider: Option<Provider>,
     count: AtomicUsize,
     unconfirmed: AtomicUsize,
 }
 
+struct Provider(
+    Arc<std::sync::atomic::AtomicBool>,
+    tokio::task::JoinHandle<()>,
+);
+impl Drop for Provider {
+    fn drop(&mut self) {
+        self.1.abort();
+    }
+}
+
 const HEADER: &str = r#"
-import json,sys
+import json,sys,os
 from pathlib import Path
 sys.stdin.reconfigure(encoding="utf-8")
 extra=[]
@@ -33,6 +45,28 @@ def record(value):
 "#;
 
 const PEER: &str = r#"
+def relay_reply(text):
+ import http.client, urllib.parse
+ local=json.loads(os.environ["OPENCODE_CONFIG_CONTENT"])
+ provider,raw=local["model"].split("/",1)
+ entry=local["provider"][provider]
+ url=urllib.parse.urlsplit(entry["options"]["baseURL"])
+ assert url.scheme=="http" and url.hostname=="127.0.0.1" and url.path=="/v1"
+ assert entry["models"][raw]["provider"]["api"]==entry["options"]["baseURL"]
+ auth=os.environ[entry["options"]["apiKey"][5:-1]]
+ assert len(auth)>24 and not any(v in {"synthetic-X","synthetic-Y"} for v in os.environ.values())
+ chat=entry["npm"]=="@ai-sdk/openai-compatible"
+ request={"model":raw}
+ if chat: request["messages"]=[{"role":"user","content":text}]
+ else: request["input"]=text
+ path="/v1/chat/completions" if chat else "/v1/responses"
+ client=http.client.HTTPConnection(url.hostname,url.port,timeout=10)
+ client.request("POST",path,json.dumps(request),{"Content-Type":"application/json","Authorization":"Bearer "+auth})
+ response=client.getresponse()
+ assert response.status==200,response.status
+ data=json.load(response)
+ client.close()
+ return data["choices"][0]["message"]["content"] if chat else data["output"][0]["content"][0]["text"]
 config=[{"id":"model","category":"model","name":"Model","type":"select","currentValue":model,"options":[{"value":model,"name":"selected"}]}]+extra
 applied=False
 for line in sys.stdin:
@@ -40,7 +74,10 @@ for line in sys.stdin:
  method=m.get("method")
  if method=="initialize":
   sid=initialize()
-  respond(m,{"protocolVersion":1,"agentCapabilities":{"loadSession":True},"authMethods":[]})
+  result={"protocolVersion":1,"agentCapabilities":{"loadSession":True},"authMethods":[]}
+  if sys.argv[1] in ("A","selected"):
+   result["agentInfo"]={"name":"OpenCode","version":"1.0.0"}
+  respond(m,result)
  elif method=="session/new":
   applied=False
   respond(m,{"sessionId":sid,"configOptions":config})
@@ -58,7 +95,8 @@ for line in sys.stdin:
    continue
   p=m["params"]
   record(p["sessionId"]+" "+p["prompt"][0]["text"])
-  emit({"method":"session/update","params":{"sessionId":p["sessionId"],"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"reply"}}}})
+  reply=relay_reply(p["prompt"][0]["text"]) if sys.argv[1] in ("A","selected") else "reply"
+  emit({"method":"session/update","params":{"sessionId":p["sessionId"],"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":reply}}}})
   respond(m,{"stopReason":"end_turn"})
 "#;
 
@@ -93,6 +131,21 @@ fn register(f: &Fixture, agent_id: &str, name: &str, setup: &str) {
     let mut agent = f.row(agent_id);
     f.store.remove_agent(agent_id).unwrap();
     agent.command = crate::platform_tests::python();
+    #[cfg(target_os = "macos")]
+    {
+        // The developer tools shim execs a different image.
+        static PYTHON: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+        agent.command = PYTHON
+            .get_or_init(|| {
+                let output = std::process::Command::new(crate::platform_tests::python())
+                    .args(["-I", "-c", "import os,sys; p=sys.prefix+'/Resources/Python.app/Contents/MacOS/Python';print(p if os.path.isfile(p) else sys.executable)"])
+                    .output()
+                    .unwrap();
+                assert!(output.status.success());
+                String::from_utf8(output.stdout).unwrap().trim().into()
+            })
+            .clone();
+    }
     let file = f.cwd.join(format!("{agent_id}-peer.py"));
     std::fs::write(&file, format!("{HEADER}{setup}{PEER}")).unwrap();
     agent.args = vec![
@@ -121,11 +174,30 @@ async fn reopen(
     guard: Option<Arc<Prepared>>,
     previous: Option<(&str, Value)>,
 ) -> (String, Arc<Ended>) {
-    open_selected(f, m, (A, "X"), guard, previous, |_, _, _| PreparedService {
-        environment: crate::shell_env::command_env(),
-        context: context(f),
-        delivery: None,
-        relay: None,
+    open_selected(f, m, (A, "X"), guard, previous, |row, _, _, relay| {
+        let context = context(f);
+        let selected = crate::credentials::ServiceSnapshot {
+            identity: context.identity.clone(),
+            endpoint: "https://service.fixture.test/v1".into(),
+            api_type: "responses".into(),
+            models: vec![context.identity.model.clone()],
+            secret: "synthetic-X".into(),
+            connection_revision: context.revision.clone(),
+        };
+        let config = crate::acp_client::service_config::compile_opencode(
+            row,
+            &selected,
+            &Default::default(),
+            relay.unwrap(),
+        )
+        .unwrap();
+        assert_eq!(config.model_id, context.model_id);
+        PreparedService {
+            environment: config.env_overrides.into_iter().collect(),
+            context,
+            delivery: None,
+            relay: None,
+        }
     })
     .await
     .unwrap()
@@ -141,6 +213,7 @@ async fn open_selected(
         &AgentRow,
         &ServiceSelection,
         Option<&crate::credentials::ServiceIdentity>,
+        Option<&Relay>,
     ) -> PreparedService,
 ) -> Result<(String, Arc<Ended>), String> {
     let row = f.row(agent);
@@ -164,7 +237,26 @@ async fn open_selected(
     let launch = before_launch(&f.store, &row, &f.cwd, &mut service, guard)?.unwrap();
     let selected = service.as_ref().unwrap();
     launch.recheck(&f.store, &row, &f.cwd, selected)?;
-    let prepared = prepare_service(&row, selected, expected.as_ref());
+    let (relay, provider) = if agent == A {
+        let saved = crate::credentials::resource::selected(
+            f.store.get_setting(crate::credentials::SETTING)?,
+            &selected.id,
+            &selected.model,
+        )?;
+        let (link, failure, task) = Relay::selected_fixture(
+            &selected.model,
+            &format!("synthetic-{}", selected.id),
+            &saved.api_type,
+        )
+        .await;
+        (Some(link), Some(Provider(failure, task)))
+    } else {
+        (None, None)
+    };
+    let mut prepared = prepare_service(&row, selected, expected.as_ref(), relay.as_ref());
+    if let Some(relay) = relay {
+        assert!(prepared.relay.replace(relay).is_none());
+    }
     assert!(previous_binding.is_none_or(|binding| binding == launch.binding));
     let record =
         recorded.unwrap_or_else(|| ServiceRecord::configured(prepared.context.identity.clone()));
@@ -201,7 +293,10 @@ async fn open_selected(
     )
     .unwrap();
     let (result, receive) = tokio::sync::oneshot::channel();
-    let ended = Arc::new(Ended::default());
+    let ended = Arc::new(Ended {
+        provider,
+        ..Default::default()
+    });
     let sink = ended.clone();
     let replies = AtomicUsize::new(0);
     let config_options = crate::acp_client::service_config::opencode::for_open(
@@ -945,15 +1040,10 @@ async fn a_failed_relay_retires_only_its_connection_before_the_next_prompt() {
     let f = Fixture::new();
     register_peer(&f);
     let m = manager(&f);
-    let (session, _) = open(&f, &m, None).await;
+    let (session, ended) = open(&f, &m, None).await;
     let connection = m.session_connection(A, &f.cwd, &session).unwrap();
     let launch = connection.life.resource.get().unwrap();
-    let failed = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    launch
-        .watch_relay(crate::acp_client::service_config::goose_relay::Gate::new(
-            failed.clone(),
-        ))
-        .unwrap();
+    let failed = &ended.provider.as_ref().unwrap().0;
     assert!(matches!(
         manual_review(&f, &m, A, &session, "first"),
         Ok(Response::Current { .. })

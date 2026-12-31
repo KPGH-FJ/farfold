@@ -6,6 +6,39 @@ use std::collections::BTreeSet;
 
 use super::{Map, ServiceSnapshot, Value, json};
 
+pub(in crate::acp_client) const UNAVAILABLE: &str = "该服务暂时无法安全连接 OpenCode，原配置已保留";
+pub(in crate::acp_client) fn validate_launch(
+    row: &crate::meta_store::AgentRow,
+    api: &str,
+) -> Result<(), String> {
+    if super::catalog_id(row) != Some("opencode")
+        || row.args != ["acp"]
+        || !super::capability(row).api_types.contains(&api)
+    {
+        return Err(UNAVAILABLE.into());
+    }
+    Ok(())
+}
+
+// A user may have separately exported this exact key. Refuse the launch,
+// never erase their environment or silently give the process a second copy.
+pub(super) fn check_inheritance(
+    secret: &str,
+    env: &std::collections::HashMap<String, String>,
+) -> Result<(), String> {
+    if secret.is_empty()
+        || env.values().any(|v| v.contains(secret))
+        || std::env::vars_os().any(|(_, v)| {
+            v.as_encoded_bytes()
+                .windows(secret.len())
+                .any(|w| w == secret.as_bytes())
+        })
+    {
+        return Err(CONFLICT.into());
+    }
+    Ok(())
+}
+
 const CONFLICT: &str = "所选 API 与已有服务设置冲突，原设置未更改";
 const BACKGROUND: [&str; 3] = ["title", "summary", "compaction"];
 

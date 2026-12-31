@@ -33,6 +33,66 @@ pub(crate) struct PreparedService {
     pub relay: Option<super::service_config::goose_relay::Relay>,
 }
 
+async fn prepare_selected(
+    row: &AgentRow,
+    snapshot: crate::credentials::ServiceSnapshot,
+    mut environment: HashMap<String, String>,
+) -> Result<PreparedService, String> {
+    use super::service_config::{self, goose, goose_relay, opencode};
+    let revision = crate::credentials::selected_service_revision(
+        &snapshot.identity,
+        &snapshot.connection_revision,
+    );
+    let mut relay = None;
+    let (model_id, delivery) = if goose::registered(row) {
+        if snapshot.api_type != "chat-completions" {
+            return Err("Goose 需要 Chat Completions 格式的 API 配置".into());
+        }
+        let model = snapshot.identity.model.clone();
+        let link = goose_relay::start(snapshot.endpoint, model.clone(), snapshot.secret).await?;
+        goose::prepare_environment(&mut environment, &link, &model)?;
+        relay = Some(link);
+        (model, None)
+    } else {
+        let config = if row.id == "opencode" {
+            opencode::validate_launch(row, &snapshot.api_type)?;
+            let model = snapshot.identity.model.clone();
+            let link = match snapshot.api_type.as_str() {
+                "chat-completions" => {
+                    goose_relay::start(snapshot.endpoint.clone(), model, snapshot.secret.clone())
+                        .await?
+                }
+                "responses" => {
+                    goose_relay::start_responses(
+                        snapshot.endpoint.clone(),
+                        model,
+                        snapshot.secret.clone(),
+                    )
+                    .await?
+                }
+                _ => return Err(opencode::UNAVAILABLE.into()),
+            };
+            let config = service_config::compile_opencode(row, &snapshot, &environment, &link)?;
+            relay = Some(link);
+            config
+        } else {
+            service_config::compile(row, &snapshot, &environment)?
+        };
+        crate::shell_env::EnvNames::current().extend(&mut environment, config.env_overrides);
+        (config.model_id, config.delivery)
+    };
+    Ok(PreparedService {
+        environment,
+        delivery,
+        relay,
+        context: ServiceContext {
+            identity: snapshot.identity,
+            revision,
+            model_id,
+        },
+    })
+}
+
 /// Missing on old history means unknown, not proof of today's default service.
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -409,7 +469,7 @@ impl AcpManager {
             let data_dir = self.data_directory().to_owned();
             let location = cwd.to_owned();
             let launch = resource.clone().ok_or("请重新选择账号与服务")?;
-            let (mut prepared, goose_upstream) = store
+            let (snapshot, environment) = store
                 .run(move |store| {
                     if super::service_config::copilot::registered(&row)
                         && !super::service_config::copilot::verified(&row, store, &data_dir)
@@ -421,6 +481,14 @@ impl AcpManager {
                         return Err(super::service_config::goose::UNAVAILABLE.into());
                     }
                     launch.recheck(store, &row, &location, &selection)?;
+                    if row.id == "opencode" {
+                        let saved = crate::credentials::resource::selected(
+                            store.get_setting(crate::credentials::SETTING)?,
+                            &selection.id,
+                            &selection.model,
+                        )?;
+                        super::service_config::opencode::validate_launch(&row, &saved.api_type)?;
+                    }
                     let snapshot =
                         crate::credentials::service_snapshot(store, &selection, expected.as_ref())?;
                     // Explicit service selection does not inherit the legacy global
@@ -430,51 +498,10 @@ impl AcpManager {
                         &mut environment,
                         crate::auth::resolve_agent_env(&row.id, &row.env)?,
                     );
-                    let revision = crate::credentials::selected_service_revision(
-                        &snapshot.identity,
-                        &snapshot.connection_revision,
-                    );
-                    let (model_id, delivery, goose_upstream) = if goose {
-                        if snapshot.api_type != "chat-completions" {
-                            return Err("Goose 需要 Chat Completions 格式的 API 配置".into());
-                        }
-                        (
-                            snapshot.identity.model.clone(),
-                            None,
-                            Some((snapshot.endpoint, snapshot.secret)),
-                        )
-                    } else {
-                        let config = super::service_config::compile(&row, &snapshot, &environment)?;
-                        crate::shell_env::EnvNames::current()
-                            .extend(&mut environment, config.env_overrides);
-                        (config.model_id, config.delivery, None)
-                    };
-                    Ok((
-                        PreparedService {
-                            environment,
-                            delivery,
-                            relay: None,
-                            context: ServiceContext {
-                                identity: snapshot.identity,
-                                revision,
-                                model_id,
-                            },
-                        },
-                        goose_upstream,
-                    ))
+                    Ok((snapshot, environment))
                 })
                 .await?;
-            if let Some((endpoint, key)) = goose_upstream {
-                let model = &prepared.context.model_id;
-                let relay =
-                    super::service_config::goose_relay::start(endpoint, model.clone(), key).await?;
-                super::service_config::goose::prepare_environment(
-                    &mut prepared.environment,
-                    &relay,
-                    model,
-                )?;
-                prepared.relay = Some(relay);
-            }
+            let prepared = prepare_selected(&current, snapshot, environment).await?;
             Some(prepared)
         } else {
             None
@@ -819,6 +846,84 @@ mod tests {
         assert!(!matches(Path::new(chosen), chosen));
     }
 
+    #[tokio::test]
+    async fn selected_opencode_keeps_the_saved_key_out_of_the_complete_launch() {
+        let row = AgentRow {
+            id: "opencode".into(),
+            source: "registry".into(),
+            name: "sample".into(),
+            command: "opencode".into(),
+            args: vec!["acp".into()],
+            env: vec![],
+            version: None,
+            handshake: None,
+            created_at: 1,
+            updated_at: 1,
+        };
+        let fixture = |api: &str| crate::credentials::ServiceSnapshot {
+            identity: ServiceIdentity {
+                id: "selected".into(),
+                model: "sample".into(),
+                fingerprint: "example".into(),
+            },
+            endpoint: "https://provider.test/v1".into(),
+            api_type: api.into(),
+            models: vec!["sample".into()],
+            secret: ["upstream", "example"].join("-"),
+            connection_revision: "initial".into(),
+        };
+        let mut previous = None;
+        for api in ["chat-completions", "responses", "chat-completions"] {
+            let input = fixture(api);
+            let secret = input.secret.clone();
+            let endpoint = input.endpoint.clone();
+            let identity = input.identity.clone();
+            let inherited = HashMap::from([("OTHER_SETTING".into(), "preserved".into())]);
+            let ready = prepare_selected(&row, input, inherited).await.unwrap();
+            assert_eq!(ready.context.identity, identity);
+            let env = &ready.environment;
+            assert_eq!(env["OTHER_SETTING"], "preserved");
+            assert!(
+                env.values()
+                    .all(|s| !s.contains(&secret) && !s.contains(&endpoint))
+            );
+            let relay = ready.relay.unwrap();
+            let cfg: serde_json::Value =
+                serde_json::from_str(&env["OPENCODE_CONFIG_CONTENT"]).unwrap();
+            let id = super::super::service_config::provider_id(&identity);
+            let provider = &cfg["provider"][id];
+            assert_eq!(
+                provider["models"]["sample"]["provider"]["api"],
+                relay.base_url()
+            );
+            assert_eq!(provider["options"]["baseURL"], relay.base_url());
+            assert!(relay.base_url().starts_with("http://127.0.0.1:"));
+            let variable = provider["options"]["apiKey"]
+                .as_str()
+                .unwrap()
+                .strip_prefix("{env:")
+                .unwrap()
+                .strip_suffix('}')
+                .unwrap();
+            assert!(env[variable] == relay.token() && env[variable] != secret);
+            assert!(previous.as_deref() != Some(relay.token()));
+            previous = Some(relay.token().to_owned());
+            let stale = HashMap::from([(variable.to_owned(), secret)]);
+            assert!(prepare_selected(&row, fixture(api), stale).await.is_err());
+        }
+        assert!(
+            prepare_selected(&row, fixture("messages"), Default::default())
+                .await
+                .is_err()
+        );
+        let mut changed = row;
+        changed.args.push("unverified".into());
+        assert!(
+            prepare_selected(&changed, fixture("responses"), Default::default())
+                .await
+                .is_err()
+        );
+    }
     fn identity() -> ServiceIdentity {
         ServiceIdentity {
             id: "service-a".into(),

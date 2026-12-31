@@ -44,7 +44,9 @@ type RelayBody = UnsyncBoxBody<Bytes, io::Error>;
 
 mod access;
 mod receipt;
+mod requester;
 pub(in crate::acp_client) use access::Gate;
+use requester::{Caller, Scope};
 
 struct Denial {
     gate: Arc<Gate>,
@@ -57,6 +59,7 @@ type DenialObserver = Arc<std::sync::OnceLock<Denial>>;
 pub(crate) struct Relay {
     failed: Arc<AtomicBool>,
     denial: DenialObserver,
+    caller: Scope,
     base_url: String,
     #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
     port: u16,
@@ -116,6 +119,7 @@ enum WireApi {
 struct Route {
     active: ActiveInputs,
     denial: DenialObserver,
+    caller: Scope,
     failed: Arc<AtomicBool>,
     host: String,
     authorization: String,
@@ -187,6 +191,7 @@ async fn spawn(
     let route = Arc::new(Route {
         active: Default::default(),
         denial: Default::default(),
+        caller: Default::default(),
         failed: Default::default(),
         host: address.to_string(),
         authorization: format!("Bearer {token}"),
@@ -199,6 +204,7 @@ async fn spawn(
     Ok(Relay {
         failed: route.failed.clone(),
         denial: route.denial.clone(),
+        caller: route.caller.clone(),
         base_url: format!("http://{address}/v1"),
         #[cfg(any(all(target_os = "macos", target_arch = "aarch64"), test))]
         port: address.port(),
@@ -218,13 +224,15 @@ async fn serve(listener: TcpListener, route: Arc<Route>) {
                 if !peer.ip().is_loopback() || connections.len() >= CONNECTIONS {
                     continue;
                 }
+                let Ok(caller)=Caller::capture(&route.caller,&socket) else {continue};
                 let route = route.clone();
                 let issued = route.denial.get().and_then(|guard|guard.gate.capture());
                 connections.spawn(async move {
                     let service = service_fn(move |request| {
                         let route = route.clone();
                         let issued = issued.clone();
-                        async move { Ok::<_, Infallible>(dispatch(request, &route, issued).await) }
+                        let caller=caller.clone();
+                        async move { Ok::<_, Infallible>(dispatch(request, &route, issued,caller).await) }
                     });
                     let mut http = http1::Builder::new();
                     http.keep_alive(false)
@@ -251,6 +259,7 @@ async fn dispatch(
     request: Request<Incoming>,
     route: &Route,
     issued: Option<Arc<access::Issued>>,
+    caller: Option<Caller>,
 ) -> Response<RelayBody> {
     if request.uri().authority().is_some()
         || request.uri().scheme().is_some()
@@ -263,6 +272,9 @@ async fn dispatch(
         bool::from(supplied.as_bytes().ct_eq(route.authorization.as_bytes()))
     }) {
         return error(StatusCode::UNAUTHORIZED, "当前连接未获授权");
+    }
+    if !Caller::allowed(&route.caller, caller.as_ref()).await {
+        return error(StatusCode::FORBIDDEN, "当前程序未获授权");
     }
     match (
         route.wire_api,
@@ -287,7 +299,7 @@ async fn dispatch(
             let Some(issued) = issued else {
                 return error(StatusCode::FORBIDDEN, "此连接没有进行中的任务");
             };
-            inference(request, route, issued).await
+            inference(request, route, issued, caller).await
         }
         _ => error(StatusCode::NOT_FOUND, "当前连接未提供此操作"),
     }
@@ -379,6 +391,7 @@ async fn inference(
     request: Request<Incoming>,
     route: &Route,
     issued: Arc<access::Issued>,
+    caller: Option<Caller>,
 ) -> Response<RelayBody> {
     if !has_mime(request.headers(), "application/json") {
         return error(StatusCode::BAD_REQUEST, "模型请求格式无效");
@@ -423,6 +436,9 @@ async fn inference(
     } else {
         "application/json"
     };
+    if !Caller::allowed(&route.caller, caller.as_ref()).await {
+        return error(StatusCode::FORBIDDEN, "当前程序未获授权");
+    }
     let Some(mut forward) = Forward::begin(route, &body, issued) else {
         return error(StatusCode::CONFLICT, "上次请求未完成，请核对结果后重新连接");
     };
@@ -899,6 +915,7 @@ fn respond(status: StatusCode, content_type: &'static str, body: RelayBody) -> R
 mod tests {
     mod mimo;
     mod overlap;
+    mod requester;
     #[cfg(any(
         all(target_os = "macos", target_arch = "aarch64"),
         all(windows, target_arch = "x86_64")

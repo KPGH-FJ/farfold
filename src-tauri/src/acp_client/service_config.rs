@@ -70,11 +70,7 @@ pub(crate) fn capability(agent: &AgentRow) -> ServiceCapability {
         return goose::capability(agent);
     }
     let (api_types, validated_api_types, unavailable_reason) = match catalog_id(agent) {
-        Some("opencode") => (
-            vec!["chat-completions", "responses", "messages"],
-            vec!["chat-completions", "responses", "messages"],
-            None,
-        ),
+        Some("opencode") => (vec!["chat-completions", "responses"], vec![], None),
         Some("codex") => (vec!["responses"], vec!["responses"], None),
         // The adapter puts provider headers in SDK settings, and the SDK
         // serializes those settings in the Claude process arguments. Keep
@@ -187,13 +183,36 @@ pub(crate) fn compile(
         service,
         inherited,
         crate::shell_env::EnvNames::current(),
+        None,
     )
 }
+
+// Only this connection's local token and endpoint can enter OpenCode's
+// official environment. Identity and revision still describe the upstream.
+pub(super) fn compile_opencode(
+    agent: &AgentRow,
+    selected: &ServiceSnapshot,
+    inherited: &HashMap<String, String>,
+    relay: &goose_relay::Relay,
+) -> Result<LaunchConfig, String> {
+    if catalog_id(agent) != Some("opencode") {
+        return Err(opencode::UNAVAILABLE.into());
+    }
+    compile_with_names(
+        agent,
+        selected,
+        inherited,
+        crate::shell_env::EnvNames::current(),
+        Some((relay.base_url(), relay.token())),
+    )
+}
+
 fn compile_with_names(
     agent: &AgentRow,
     service: &ServiceSnapshot,
     inherited: &HashMap<String, String>,
     names: crate::shell_env::EnvNames,
+    local: Option<(&str, &str)>,
 ) -> Result<LaunchConfig, String> {
     let supported = capability(agent);
     if !supported.api_types.contains(&service.api_type.as_str()) {
@@ -235,9 +254,17 @@ fn compile_with_names(
     let suffix = provider_suffix(&service.identity);
     let provider_id = format!("farfold_{suffix}");
     let env_name = format!("FARFOLD_SERVICE_KEY_{}", suffix.to_uppercase());
+    let opencode = catalog_id(agent) == Some("opencode");
+    let (base, credential) = if opencode {
+        let route = local.ok_or(opencode::UNAVAILABLE)?;
+        opencode::check_inheritance(&service.secret, inherited)?;
+        route
+    } else {
+        (service.endpoint.as_str(), service.secret.as_str())
+    };
     if names
         .get(inherited, &env_name)?
-        .is_some_and(|existing| existing != &service.secret)
+        .is_some_and(|existing| opencode || existing != credential)
     {
         return Err("所选 API 的密钥与已有环境设置冲突，请检查后重试".into());
     }
@@ -245,7 +272,7 @@ fn compile_with_names(
     let (inline_name, mut config, model_id) = match catalog_id(agent) {
         Some("opencode") => {
             let mut config = inline_config(inherited, "OPENCODE_CONFIG_CONTENT", names)?;
-            let provider = opencode_provider(service, &env_name)?;
+            let provider = opencode_provider(service, &env_name, base)?;
             opencode::prepare(&mut config, service, &provider_id, provider)?;
             let model = format!("{provider_id}/{}", service.identity.model);
             ("OPENCODE_CONFIG_CONTENT", config, model)
@@ -269,8 +296,11 @@ fn compile_with_names(
     let encoded = serde_json::to_string(&config).map_err(|_| "无法准备 API 配置")?;
     let mut env_overrides = vec![
         (inline_name.into(), encoded),
-        (env_name, service.secret.clone()),
+        (env_name, credential.to_owned()),
     ];
+    if opencode {
+        env_overrides.extend(loopback_exclusions(inherited, names)?);
+    }
     if catalog_id(agent) == Some("codex") {
         env_overrides.push(("MODEL_PROVIDER".into(), provider_id));
     }
@@ -281,14 +311,40 @@ fn compile_with_names(
     })
 }
 
-fn opencode_provider(service: &ServiceSnapshot, env_name: &str) -> Result<Value, String> {
+/// Reuse the process-local loopback exception. Neither endpoint nor
+/// temporary token should be sent to an inherited HTTP proxy.
+fn loopback_exclusions(
+    environment: &HashMap<String, String>,
+    names: crate::shell_env::EnvNames,
+) -> Result<[(String, String); 2], String> {
+    let proxy = |key: &str| -> Result<Option<String>, String> {
+        Ok(names
+            .get(environment, key)?
+            .cloned()
+            .or_else(|| std::env::var(key).ok()))
+    };
+    let upper = proxy("NO_PROXY")?;
+    let lower = proxy("no_proxy")?;
+    let local = |value: Option<&String>| match value.filter(|value| !value.is_empty()) {
+        Some(value) => format!("{value},127.0.0.1"),
+        None => "127.0.0.1".to_owned(),
+    };
+    Ok([
+        ("NO_PROXY".into(), local(upper.as_ref().or(lower.as_ref()))),
+        ("no_proxy".into(), local(lower.as_ref().or(upper.as_ref()))),
+    ])
+}
+
+fn opencode_provider(
+    service: &ServiceSnapshot,
+    env_name: &str,
+    base: &str,
+) -> Result<Value, String> {
     let npm = match service.api_type.as_str() {
         "chat-completions" => "@ai-sdk/openai-compatible",
         "responses" => "@ai-sdk/openai",
-        "messages" => "@ai-sdk/anthropic",
         _ => return Err("请选择接口格式".into()),
     };
-    let base = crate::api_endpoint::base_url(&service.endpoint, &service.api_type)?;
     let models: Map<String, Value> = service
         .models
         .iter()
@@ -353,6 +409,21 @@ mod tests {
     use super::*;
     use crate::credentials::ServiceIdentity;
 
+    const LOCAL: (&str, &str) = ("http://127.0.0.1:31876/v1", "temporary-connection");
+    fn local_config(
+        row: &AgentRow,
+        service: &ServiceSnapshot,
+        env: &HashMap<String, String>,
+    ) -> Result<LaunchConfig, String> {
+        compile_with_names(
+            row,
+            service,
+            env,
+            crate::shell_env::EnvNames::current(),
+            Some(LOCAL),
+        )
+    }
+
     fn agent(id: &str) -> AgentRow {
         AgentRow {
             id: id.into(),
@@ -394,7 +465,8 @@ mod tests {
                 inline_name.to_ascii_lowercase(),
                 json!({"model_reasoning_effort":"high", "other":{"keep":true}}).to_string(),
             )]);
-            let launch = compile_with_names(&agent(id), &selected, &inherited, names).unwrap();
+            let launch =
+                compile_with_names(&agent(id), &selected, &inherited, names, Some(LOCAL)).unwrap();
             let key_name = launch
                 .env_overrides
                 .iter()
@@ -408,13 +480,22 @@ mod tests {
             let settings: Value = serde_json::from_str(&merged[inline_name]).unwrap();
             assert_eq!(settings["model_reasoning_effort"], "high");
             assert_eq!(settings["other"]["keep"], true);
-            assert_eq!(merged[&key_name], selected.secret);
+            assert_eq!(
+                merged[&key_name],
+                if id == "opencode" {
+                    LOCAL.1
+                } else {
+                    &selected.secret
+                }
+            );
             let mut conflict = inherited;
             conflict.insert(
                 key_name.to_ascii_lowercase(),
                 "synthetic-other-account".into(),
             );
-            assert!(compile_with_names(&agent(id), &selected, &conflict, names).is_err());
+            assert!(
+                compile_with_names(&agent(id), &selected, &conflict, names, Some(LOCAL)).is_err()
+            );
         }
     }
 
@@ -477,7 +558,7 @@ mod tests {
             .to_string(),
         )]);
         let original = service("chat-completions");
-        let first = compile(&agent("opencode"), &original, &inherited).unwrap();
+        let first = local_config(&agent("opencode"), &original, &inherited).unwrap();
         let env: HashMap<_, _> = first.env_overrides.into_iter().collect();
         let config: Value = serde_json::from_str(&env["OPENCODE_CONFIG_CONTENT"]).unwrap();
         assert_eq!(config["permission"]["edit"], "ask");
@@ -495,22 +576,19 @@ mod tests {
         let mut changed = service("chat-completions");
         changed.identity.fingerprint = "source-b".into();
         changed.endpoint = "https://another.test/v1".into();
-        let second = compile(&agent("opencode"), &changed, &inherited).unwrap();
+        let second = local_config(&agent("opencode"), &changed, &inherited).unwrap();
         assert_ne!(first.model_id, second.model_id);
     }
 
     #[test]
     fn one_responses_record_is_compiled_for_both_supported_agents() {
         let selected = service("responses");
-        let open = compile(&agent("opencode"), &selected, &HashMap::new()).unwrap();
+        let open = local_config(&agent("opencode"), &selected, &HashMap::new()).unwrap();
         let env: HashMap<_, _> = open.env_overrides.into_iter().collect();
         let config: Value = serde_json::from_str(&env["OPENCODE_CONFIG_CONTENT"]).unwrap();
         let id = open.model_id.split('/').next().unwrap();
         assert_eq!(config["provider"][id]["npm"], "@ai-sdk/openai");
-        assert_eq!(
-            config["provider"][id]["options"]["baseURL"],
-            selected.endpoint
-        );
+        assert_eq!(config["provider"][id]["options"]["baseURL"], LOCAL.0);
         assert!(config["provider"][id]["models"][&selected.identity.model].is_object());
         let codex = compile(&agent("codex"), &selected, &HashMap::new()).unwrap();
         assert_eq!(codex.model_id, selected.identity.model);
@@ -523,7 +601,7 @@ mod tests {
             ("responses", "@ai-sdk/openai"),
         ] {
             let selected = service(api);
-            let launch = compile(&agent("opencode"), &selected, &HashMap::new()).unwrap();
+            let launch = local_config(&agent("opencode"), &selected, &HashMap::new()).unwrap();
             let env: HashMap<_, _> = launch.env_overrides.into_iter().collect();
             let config: Value = serde_json::from_str(&env["OPENCODE_CONFIG_CONTENT"]).unwrap();
             let provider_id = launch.model_id.split('/').next().unwrap();
@@ -531,33 +609,13 @@ mod tests {
                 let model = &config["provider"][provider_id]["models"][id];
                 assert_eq!(model["id"], *id);
                 assert_eq!(model["provider"]["npm"], npm);
-                assert_eq!(model["provider"]["api"], selected.endpoint);
+                assert_eq!(model["provider"]["api"], LOCAL.0);
             }
         }
     }
 
     #[test]
-    fn messages_translation_preserves_identity_and_only_opencode_is_admitted() {
-        let capability = capability(&agent("opencode"));
-        assert!(capability.api_types.contains(&"messages"));
-        assert!(capability.validated_api_types.contains(&"messages"));
-        for id in ["codex", "pi", "claude", "unknown"] {
-            let row = agent(id);
-            assert!(!super::capability(&row).api_types.contains(&"messages"));
-            assert!(
-                !super::capability(&row)
-                    .validated_api_types
-                    .contains(&"messages")
-            );
-            assert!(compile(&row, &service("messages"), &HashMap::new()).is_err());
-        }
-        let mut custom = agent("opencode");
-        custom.source = "custom".into();
-        assert!(compile(&custom, &service("messages"), &HashMap::new()).is_err());
-        let mut discovered = agent("opencode");
-        discovered.source = "discovered".into();
-        assert!(compile(&discovered, &service("messages"), &HashMap::new()).is_ok());
-
+    fn messages_preserves_saved_identity_but_never_releases_a_long_lived_secret() {
         for endpoint in [
             "https://api.anthropic.com",
             "https://api.anthropic.com/v1",
@@ -568,42 +626,22 @@ mod tests {
             selected.endpoint = endpoint.into();
             let identity = selected.identity.clone();
             let revision = selected.connection_revision.clone();
-            let launch = compile(&agent("opencode"), &selected, &HashMap::new()).unwrap();
-            let env: HashMap<_, _> = launch.env_overrides.into_iter().collect();
-            let config: Value = serde_json::from_str(&env["OPENCODE_CONFIG_CONTENT"]).unwrap();
-            let provider_id = launch.model_id.split('/').next().unwrap();
-            let provider = &config["provider"][provider_id];
-            let base = crate::api_endpoint::base_url(endpoint, "messages").unwrap();
-            assert_eq!(provider["npm"], "@ai-sdk/anthropic");
-            assert_eq!(provider["options"]["baseURL"], base);
-            let secret_ref = provider["options"]["apiKey"].as_str().unwrap();
-            let secret_name = secret_ref
-                .strip_prefix("{env:")
-                .unwrap()
-                .strip_suffix('}')
-                .unwrap();
-            assert_eq!(env[secret_name], selected.secret);
-            assert_eq!(env.len(), 2);
-            assert!(!env["OPENCODE_CONFIG_CONTENT"].contains(&selected.secret));
-            assert!(provider["options"].get("headers").is_none());
-            assert!(provider["options"].get("authToken").is_none());
-            for id in &selected.models {
-                let model = &provider["models"][id];
-                assert_eq!(model["id"], *id);
-                assert_eq!(model["provider"]["npm"], "@ai-sdk/anthropic");
-                assert_eq!(model["provider"]["api"], base);
-                assert!(model.get("limit").is_none());
+            for id in ["opencode", "codex", "pi", "claude", "unknown"] {
+                let row = agent(id);
+                assert!(!capability(&row).api_types.contains(&"messages"));
+                assert!(!capability(&row).validated_api_types.contains(&"messages"));
+                assert!(local_config(&row, &selected, &HashMap::new()).is_err());
             }
-            assert_eq!(selected.identity, identity);
+            assert_eq!(identity, selected.identity);
+            assert_eq!(revision, selected.connection_revision);
             assert_eq!(selected.endpoint, endpoint);
-            assert_eq!(selected.connection_revision, revision);
         }
     }
 
     #[test]
     fn opencode_same_id_conflicts_do_not_replace_route_model_or_authentication() {
-        let selected = service("messages");
-        let first = compile(&agent("opencode"), &selected, &HashMap::new()).unwrap();
+        let selected = service("chat-completions");
+        let first = local_config(&agent("opencode"), &selected, &HashMap::new()).unwrap();
         let env: HashMap<_, _> = first.env_overrides.into_iter().collect();
         let original: Value = serde_json::from_str(&env["OPENCODE_CONFIG_CONTENT"]).unwrap();
         let provider_id = first.model_id.split('/').next().unwrap();
@@ -649,7 +687,7 @@ mod tests {
             let inherited = HashMap::from([("OPENCODE_CONFIG_CONTENT".into(), config.to_string())]);
             let before = inherited.clone();
             assert_eq!(
-                compile(&agent("opencode"), &selected, &inherited)
+                local_config(&agent("opencode"), &selected, &inherited)
                     .err()
                     .unwrap(),
                 "所选 API 与已有服务设置冲突，原设置未更改"
@@ -660,8 +698,8 @@ mod tests {
 
     #[test]
     fn opencode_retains_provider_restrictions_and_accepts_only_identical_owned_entry() {
-        let selected = service("messages");
-        let first = compile(&agent("opencode"), &selected, &HashMap::new()).unwrap();
+        let selected = service("chat-completions");
+        let first = local_config(&agent("opencode"), &selected, &HashMap::new()).unwrap();
         let env: HashMap<_, _> = first.env_overrides.into_iter().collect();
         let mut config: Value = serde_json::from_str(&env["OPENCODE_CONFIG_CONTENT"]).unwrap();
         let provider_id = first.model_id.split('/').next().unwrap();
@@ -673,13 +711,13 @@ mod tests {
         let inherited = HashMap::from([("OPENCODE_CONFIG_CONTENT".into(), config.to_string())]);
         let before = inherited.clone();
         // Refuse before launching an interpreter or handing it a credential.
-        assert!(compile(&agent("opencode"), &selected, &inherited).is_err());
+        assert!(local_config(&agent("opencode"), &selected, &inherited).is_err());
         assert_eq!(inherited, before);
         config["disabled_providers"] = json!(["another"]);
         config["enabled_providers"] = json!([provider_id]);
         let inherited = HashMap::from([("OPENCODE_CONFIG_CONTENT".into(), config.to_string())]);
         let before = inherited.clone();
-        let second = compile(&agent("opencode"), &selected, &inherited).unwrap();
+        let second = local_config(&agent("opencode"), &selected, &inherited).unwrap();
         let env: HashMap<_, _> = second.env_overrides.into_iter().collect();
         let after: Value = serde_json::from_str(&env["OPENCODE_CONFIG_CONTENT"]).unwrap();
         assert_eq!(after, config);

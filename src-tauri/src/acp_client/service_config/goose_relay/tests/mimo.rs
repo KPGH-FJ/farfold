@@ -11,6 +11,7 @@ fn direct(url: &str) -> (Forward, super::super::access::Turn, Arc<Gate>, Fixture
     let route = Route {
         active: Default::default(),
         denial: Default::default(),
+        caller: Default::default(),
         failed: Default::default(),
         host: "localhost".into(),
         authorization: String::new(),

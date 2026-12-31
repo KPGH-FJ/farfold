@@ -81,3 +81,10 @@
 - [两种执行者](../../../src-tauri/src/acp_client/compute_dispatch/preparation/tests/peer/distribution/team.rs)用合成的 Goose、OpenCode 及同团队 Grok 服务回执，核手选、撤权后由剩余获准组合单侧交出和拒绝重复提交。另用[合成连接](../../../src-tauri/src/acp_client/compute_dispatch/preparation/tests/peer/distribution/goose_peer.rs)核组合顺序。Goose 增加 Windows x64 1.64.0 的托管接法。没有 Windows 正式运行或外部扣费证据。
 - [OpenCode 指定服务](../../../src-tauri/src/acp_client/service_config/opencode.rs)复核配置冲突与实际模型选择，限制后台任务。[Goose 服务回执](../../../src-tauri/src/acp_client/service_config/goose_relay.rs)核模型不符、额外搜索与取消。MiMo 使用明确模型的回执只能核该次模型信息，无法从中认定同一付款项目。
 - 截至 \`e51331dcf\`，[独立登录准备](../../../src-tauri/src/acp_client/codex_daily/transport/login.rs)与官方历史读回使用合成目录及进程。Windows 只读路径仅在 Mac 对 Windows x64 目标做了交叉静态检查。未在云端运行、尝试登录或读真实账号。后续独审核登录重试、限额连续性、交出后关闭自动及回执缺失对队列的影响。
+
+### 指定服务的连接归属
+
+- [OpenCode 官方 ACP](https://github.com/anomalyco/opencode/blob/v2.7.0/packages/cli/src/commands/handlers/acp.ts#L22-L35)启动[独立的同程序服务](https://github.com/anomalyco/opencode/blob/v2.7.0/packages/cli/src/services/standalone.ts#L17-L35)。仅核官方源码。普通命令可以另起进程，临时凭据本身不足以放行。未观察到真实泄密。
+- Mac [隔离进程](../../../src-tauri/src/acp_client/service_config/goose_relay/tests/requester.rs)用同一临时凭据向回环测试服务提交。未绑定、无关进程、父进程、同一程序的下级进程和停止后的原进程均被拒绝，测试服务只收到指定子进程的一次有效提交。[启动与重连](../../../src-tauri/src/acp_client/service_connection.rs)核两种接口不交出原密钥。[选定与续做](../../../src-tauri/src/acp_client/compute_dispatch/preparation/tests/peer.rs)对合成 ACP 走真实本机连接，保留未选方隔离和原会话归属观察。
+- [Mac 进程及套接字读取](../../../src-tauri/native/ModelConnection.m)沿用系统 [libproc](https://github.com/apple-oss-distributions/xnu/blob/main/libsyscall/wrappers/libproc/libproc.h) 机制，系统不承诺接口稳定。Windows 使用[原 Job](../../../src-tauri/src/windows_process/service_peer.rs)和[限定查询](https://learn.microsoft.com/en-us/windows/win32/fwp/wmi/nettcpipprov/msft-nettcpconnection)，仅交叉静态检查。未验证 Windows 实际权限。两端均不能据此证明同一已核进程内任意插件的意图或共享套接字的逐次写入者。无法隔离的环境不得作为实测通过。
+- 手选、自动和原会话共用此次改动。仅补核受影响的 OpenCode 指定服务及共用路径，保留旧观察。正式包仍需核实际程序、预期开销、同源首发、取消、冷开续做和服务回执。Messages 不自动迁移，Responses 对工具与复杂历史的限制见[接口边界](../../specs/compute-resources.md#ac-compute-04)。

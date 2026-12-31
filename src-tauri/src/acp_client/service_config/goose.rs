@@ -181,18 +181,7 @@ fn prepare(
 ) -> Result<(), String> {
     // The peer receives only a scoped relay token. The selected upstream key
     // is owned by the relay, and the official env route cannot reuse old auth.
-    let proxy = |key: &str| -> Result<Option<String>, String> {
-        Ok(names
-            .get(environment, key)?
-            .cloned()
-            .or_else(|| std::env::var(key).ok()))
-    };
-    let upper = proxy("NO_PROXY")?;
-    let lower = proxy("no_proxy")?;
-    let local = |value: Option<&String>| match value.filter(|value| !value.is_empty()) {
-        Some(value) => format!("{value},127.0.0.1"),
-        None => "127.0.0.1".to_owned(),
-    };
+    let local = super::loopback_exclusions(environment, names)?;
     names.extend(
         environment,
         [
@@ -205,10 +194,9 @@ fn prepare(
             ("OPENAI_CUSTOM_HEADERS".into(), String::new()),
             ("OPENAI_ORGANIZATION".into(), String::new()),
             ("OPENAI_PROJECT".into(), String::new()),
-            ("NO_PROXY".into(), local(upper.as_ref().or(lower.as_ref()))),
-            ("no_proxy".into(), local(lower.as_ref().or(upper.as_ref()))),
         ],
     );
+    names.extend(environment, local);
     Ok(())
 }
 
