@@ -50,6 +50,18 @@ native(
   async () => {
     for (const [page, empty] of [
       [{ data: [], nextCursor: null }, true],
+      [
+        {
+          data: [],
+          nextCursor: null,
+          backwardsCursor: null,
+          itemsRevision: null,
+        },
+        true,
+      ],
+      [{ data: [], nextCursor: null, itemsRevision: "unverified" }, false],
+      [{ data: [], nextCursor: null, itemsRevision: 0 }, false],
+      [{ data: [], nextCursor: null, itemsRevision: null, extra: null }, false],
       [{ data: [], nextCursor: null, backwardsCursor: "omitted" }, false],
       [
         {

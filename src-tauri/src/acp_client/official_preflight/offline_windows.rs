@@ -407,6 +407,23 @@ mod tests {
     }
 
     #[test]
+    fn native_history_requires_the_held_owner_during_worker_replay() {
+        let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../scripts/codex-windows-history.fixture.mjs");
+        let mut command = Command::new("node");
+        command
+            .arg(fixture)
+            .arg(crate::windows_process::helper_executable().unwrap());
+        prevent_inherited_connections(&mut command).unwrap();
+        let result = command.output().expect("start the Node history fixture");
+        assert!(
+            result.status.success(),
+            "synthetic replay failed: {:?}",
+            result.status
+        );
+    }
+
+    #[test]
     fn broadly_readable_auth_fails_even_when_the_current_user_can_read_it() {
         use crate::file_access::security_test_fixture::OwnedDacl;
         let tmp = crate::test_support::tempdir().unwrap();

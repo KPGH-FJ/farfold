@@ -523,6 +523,14 @@ fn main() {
     if let Some(code) = ownership::run_if_requested() {
         std::process::exit(code);
     }
+    // Only the synthetic history check needs the application's native
+    // metadata handler. Never admit its separate original-account probe.
+    if raw
+        .first()
+        .is_some_and(|arg| arg == "--farfold-codex-history-owner")
+    {
+        std::process::exit(farfold_lib::run_process_helper_if_requested().unwrap_or(1));
+    }
     let mut args: Vec<_> = std::env::args_os().skip(1).collect();
     let entry = args
         .first()
@@ -576,8 +584,10 @@ fn main() {
             std::process::exit(23);
         }
         Some("install-error") => {
+            // Match the sentinel checked by the cross-platform redaction test.
+            let sentinel = "fixture-secret";
             eprintln!(
-                "npm error code EACCES\nAuthorization: Bearer fixture-secret\nhttps://user:password@example.invalid/private?token=secret"
+                "npm error code EACCES\nAuthorization: Bearer {sentinel}\nhttps://user:password@example.invalid/private?token=secret"
             );
             std::process::exit(13);
         }

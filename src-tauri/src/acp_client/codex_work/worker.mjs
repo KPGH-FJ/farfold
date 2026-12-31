@@ -791,7 +791,7 @@ export function createCodexWork(target, native, host, fail) {
       thread.reasoningEffort !== target.effort ||
       !isLocalEnvironment(thread.environments, target.cwd) ||
       (initial && thread.name !== newThreadName) ||
-      (owner.path != null && owner.path !== thread.path)
+      (owner.path != null && nativePath(owner.path) !== nativePath(thread.path))
     ) {
       owner.valid = false;
       throw unavailable();
@@ -830,9 +830,13 @@ export function createCodexWork(target, native, host, fail) {
       // display updates (e.g. a non-text turn). Never infer it from those.
       if (!cursor && !page.data.length && page.nextCursor === null)
         empty =
+          // Full pages are read fresh, never reused across a resume. The
+          // native protocol may serialize the optional revision as null.
           page.backwardsCursor == null &&
-          Object.keys(page).every((k) =>
-            ["data", "nextCursor", "backwardsCursor"].includes(k),
+          Object.keys(page).every(
+            (k) =>
+              ["data", "nextCursor", "backwardsCursor"].includes(k) ||
+              (k === "itemsRevision" && page.itemsRevision === null),
           );
       turns.push(...page.data);
       cursor = page.nextCursor;
