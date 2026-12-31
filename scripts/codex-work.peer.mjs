@@ -216,22 +216,28 @@ const readSettings = {
   activePermissionProfile: { id: readProfile },
   sandbox: { type: "readOnly", networkAccess: false },
 };
-function readConfig() {
+function readConfig(root = historyRoot) {
   const result = structuredClone(workConfig);
   const profile = result.config.permissions.farfold_work;
   result.config.default_permissions = readProfile;
   profile.filesystem[":workspace_roots"] = { ".": "read" };
+  delete profile.filesystem[dirname(historyRoot)];
+  profile.filesystem[dirname(root)] = "deny";
   profile.filesystem[join(dirname(cwd), "original")] = "deny";
   result.config.permissions = { [readProfile]: profile };
   result.config.web_search = "disabled";
   return result;
 }
-function readWorker(override = () => undefined, historyHelper) {
+function readWorker(
+  override = () => undefined,
+  historyHelper,
+  root = historyRoot,
+) {
   return fixture(
     (method, calls) => {
       const alt = override(method, calls);
       if (alt !== undefined) return alt;
-      if (method === "config/read") return readConfig();
+      if (method === "config/read") return readConfig(root);
       if (method === "thread/start" || method === "thread/resume")
         return { ...readSettings, thread: { ...thread, path: rollout } };
     },
@@ -239,6 +245,7 @@ function readWorker(override = () => undefined, historyHelper) {
     {
       ...target,
       readOnly: true,
+      historyRoot: root,
       originalRoot: join(dirname(cwd), "original"),
       historyHelper,
     },

@@ -322,11 +322,22 @@ mod tests {
 
     #[test]
     fn independent_logout_binds_only_the_last_reviewed_private_file() {
-        let tmp = crate::test_support::tempdir().unwrap();
-        let other = crate::test_support::tempdir().unwrap();
-        let base = tmp.path().canonicalize().unwrap();
+        #[cfg(unix)]
+        let (tmp, other) = (
+            crate::test_support::tempdir().unwrap(),
+            crate::test_support::tempdir().unwrap(),
+        );
+        #[cfg(unix)]
+        let (base, original) = (
+            tmp.path().canonicalize().unwrap(),
+            other.path().canonicalize().unwrap(),
+        );
+        #[cfg(windows)]
+        let tmp =
+            offline::private_fixture(&["app", "app/codex-app-server", "original"], &["pending"]);
+        #[cfg(windows)]
+        let (base, original) = (tmp.path().join("app"), tmp.path().join("original"));
         let root = base.join(PROFILE);
-        let original = other.path().canonicalize().unwrap();
         create_if_missing(&root).unwrap();
         #[cfg(unix)]
         let profile = super::super::Profile::open(&base, &original).unwrap();
@@ -340,6 +351,8 @@ mod tests {
         };
         let file = root.join("auth.json");
         assert!(logout_id(&profile).is_none());
+        #[cfg(windows)]
+        fs::rename(tmp.path().join("pending"), &file).unwrap();
         fs::write(&file, b"synthetic").unwrap();
         #[cfg(unix)]
         {

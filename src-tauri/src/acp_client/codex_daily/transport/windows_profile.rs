@@ -65,10 +65,12 @@ mod tests {
 
     #[test]
     fn private_history_must_not_alias_original_files_or_directories() {
-        let root = crate::test_support::tempdir().unwrap();
+        let root = super::super::offline::private_fixture(
+            &["profile", "profile/sessions", "profile/sessions/2026"],
+            &["profile/sessions/2026/rollout.jsonl", "original"],
+        );
         let profile = root.path().join("profile");
         let nested = profile.join("sessions").join("2026");
-        fs::create_dir_all(&nested).unwrap();
         let history = nested.join("rollout.jsonl");
         fs::write(&history, "synthetic").unwrap();
         let pin = PinnedPath::directory(&profile).unwrap();

@@ -283,6 +283,73 @@ pub(crate) fn helper_if_requested() -> Option<i32> {
     Some(if valid { 0 } else { 1 })
 }
 
+// CI can run with an elevated token whose default owner is a group. Give
+// only these new synthetic objects the current user's SID at creation. Never
+// take ownership of an existing object or change production admission.
+#[cfg(test)]
+pub(in crate::acp_client) fn private_fixture(dirs: &[&str], files: &[&str]) -> tempfile::TempDir {
+    use std::{io::Write, process::Stdio};
+    let tmp = crate::test_support::tempdir().unwrap();
+    for name in dirs.iter().chain(files) {
+        assert!(name.split('/').all(|part| {
+            !matches!(part, "" | "." | "..")
+                && part
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
+        }));
+    }
+    let shell = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+        .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+    let create = r#"
+$ErrorActionPreference = 'Stop'
+$parts = [Console]::In.ReadToEnd().Split(':')
+if ($parts.Length -ne 2) { exit 1 }
+$root = (Get-Location).ProviderPath
+if (([IO.File]::GetAttributes($root) -band [IO.FileAttributes]::ReparsePoint) -or
+    [IO.Directory]::GetFileSystemEntries($root).Length) { exit 1 }
+$user = [Security.Principal.WindowsIdentity]::GetCurrent().User
+$dir = [Security.AccessControl.DirectorySecurity]::new()
+$dir.SetOwner($user)
+$dir.SetAccessRuleProtection($true, $false)
+$dir.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new(
+  $user, 'FullControl', 'ContainerInherit, ObjectInherit', 'None', 'Allow'))
+foreach ($name in $parts[0].Split(';')) {
+  $path = [IO.Path]::Combine($root, $name)
+  if (Test-Path -LiteralPath $path) { exit 1 }
+  [void][IO.Directory]::CreateDirectory($path, $dir)
+  if ([IO.File]::GetAttributes($path) -band [IO.FileAttributes]::ReparsePoint) { exit 1 }
+}
+$file = [Security.AccessControl.FileSecurity]::new()
+$file.SetOwner($user)
+$file.SetAccessRuleProtection($true, $false)
+$file.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new($user,'FullControl','Allow'))
+foreach ($name in $parts[1].Split(';')) {
+  $stream = [IO.FileStream]::new([IO.Path]::Combine($root, $name), [IO.FileMode]::CreateNew,
+    [Security.AccessControl.FileSystemRights]::Write, [IO.FileShare]::None,
+    4096, [IO.FileOptions]::None, $file)
+  $stream.Dispose()
+}
+"#;
+    let mut command = Command::new(shell);
+    prevent_inherited_connections(&mut command).unwrap();
+    let mut child = command
+        .current_dir(tmp.path())
+        .stdin(Stdio::piped())
+        .args(["-NoProfile", "-NonInteractive", "-Command", create])
+        .spawn()
+        .expect("create the private Windows fixture");
+    let input = format!("{}:{}", dirs.join(";"), files.join(";"));
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(input.as_bytes())
+        .unwrap();
+    let status = child.wait().unwrap();
+    assert!(status.success(), "private Windows fixture: {status:?}");
+    tmp
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,15 +380,19 @@ mod tests {
 
     #[test]
     fn original_id_cannot_be_read_during_repair_or_replaced_during_the_check() {
-        let tmp = crate::test_support::tempdir().unwrap();
-        let path = tmp.path().join("installation_id");
+        let tmp = private_fixture(
+            &["original"],
+            &["original/auth.json", "original/installation_id"],
+        );
+        let home = tmp.path().join("original");
+        let path = home.join("installation_id");
         fs::write(
             &path,
             format!("{:08x}-{:04x}-{:04x}-{:04x}-{:012x}", 9, 2, 3, 4, 5),
         )
         .unwrap();
-        fs::write(tmp.path().join("auth.json"), b"synthetic").unwrap();
-        let open = || Original::capture(private_directory(tmp.path()).unwrap());
+        fs::write(home.join("auth.json"), b"synthetic").unwrap();
+        let open = || Original::capture(private_directory(&home).unwrap());
         let peer = File::options().read(true).write(true).open(&path).unwrap();
         peer.try_lock().unwrap();
         assert!(open().is_err());
@@ -330,7 +401,7 @@ mod tests {
         assert!(peer.try_lock().is_err());
         peer.try_lock_shared().unwrap();
         assert!(held.current());
-        assert!(fs::rename(&path, tmp.path().join("moved")).is_err());
+        assert!(fs::rename(&path, home.join("moved")).is_err());
         peer.unlock().unwrap();
         drop(held);
         peer.try_lock().unwrap();
@@ -360,12 +431,28 @@ mod tests {
 
     #[test]
     fn native_history_requires_the_held_owner_during_worker_replay() {
+        let tmp = private_fixture(
+            &["codex-app-server", "codex-app-server/sessions"],
+            &[
+                "codex-app-server/sessions/rollout-fixture-demo-talk.jsonl",
+                "codex-app-server/sessions/rollout-second-demo-talk.jsonl",
+            ],
+        );
+        let profile = tmp.path().join("codex-app-server");
+        let sessions = profile.join("sessions");
+        for name in [
+            "rollout-fixture-demo-talk.jsonl",
+            "rollout-second-demo-talk.jsonl",
+        ] {
+            history(&profile, &sessions.join(name)).unwrap();
+        }
         let fixture = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../scripts/codex-windows-history.fixture.mjs");
         let mut command = Command::new("node");
         command
             .arg(fixture)
-            .arg(crate::windows_process::helper_executable().unwrap());
+            .arg(crate::windows_process::helper_executable().unwrap())
+            .arg(sessions);
         prevent_inherited_connections(&mut command).unwrap();
         let result = command.output().expect("start the Node history fixture");
         assert!(
@@ -378,13 +465,16 @@ mod tests {
     #[test]
     fn broadly_readable_auth_fails_even_when_the_current_user_can_read_it() {
         use crate::file_access::security_test_fixture::OwnedDacl;
-        let tmp = crate::test_support::tempdir().unwrap();
-        let path = tmp.path().join("auth.json");
+        let tmp = private_fixture(&["original"], &["original/auth.json"]);
+        let original = tmp.path().join("original");
+        let path = original.join("auth.json");
         fs::write(&path, "synthetic").unwrap();
+        let home = private_directory(&original).unwrap();
+        assert!(auth(&home).is_ok());
         let acl = OwnedDacl::new(&path);
-        let home = PinnedPath::directory(tmp.path()).unwrap();
         acl.set("D:P(A;;FR;;;WD)");
         assert!(auth(&home).is_err());
         acl.restore();
+        assert!(auth(&home).is_ok());
     }
 }
