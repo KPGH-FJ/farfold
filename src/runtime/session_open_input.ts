@@ -26,11 +26,11 @@ export interface OpenInput {
   configOptions?: Record<string, unknown> | null;
   draftConfigOptions?: DraftConfigurationOptions;
   fresh?: boolean;
-  /** An ordinary, unbound first send. Never change it into a preparation open. */
+  /** Identify an unbound draft opening. Never change it into a preparation open. */
   draftIntent?: { readonly id: string; readonly attempt: number };
   /** Opaque one-opening reference returned by the native selector. */
   preparedIntent?: string;
-  /** Allow an abandoned ordinary draft to withdraw only its waiting open. */
+  /** Allow an abandoned draft to withdraw only its own waiting open. */
   cancelWaitingDraft?: true;
   /** Separate preparation drafts from the ordinary unsent conversation. Memory only. */
   draftScope?: string;

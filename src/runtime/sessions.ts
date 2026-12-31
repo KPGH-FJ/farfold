@@ -433,19 +433,20 @@ class ThreadsStore {
     recheck?: ConfigurationRecheck,
   ): Promise<ThreadState> {
     const draftRevision = this.draftRoutes.opening(input);
-    // Wait before sharing an opening. A caller that left during a program
-    // change must not retire a later request that has not been offered yet.
+    // Wait before sharing. Official drafts have no route revision but
+    // can still be withdrawn during an account change.
+    const { agentId } = input;
+    const waitingDraft =
+      !input.nativeSessionId && (input.cancelWaitingDraft || input.draftIntent);
+    const route =
+      draftRevision !== undefined && this.draftRoutes.pending(agentId);
     const changing =
-      draftRevision === undefined
-        ? undefined
-        : (this.draftRoutes.pending(input.agentId) ??
-          (input.cancelWaitingDraft
-            ? Auth.pendingProgramAuthenticationChange(input.agentId)
-            : undefined));
+      route ||
+      (waitingDraft && Auth.pendingProgramAuthenticationChange(agentId));
     if (changing)
       return changing.then(() => {
         if (
-          input.cancelWaitingDraft &&
+          waitingDraft &&
           (input.inquirySignal?.aborted || input.inquiryCurrent?.() === false)
         )
           throw new Error(STRINGS.repair.reconnectFailed);

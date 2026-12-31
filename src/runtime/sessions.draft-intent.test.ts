@@ -21,6 +21,7 @@ type DraftOpening = {
 };
 
 function draftOpens() {
+  h.invoke.mockClear();
   const opens: DraftOpening[] = [];
   const cancellations: { token: string; confirm(result: boolean): void }[] = [];
   h.invoke.mockImplementation((command: string, args) => {
@@ -42,6 +43,12 @@ function draftOpens() {
         nativeSessionId: `draft-wait-${args.openToken}`,
         connectionId: `connection-${args.openToken}`,
         resumed: false,
+        ...(args.openPurpose === "codex-official-readonly-work" && {
+          readOnlyWorkVerified: true,
+        }),
+        ...(args.openPurpose === "codex-official-work" && {
+          workspaceWriteVerified: true,
+        }),
       };
       opens.push({
         wire: args,
@@ -108,3 +115,45 @@ it("withdraws only the waiting intent when two new drafts target the same progra
     connectionId: kept.connectionId,
   });
 });
+
+it.each(["codex-official-readonly-work", "codex-official-work"] as const)(
+  "withdraws a hidden waiting official opening without joining the visible one (%s)",
+  async (openPurpose) => {
+    const { opens, cancellations } = draftOpens();
+    const start = (id: string, controller: AbortController) =>
+      threads.open({
+        ...waitTarget,
+        cwd: "/official",
+        fresh: true,
+        openPurpose,
+        configOptions: { model: "same", reasoning: "same" },
+        draftIntent: { id, attempt: 1 },
+        inquirySignal: controller.signal,
+        inquiryCurrent: () => !controller.signal.aborted,
+      });
+    const first = new AbortController();
+    const left = start("first", first).catch((e: unknown) => e);
+    const second = new AbortController();
+    const right = start("second", second);
+    expect(opens).toHaveLength(2);
+    const [old, active] = opens;
+    first.abort();
+    await Promise.resolve();
+    for (const { wire } of [active, old])
+      wire.draftWaitChannel.onmessage({ openToken: wire.openToken });
+    expect(cancellations.map(({ token }) => token)).toEqual([
+      old.wire.openToken,
+    ]);
+    cancellations[0].confirm(true);
+    old.reject("withdrawn");
+    expect(await left).toBe("withdrawn");
+    active.ready();
+    expect((await right).connectionId).toBe(
+      "connection-" + active.wire.openToken,
+    );
+    expect(second.signal.aborted).toBe(false);
+    expect(h.invoke.mock.calls.some(([cmd]) => cmd === "session_prompt")).toBe(
+      false,
+    );
+  },
+);

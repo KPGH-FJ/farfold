@@ -19,6 +19,10 @@ import { DRAFT_STORAGE_KEY } from "../runtime/draft_storage";
 import { freshThreadState } from "../runtime/session_projection";
 import { ZERO_SEND_STRINGS as S } from "../runtime/conversation_access";
 import { separateDraft } from "../runtime/parallel_drafts";
+import {
+  sessionOpeningKey,
+  type OpenInput,
+} from "../runtime/session_open_input";
 import { PreservedDrafts } from "./PreservedDrafts";
 
 let saved: unknown;
@@ -315,3 +319,50 @@ it.each([
   (button.props.onClick as () => void)();
   expect(h.open).not.toHaveBeenCalled();
 });
+
+it.each(["X", "Y"])(
+  "owns two same-folder official openings independently when the next draft chooses %s",
+  async (model) => {
+    await choose("X");
+    const real = h.open.getMockImplementation()!;
+    const attempted: OpenInput[] = [];
+    let finishFirst!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      finishFirst = resolve;
+    });
+    h.open.mockImplementation(async (input: OpenInput) => {
+      if (input.openPurpose) {
+        attempted.push(input);
+        if (attempted.length === 1) await blocked;
+      }
+      return real(input);
+    });
+    const firstClick = action(S.openReadOnlyWork).props.onClick as () => void;
+    firstClick();
+    firstClick();
+    expect(attempted).toHaveLength(1);
+    await separate();
+    await choose(model);
+    (action(S.openReadOnlyWork).props.onClick as () => void)();
+    await settle();
+    expect(attempted).toHaveLength(2);
+    const [first, second] = attempted;
+    expect.soft(sessionOpeningKey(first)).not.toBe(sessionOpeningKey(second));
+    expect.soft(first.inquirySignal?.aborted).toBe(true);
+    expect.soft(second.inquirySignal?.aborted).toBe(false);
+    expect.soft(first.inquiryCurrent?.()).toBe(false);
+    expect.soft(first.cancelWaitingDraft).toBe(true);
+    expect.soft(second.cancelWaitingDraft).toBe(true);
+    expect(second.configOptions).toEqual({ model, reasoning: "low" });
+    expect(props.onStarted).toHaveBeenCalledTimes(1);
+    const target = "session:" + h.live!.key;
+    expect(composerDrafts.read(target).text).toBe("draft B");
+    finishFirst();
+    await settle();
+    expect(props.onStarted).toHaveBeenCalledTimes(1);
+    expect(composerDrafts.read(target).text).toBe("draft B");
+    expect(composerDrafts.preserved().map(([, draft]) => draft.text)).toContain(
+      "Keep my draft",
+    );
+  },
+);

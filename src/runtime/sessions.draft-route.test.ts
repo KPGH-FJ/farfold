@@ -387,3 +387,34 @@ it.each([true, false])(
     expect(draft.identity).toBe(stillReadable ? "established" : "draft");
   },
 );
+
+it.each([
+  "codex-official-check",
+  "codex-official-readonly-work",
+  "codex-official-work",
+] as const)(
+  "does not open a withdrawn %s after a pending account change",
+  async (openPurpose) => {
+    const agentId = "waiting-" + openPurpose;
+    const finish = beginProgramAuthenticationChange(agentId);
+    const controller = new AbortController();
+    const retired = threads.open({
+      agentId,
+      cwd: "/work",
+      openPurpose,
+      fresh: true,
+      draftIntent: { id: "retired", attempt: 1 },
+      ...(openPurpose !== "codex-official-check" && {
+        cancelWaitingDraft: true,
+      }),
+      inquirySignal: controller.signal,
+    });
+    const result = expect(retired).rejects.toThrow();
+    controller.abort();
+    finish();
+    await result;
+    expect(
+      h.invoke.mock.calls.filter(([name]) => name === "session_open"),
+    ).toHaveLength(0);
+  },
+);

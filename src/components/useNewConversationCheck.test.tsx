@@ -295,6 +295,9 @@ it("accepts just one explicit open, and ignores a result for a retired click own
     configOptions: { model: "saved-model", reasoning: "high" },
     fresh: true,
     openPurpose: "codex-official-check",
+    draftIntent: { id: expect.any(String), attempt: 1 },
+    inquirySignal: expect.any(AbortSignal),
+    inquiryCurrent: expect.any(Function),
   });
   render({ allowed: false, onOpenIntent });
   render({ onOpenIntent });
@@ -352,6 +355,7 @@ it.each(["check", "work"] as const)(
       click(render(props));
       expect(h.open).toHaveBeenCalledOnce();
       invalidateAuthentication(agent.id);
+      expect(h.open.mock.calls[0][0].inquirySignal.aborted).toBe(true);
       first.resolve(receipt);
       await settle();
       expect(navigate).not.toHaveBeenCalled();
@@ -519,6 +523,10 @@ it("opens a work conversation only after exact model and write verification", as
     fresh: true,
     configOptions: { model: "saved-model", reasoning: "high" },
     openPurpose: "codex-official-work",
+    draftIntent: { id: expect.any(String), attempt: 1 },
+    inquirySignal: expect.any(AbortSignal),
+    inquiryCurrent: expect.any(Function),
+    cancelWaitingDraft: true,
   });
 });
 
@@ -661,6 +669,10 @@ it("exposes three separate choices and opens only the selected work permissions"
     fresh: true,
     configOptions: { model: "saved-model", reasoning: "high" },
     openPurpose: "codex-official-readonly-work",
+    draftIntent: { id: expect.any(String), attempt: 1 },
+    inquirySignal: expect.any(AbortSignal),
+    inquiryCurrent: expect.any(Function),
+    cancelWaitingDraft: true,
   });
   request.resolve(readOnlyReceipt());
   await settle();

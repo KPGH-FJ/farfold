@@ -18,6 +18,7 @@ import type {
 } from "../runtime/preparation";
 import type { ConfigOptionView, ThreadState } from "../runtime/session_types";
 import { threads } from "../runtime/sessions";
+import { newDraftIntent } from "../runtime/task_intent";
 import { setupStorage } from "../runtime/setup_storage";
 import { agentOpenError, workDirectoryError } from "../runtime/ui_error";
 import { useConnectionPreparation } from "./useConnectionPreparation";
@@ -167,6 +168,9 @@ export function useNewConversationCheck({
     !draftChoice.reviewRequired &&
     draftChoice.config === draftConfig;
   const [, refreshChoice] = useState(0);
+  const running = useRef<{ scope: object; controller: AbortController } | null>(
+    null,
+  );
   const latestAuthentication = useRef(0);
   const [authenticationRevision, setAuthenticationRevision] = useState(0);
   useEffect(() => {
@@ -175,6 +179,7 @@ export function useNewConversationCheck({
       if (agentId !== changedAgent) return;
       // Pending receipts and button callbacks can settle before React renders.
       latestAuthentication.current++;
+      running.current?.controller.abort();
       setAuthenticationRevision(latestAuthentication.current);
     });
   }, [agentId, enabled]);
@@ -302,7 +307,13 @@ export function useNewConversationCheck({
       mounted.current = false;
     };
   }, []);
-  const running = useRef(false);
+  useEffect(
+    () => () => {
+      const pending = running.current;
+      if (pending?.scope === scope) pending.controller.abort();
+    },
+    [scope],
+  );
   const request = useRef(0);
   const [opening, setOpening] = useState<Opening | null>(null);
   const [failure, setFailure] = useState<{
@@ -326,7 +337,8 @@ export function useNewConversationCheck({
       !supports(check, kind)
     )
       return;
-    running.current = true;
+    const controller = new AbortController();
+    running.current = { scope, controller };
     const message =
       kind === "work"
         ? S.openWorkFailed
@@ -346,7 +358,13 @@ export function useNewConversationCheck({
           [check.modelOptionId]: target.model,
           [check.reasoningOptionId]: target.reasoningEffort,
         },
+        // Two retained drafts can choose the same official route. Only
+        // withdraw this attempt while it is still waiting for admission.
         fresh: true,
+        draftIntent: newDraftIntent(),
+        inquirySignal: controller.signal,
+        inquiryCurrent: current,
+        ...(kind !== "check" && { cancelWaitingDraft: true }),
         openPurpose: openPurpose[kind],
       });
       if (!current()) return;
@@ -369,7 +387,7 @@ export function useNewConversationCheck({
             workDirectoryError(reason) ?? agentOpenError(reason) ?? message,
         });
     } finally {
-      running.current = false;
+      running.current = null;
       if (mounted.current) setOpening(null);
     }
   };
