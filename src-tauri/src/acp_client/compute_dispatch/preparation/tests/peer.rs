@@ -15,6 +15,12 @@ use tokio::time::{Instant, timeout};
 
 mod distribution;
 
+#[derive(Default)]
+struct Ended {
+    count: AtomicUsize,
+    unconfirmed: AtomicUsize,
+}
+
 const HEADER: &str = r#"
 import json,sys
 from pathlib import Path
@@ -105,11 +111,7 @@ fn context(f: &Fixture) -> ServiceContext {
         revision,
     }
 }
-async fn open(
-    f: &Fixture,
-    m: &AcpManager,
-    guard: Option<Arc<Prepared>>,
-) -> (String, Arc<AtomicUsize>) {
+async fn open(f: &Fixture, m: &AcpManager, guard: Option<Arc<Prepared>>) -> (String, Arc<Ended>) {
     reopen(f, m, guard, None).await
 }
 
@@ -118,7 +120,7 @@ async fn reopen(
     m: &AcpManager,
     guard: Option<Arc<Prepared>>,
     previous: Option<(&str, Value)>,
-) -> (String, Arc<AtomicUsize>) {
+) -> (String, Arc<Ended>) {
     open_selected(f, m, (A, "X"), guard, previous, |_, _, _| PreparedService {
         environment: crate::shell_env::command_env(),
         context: context(f),
@@ -140,7 +142,7 @@ async fn open_selected(
         &ServiceSelection,
         Option<&crate::credentials::ServiceIdentity>,
     ) -> PreparedService,
-) -> Result<(String, Arc<AtomicUsize>), String> {
+) -> Result<(String, Arc<Ended>), String> {
     let row = f.row(agent);
     let id = previous.as_ref().map(|(id, _)| id.to_string());
     let mut recorded_config = previous.map(|(_, v)| v);
@@ -199,7 +201,7 @@ async fn open_selected(
     )
     .unwrap();
     let (result, receive) = tokio::sync::oneshot::channel();
-    let ended = Arc::new(AtomicUsize::new(0));
+    let ended = Arc::new(Ended::default());
     let sink = ended.clone();
     let replies = AtomicUsize::new(0);
     let config_options = crate::acp_client::service_config::opencode::for_open(
@@ -238,7 +240,10 @@ async fn open_selected(
                     && e["stopReason"] == "end_turn"
                     && replies.swap(0, Ordering::SeqCst) == 1
                 {
-                    sink.fetch_add(1, Ordering::SeqCst);
+                    if e["resultUnconfirmed"] == true {
+                        sink.unconfirmed.fetch_add(1, Ordering::SeqCst);
+                    }
+                    sink.count.fetch_add(1, Ordering::SeqCst);
                 }
             }),
             result,
@@ -332,9 +337,9 @@ async fn offer(
     })
     .await
 }
-async fn until_end(ended: &AtomicUsize, count: usize) {
+async fn until_end(ended: &Ended, count: usize) {
     timeout(Duration::from_secs(6), async {
-        while ended.load(Ordering::SeqCst) != count {
+        while ended.count.load(Ordering::SeqCst) != count {
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
@@ -848,12 +853,12 @@ async fn existing_settings_need_a_fresh_connection_after_a_folder_restriction_cy
     register_existing_peer(&f);
     let m = manager(&f);
     let row = f.row(A);
-    let ended = Arc::new(AtomicUsize::new(0));
+    let ended = Arc::new(Ended::default());
     let observe = || {
         let sink = ended.clone();
         Arc::new(move |e: Value| {
             if e["kind"] == "turnEnd" && e["stopReason"] == "end_turn" {
-                sink.fetch_add(1, Ordering::SeqCst);
+                sink.count.fetch_add(1, Ordering::SeqCst);
             }
         })
     };

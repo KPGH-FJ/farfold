@@ -351,6 +351,9 @@ impl Forward {
         self.complete = true;
         if let Some((receipt, store)) = &mut self.receipt {
             if !receipt.matched() {
+                // A previous successful tool step cannot attest the model of
+                // this result. Never authorize another POST on this connection.
+                self.failed.store(true, Ordering::Release);
                 return;
             }
             if let Some(ticks) = receipt.charge() {

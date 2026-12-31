@@ -21,6 +21,17 @@ fn direct(url: &str) -> (Forward, super::super::access::Turn, Arc<Gate>, Fixture
         wire_api: WireApi::ChatCompletions,
     };
     let gate = Gate::new(route.failed.clone());
+    assert!(
+        route
+            .denial
+            .set(Denial {
+                gate: gate.clone(),
+                store: f.store.clone(),
+                service: "Y".into(),
+                revision: permit.service_revision.clone(),
+            })
+            .is_ok()
+    );
     let turn = gate.start(&permit).unwrap();
     let forward = Forward::begin(&route, &prompt(MODEL, false), gate.capture().unwrap()).unwrap();
     (forward, turn, gate, f)
@@ -45,6 +56,27 @@ async fn accept(url: &str, fields: &str) -> bool {
     assert_eq!(turn.finish(), success);
     assert_ne!(gate.failed(), success);
     success
+}
+
+#[tokio::test]
+async fn an_earlier_tool_reply_cannot_confirm_an_answer_without_a_required_model() {
+    let (mut forward, turn, gate, _f) = direct("https://api.grok.com/v1/chat/completions");
+    forward.issued.completed.store(true, Ordering::Release);
+    let response = upstream(
+        json!({
+            "choices":[{"message":{"content":"reply"},"finish_reason":"stop"}]
+        })
+        .to_string(),
+    );
+    assert!(
+        non_streaming(response, WireApi::ChatCompletions, &mut forward)
+            .await
+            .status()
+            .is_success()
+    );
+    forward.confirm();
+    assert!(!turn.finish());
+    assert!(gate.failed());
 }
 
 #[tokio::test]

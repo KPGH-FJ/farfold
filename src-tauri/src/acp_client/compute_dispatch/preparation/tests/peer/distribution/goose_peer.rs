@@ -44,14 +44,17 @@ for line in sys.stdin:
   assert params["sessionId"]==sid
   text=params["prompt"][0]["text"]
   record(sid+" "+text)
-  local=http.client.HTTPConnection(url.hostname,url.port,timeout=4)
-  body=json.dumps({"model":model,"messages":[{"role":"user","content":text}]})
-  local.request("POST",url.path+"/chat/completions",body,
-    {"Content-Type":"application/json","Authorization":"Bearer "+env["OPENAI_API_KEY"]})
-  response=local.getresponse()
-  assert response.status==200
-  reply=json.load(response)["choices"][0]["message"]["content"]
-  local.close()
+  if Path("unverified-reply").exists():
+   reply="reply"
+  else:
+   local=http.client.HTTPConnection(url.hostname,url.port,timeout=4)
+   body=json.dumps({"model":model,"messages":[{"role":"user","content":text}]})
+   local.request("POST",url.path+"/chat/completions",body,
+     {"Content-Type":"application/json","Authorization":"Bearer "+env["OPENAI_API_KEY"]})
+   response=local.getresponse()
+   assert response.status==200
+   reply=json.load(response)["choices"][0]["message"]["content"]
+   local.close()
   emit({"method":"session/update","params":{"sessionId":sid,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":reply}}}})
   respond(m,{"stopReason":"end_turn"})
 "#;
@@ -63,6 +66,7 @@ async fn send(
     agent: &str,
     request: Option<(&str, Arc<Prepared>)>,
 ) -> String {
+    let unverified = f.cwd.join("unverified-reply").exists();
     let mut provider = None;
     let (reference, guard) = request.unzip();
     let (session, ended) = if agent == G {
@@ -112,10 +116,16 @@ async fn send(
     .await
     .unwrap();
     until_end(&ended, 1).await;
-    assert!(f.get(agent, "X").text_confirmed);
+    assert_eq!(
+        ended.unconfirmed.load(Ordering::SeqCst),
+        usize::from(unverified)
+    );
+    assert_eq!(f.get(agent, "X").text_confirmed, !unverified);
     m.disconnect(agent, &f.cwd).await.unwrap();
     if let Some((mut received, worker)) = provider {
-        assert_eq!(received.try_recv().unwrap(), TEXT);
+        if !unverified {
+            assert_eq!(received.try_recv().unwrap(), TEXT);
+        }
         assert!(received.try_recv().is_err());
         worker.abort();
         let _ = worker.await;
@@ -174,4 +184,9 @@ async fn one_saved_team_selects_between_two_verified_agents_and_only_starts_the_
             f.rank(G, "X", 3);
         }
     }
+    // Even the same polished ACP answer and end_turn cannot settle the
+    // queue when this turn never reached the selected service.
+    std::fs::write(f.cwd.join("unverified-reply"), "").unwrap();
+    expected += &send(&f, &m, &vault, G, None).await;
+    assert_eq!(seen(), expected);
 }

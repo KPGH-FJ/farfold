@@ -458,7 +458,13 @@ pub(super) async fn send(
                             error,
                         )
                     });
-                let result_unconfirmed = outcome.is_ok() && observation.result_unconfirmed();
+                // A visible ACP answer cannot release the next queued input
+                // without this turn's required upstream result. Preserve a
+                // distinct cancellation, limit or matched failure as such.
+                let result_unconfirmed = outcome.as_ref().is_ok_and(|response| {
+                    observation.result_unconfirmed()
+                        || (!relayed && response["stopReason"] == "end_turn")
+                });
                 observation.observe(&outcome);
                 if let Some(reply) = reply {
                     reply.finish(

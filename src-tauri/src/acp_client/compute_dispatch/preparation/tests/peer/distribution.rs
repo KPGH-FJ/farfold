@@ -87,7 +87,7 @@ async fn connect(
     vault: &TestVault,
     pair: (&str, &str),
     previous: Option<(&str, Value)>,
-) -> Result<(String, Arc<AtomicUsize>), String> {
+) -> Result<(String, Arc<Ended>), String> {
     connect_guarded(f, m, vault, pair, previous, None).await
 }
 
@@ -98,7 +98,7 @@ async fn connect_guarded(
     pair: (&str, &str),
     previous: Option<(&str, Value)>,
     guard: Option<Arc<Prepared>>,
-) -> Result<(String, Arc<AtomicUsize>), String> {
+) -> Result<(String, Arc<Ended>), String> {
     open_selected(f, m, pair, guard, previous, |row, selection, expected| {
         let snapshot = vault.snapshot(&f.store, selection, expected);
         let config = service_config::compile(row, &snapshot, &Default::default()).unwrap();

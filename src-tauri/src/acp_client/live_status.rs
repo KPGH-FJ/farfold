@@ -459,9 +459,11 @@ fn reported_tool_outcome(
         // https://github.com/anomalyco/opencode/blob/v2.4.3/packages/cli/src/acp/tool.ts#L100-L125
         ToolOutcomeSource::OpenCode | ToolOutcomeSource::OpenCodeBackground
             if status == "completed"
+                // A nullable optional field is equivalent to omission on
+                // the wire. A different explicit kind is still unrelated.
                 && update
                     .get("kind")
-                    .is_none_or(|kind| kind.as_str() == Some("execute"))
+                    .is_none_or(|kind| kind.is_null() || kind.as_str() == Some("execute"))
                 && update.pointer("/rawOutput/metadata/status")?.as_str()? == "running"
                 && update
                     .pointer("/rawOutput/metadata/shellID")?

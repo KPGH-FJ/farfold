@@ -13,7 +13,8 @@ def update(tag,**fields):
  send(method="session/update",params=dict(sessionId=sid,update=dict(sessionUpdate=tag,**fields)))
 def late():
  while not (root/"release-command").exists(): time.sleep(.005)
- update("tool_call_update",toolCallId="cmd",status="completed",rawOutput={"metadata":{"status":"running","shellID":"cmd-owner"}})
+ fields={"kind":None} if (root/"null-kind").exists() else {}
+ update("tool_call_update",toolCallId="cmd",status="completed",**fields,rawOutput={"metadata":{"status":"running","shellID":"cmd-owner"}})
  send(id=900,method="fixture/inbox_fence",params={})
 for line in sys.stdin:
  m=json.loads(line)
@@ -240,13 +241,17 @@ async fn earlier_launch_does_not_withdraw_an_already_offered_second_prompt() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn managed_opencode_holds_new_input_only_for_matching_installation_and_runtime() {
-    for (version, record, expected) in [
-        ("2.7.0", true, true),
-        ("2.5.1", true, false),
-        ("2.7.0", false, false),
+    for (version, record, null_kind, expected) in [
+        ("2.7.0", true, false, true),
+        ("2.7.0", true, true, true),
+        ("2.5.1", true, false, false),
+        ("2.7.0", false, false, false),
     ] {
         checked(move |s| {
             Box::pin(async move {
+                if null_kind {
+                    std::fs::write(s.cwd.join("null-kind"), "").unwrap();
+                }
                 let mut c = open_package(s, Some((version, record))).await;
                 release(s);
                 actor_fence(&c).await;

@@ -1322,3 +1322,21 @@ it("persists only uncertainty after a background launch, then opens the original
     invoke.mock.calls.filter(([name]) => name === "session_prompt"),
   ).toHaveLength(1);
 });
+
+it("keeps a queued message when a visible answer lacks the selected service receipt", async () => {
+  const f = setup();
+  await threads.send(f.s.key, [{ type: "text", text: "First" }]);
+  f.reply();
+  const pending = [{ type: "text" as const, text: "Next" }];
+  f.s.queued.push(pending);
+  f.event({ kind: "turnEnd", stopReason: "end_turn", resultUnconfirmed: true });
+  await tick();
+  expect(f.s.queuePaused).toBe("uncertain");
+  expect(f.s.queued).toEqual([pending]);
+  expect(showUnknownOutcome(f.s)).toBe(true);
+  expect(draftQueues.read(f.s.key)?.outcomeUnknown).toBe(true);
+  expect(f.submissions()).toHaveLength(0);
+  expect(
+    invoke.mock.calls.filter(([command]) => command === "session_prompt"),
+  ).toHaveLength(1);
+});

@@ -380,6 +380,8 @@ fn background_command_receipt_does_not_claim_a_command_exit_or_reach_other_progr
         let mut explicit = raw.clone();
         explicit["update"]["kind"] = json!("execute");
         assert_eq!(outcome(version, true, &explicit).as_ref(), Some(&expected));
+        explicit["update"]["kind"] = Value::Null;
+        assert_eq!(outcome(version, true, &explicit).as_ref(), Some(&expected));
         assert!(outcome(version, false, &raw).is_none());
     }
     assert!(outcome("2.4.4", true, &raw).is_none());
