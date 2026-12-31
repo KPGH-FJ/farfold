@@ -35,6 +35,8 @@ on:
             RecoveryApproval,
             SharedManagement,
             DeliveryComparison,
+            DeliverySingle,
+            DeliverySingleReverse,
             DeliveryScheduling,
           ]
       resume_scope:
@@ -48,6 +50,37 @@ permissions:
   contents: read
 
 jobs:
+  # Probe branch only. No installer, signing identity, uploads or delivery output.
+  single:
+    if: inputs.cohort == 'DeliverySingle' || inputs.cohort == 'DeliverySingleReverse'
+    runs-on: windows-2022
+    timeout-minutes: 185
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Enable long Git paths before checkout
+        run: git config --global core.longpaths true *> $null
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 22.22.3
+      - name: Prepare pinned Rust toolchain
+        run: |
+          rustup toolchain install 1.96.0 --profile minimal --component rustfmt --component clippy *> $null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          rustup default 1.96.0 *> $null
+      - name: Compare complete Windows suites in fresh directories
+        run: |
+          Remove-Item Env:GITHUB_OUTPUT, Env:GITHUB_STEP_SUMMARY, Env:GITHUB_ENV, Env:GITHUB_STATE, Env:GITHUB_PATH -ErrorAction SilentlyContinue
+          python.exe -c "import sys; assert sys.version_info >= (3, 9)" *> $null
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node scripts/windows-ci-single.mjs ${{ inputs.cohort == 'DeliverySingleReverse' && 'reverse' || 'forward' }}
+          exit $LASTEXITCODE
+
   # Manual control only. No artifact or result is used to approve a PR.
   comparison:
     if: inputs.cohort == 'DeliveryComparison'
@@ -234,7 +267,7 @@ jobs:
           esac
 
   selected:
-    if: inputs.cohort != 'DeliveryComparison' && inputs.cohort != 'DeliveryScheduling'
+    if: inputs.cohort != 'DeliveryComparison' && inputs.cohort != 'DeliveryScheduling' && inputs.cohort != 'DeliverySingle' && inputs.cohort != 'DeliverySingleReverse'
     runs-on: windows-2022
     timeout-minutes: ${{ (inputs.cohort == 'FrozenRetirementResume' || inputs.cohort == 'OpenFailureDiagnostics') && 70 || 45 }}
     defaults:
