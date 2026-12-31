@@ -478,3 +478,59 @@ test(
     rejected(cmd("staged"));
   },
 );
+
+test(
+  "historical Windows diagnostics and synthetic paths keep unrelated bytes visible",
+  multiplePushes,
+  () => {
+    const cases = [
+      [
+        "src-tauri/src/acp_client/codex_daily/transport.rs",
+        "30008843557993af9b2d1f99cace5dca9cf17d6b",
+        [
+          "99b7cee12b24bc7bbac92c5582cde2ab32eb5c02",
+          "b3a6e16292fc3429b315e25300f7989e9ef34c89",
+        ],
+        [482, 496, 505],
+        ["", "home", "user", "selected"].join("/"),
+      ],
+      [
+        "src-tauri/src/acp_client/codex_daily/transport/work_network.rs",
+        "0c4fd01453eed578d74328b39ab197b5a54516f1",
+        ["172651cb53ddfb174866d59c767a3ce2086eec85"],
+        [321],
+        ["password", "password.into(),"].join(": "),
+      ],
+      [
+        "src-tauri/examples/windows_process_fixture.rs",
+        "54896035cd41e1f74bde746c57a1d262cdbd053c",
+        ["6d924514f3c6486b0e01b0dded347fd740676f6f"],
+        [580],
+        ["Authorization:", "Bearer", "fixture-secret"].join(" "),
+      ],
+    ];
+    for (const [file, from, destinations, numbers, token] of cases) {
+      const lines = Array(numbers.at(-1)).fill("");
+      for (const n of numbers) lines[n - 1] = token;
+      const source = lines.join("\n");
+      stage(file, source);
+      rejected(cmd("staged"));
+      for (const to of destinations) {
+        const row = `:100644 100644 ${from} ${to} M`;
+        const inspect = (body) => previousAlphaSource(file, row, body);
+        const visible = inspect(source);
+        expect(visible).toBeDefined();
+        expect(visible).not.toBe(source);
+        expect(inspect(source + token)).toBeUndefined();
+        expect(
+          previousAlphaSource(file, row.replace(to, oldFixture), source),
+        ).toBeUndefined();
+        stage(file, visible);
+        ok(cmd("staged"));
+        stage(file, inspect(source + " " + encodeURIComponent(fixture)));
+        rejected(cmd("staged"));
+      }
+      stage(file, "");
+    }
+  },
+);

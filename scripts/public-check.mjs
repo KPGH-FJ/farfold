@@ -128,6 +128,33 @@ export function previousCompactionFixture(path, change, source) {
 // the scan, including the rest of each line and all decoded forms.
 const previousAlphaChanges = new Map([
   [
+    "src-tauri/src/acp_client/codex_daily/transport.rs",
+    [
+      "30008843557993af9b2d1f99cace5dca9cf17d6b",
+      [
+        "99b7cee12b24bc7bbac92c5582cde2ab32eb5c02",
+        "b3a6e16292fc3429b315e25300f7989e9ef34c89",
+      ],
+      [[[482, 496, 505], ["", "home", "user"].join("/"), "(/home)/user"]],
+    ],
+  ],
+  [
+    "src-tauri/src/acp_client/codex_daily/transport/work_network.rs",
+    [
+      "0c4fd01453eed578d74328b39ab197b5a54516f1",
+      ["172651cb53ddfb174866d59c767a3ce2086eec85"],
+      [[[321], "password.into()", "( password.into() )"]],
+    ],
+  ],
+  [
+    "src-tauri/examples/windows_process_fixture.rs",
+    [
+      "54896035cd41e1f74bde746c57a1d262cdbd053c",
+      ["6d924514f3c6486b0e01b0dded347fd740676f6f"],
+      [[[580], "fixture-secret", "( fixture-secret )"]],
+    ],
+  ],
+  [
     "scripts/codex-work-worker.test.mjs",
     [
       "cc263013f41c0687099ecaecb9a0ee7da4b52040",
@@ -149,7 +176,10 @@ const previousAlphaChanges = new Map([
     "src-tauri/src/acp_client/codex_daily/transport/workspace.rs",
     [
       "2923afba25e453646811b2cb3da62ba8998388d6",
-      ["9079e186a6536e5bc2ed934f597377b93cdca223"],
+      [
+        "9079e186a6536e5bc2ed934f597377b93cdca223",
+        "9e06b8e7843b8719b41c7dd23510aca8d8d4b000",
+      ],
       [
         [
           [278, 284, 292, 300, 305, 306, 307],
@@ -179,7 +209,10 @@ const previousAlphaChanges = new Map([
     "src-tauri/src/acp_client/service_config.rs",
     [
       "9ac3f444dc859bf71067a7718c0fed2724b6f653",
-      ["f7c1d84b4b15ea5d613f4f64b200a7db40a3b5a8"],
+      [
+        "f7c1d84b4b15ea5d613f4f64b200a7db40a3b5a8",
+        "e02e596db64e879035143b594b236fefc874849d",
+      ],
       [[[564], '"different-fixture-key"']],
     ],
   ],
