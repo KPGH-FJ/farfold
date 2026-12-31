@@ -746,7 +746,16 @@ pub(crate) fn new_service_capability(
     {
         return Ok(super::service_config::goose::unavailable());
     }
-    Ok(super::service_config::capability(agent))
+    let mut capability = super::service_config::capability(agent);
+    if agent.id == "opencode"
+        && !capability.api_types.is_empty()
+        && let Err(reason) = super::service_config::opencode::check_program(agent)
+    {
+        capability.api_types.clear();
+        capability.validated_api_types.clear();
+        capability.unavailable_reason = Some(reason);
+    }
+    Ok(capability)
 }
 
 #[tauri::command]
@@ -757,7 +766,7 @@ pub async fn service_capabilities(
 ) -> Result<super::service_config::ServiceCapability, String> {
     let agent = super::manager::require_agent_row(&app, &agent_id).await?;
     let copilot = super::service_config::copilot::registered(&agent);
-    if !copilot && !super::service_config::goose::registered(&agent) {
+    if !copilot && !super::service_config::goose::registered(&agent) && agent.id != "opencode" {
         return Ok(super::service_config::capability(&agent));
     }
     let data = app.path().app_data_dir().map_err(|_| "无法读取安装目录")?;
@@ -846,13 +855,47 @@ mod tests {
         assert!(!matches(Path::new(chosen), chosen));
     }
 
+    #[test]
+    fn wrapper_entries_are_not_offered_the_protected_opencode_service() {
+        use crate::acp_client::service_config::opencode::validate_launch;
+        let fixture = crate::compute::resources::tests::Fixture::new();
+        for source in ["discovered", "registry"] {
+            let mut row = fixture.row("opencode");
+            row.source = source.into();
+            row.args = vec!["acp".into()];
+            assert!(
+                new_service_capability(&row, &fixture.store, &fixture.cwd)
+                    .unwrap()
+                    .api_types
+                    .contains(&"chat-completions")
+            );
+            assert!(validate_launch(&row, "chat-completions").is_ok());
+            for filename in ["opencode.cmd", "opencode.cjs", "opencode", "opencode.exe"] {
+                let file = fixture.cwd.join(filename);
+                std::fs::write(&file, b"#!/usr/bin/env node\n").unwrap();
+                crate::process_platform::set_executable(&file).unwrap();
+                row.command = file.to_str().unwrap().into();
+                let view = new_service_capability(&row, &fixture.store, &fixture.cwd).unwrap();
+                assert!(view.api_types.is_empty(), "{source} {filename}");
+                assert!(
+                    view.unavailable_reason
+                        .is_some_and(|s| s.contains("OpenCode"))
+                );
+                assert!(validate_launch(&row, "chat-completions").is_err());
+            }
+        }
+    }
+
     #[tokio::test]
     async fn selected_opencode_keeps_the_saved_key_out_of_the_complete_launch() {
         let row = AgentRow {
             id: "opencode".into(),
             source: "registry".into(),
             name: "sample".into(),
-            command: "opencode".into(),
+            command: std::env::current_exe()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
             args: vec!["acp".into()],
             env: vec![],
             version: None,

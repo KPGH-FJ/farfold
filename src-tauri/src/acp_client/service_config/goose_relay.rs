@@ -43,7 +43,9 @@ const START_ERROR: &str = "无法准备所选 API 服务，请检查配置后重
 type RelayBody = UnsyncBoxBody<Bytes, io::Error>;
 
 mod access;
+mod forward;
 mod receipt;
+use forward::{ActiveInputs, Forward};
 mod requester;
 pub(in crate::acp_client) use access::Gate;
 use requester::{Caller, Scope};
@@ -76,7 +78,7 @@ impl Relay {
         service: &str,
         revision: &str,
     ) -> Result<Arc<Gate>, String> {
-        let gate = Gate::new(self.failed.clone());
+        let gate = Gate::new(self.failed.clone(), self.caller.get().is_some());
         self.denial
             .set(Denial {
                 gate: gate.clone(),
@@ -305,88 +307,6 @@ async fn dispatch(
     }
 }
 
-// Some peers retry by issuing a fresh POST, even if our HTTP client never
-// retries. An interrupted upstream exchange must not authorize such a retry.
-// Keep the result on this connection only, without retaining the request.
-// Only inputs currently being forwarded on this connection. An independent
-// title or tool continuation may run alongside the main response.
-type ActiveInputs = Arc<std::sync::Mutex<HashSet<String>>>;
-
-struct Forward {
-    failed: Arc<AtomicBool>,
-    active: ActiveInputs,
-    input: String,
-    issued: Arc<access::Issued>,
-    receipt: Option<(receipt::Receipt, crate::meta_store::MetaStore)>,
-    mimo: bool,
-    complete: bool,
-}
-
-impl Forward {
-    fn begin(route: &Route, body: &Value, issued: Arc<access::Issued>) -> Option<Self> {
-        // Changing a transport flag does not change the input being sent.
-        let input =
-            crate::credentials::digest(&(&body["messages"], &body["input"], &body["instructions"]));
-        let mut active = route.active.lock().ok()?;
-        if route.failed.load(Ordering::Acquire) || !active.insert(input.clone()) {
-            return None;
-        }
-        Some(Self {
-            failed: route.failed.clone(),
-            active: route.active.clone(),
-            input,
-            mimo: route.upstream.as_str() == "https://api.xiaomimimo.com/v1/chat/completions",
-            receipt: if crate::compute::source::grok_inference(&route.upstream) {
-                Some((
-                    receipt::Receipt::default(),
-                    route.denial.get()?.store.clone(),
-                ))
-            } else {
-                None
-            },
-            issued,
-            complete: false,
-        })
-    }
-
-    fn verify(&mut self, data: &[u8], wire: WireApi, event: bool) -> Option<()> {
-        if self.mimo {
-            receipt::mimo_model(data, &self.issued.permit.model)?;
-        }
-        if let Some((receipt, _)) = &mut self.receipt {
-            receipt.verify(data, wire, &self.issued.permit.model, event)?;
-        }
-        Some(())
-    }
-
-    fn confirm(&mut self) {
-        self.complete = true;
-        if let Some((receipt, store)) = &mut self.receipt {
-            if !receipt.matched() {
-                // A previous successful tool step cannot attest the model of
-                // this result. Never authorize another POST on this connection.
-                self.failed.store(true, Ordering::Release);
-                return;
-            }
-            if let Some(ticks) = receipt.charge() {
-                crate::compute::resources::inference_charge(store, &self.issued.permit, ticks);
-            }
-        }
-        self.issued.completed.store(true, Ordering::Release);
-    }
-}
-
-impl Drop for Forward {
-    fn drop(&mut self) {
-        if !self.complete {
-            self.failed.store(true, Ordering::Release);
-        }
-        if let Ok(mut active) = self.active.lock() {
-            active.remove(&self.input);
-        }
-    }
-}
-
 async fn inference(
     request: Request<Incoming>,
     route: &Route,
@@ -415,9 +335,16 @@ async fn inference(
     let Ok(mut body) = serde_json::from_slice::<Value>(&input) else {
         return error(StatusCode::BAD_REQUEST, "模型请求格式无效");
     };
-    if body.get("model").and_then(Value::as_str) != Some(route.model.as_str())
+    // A confirmed OpenCode switch has its own grant for this same
+    // service. Goose and Copilot remain pinned to their launch model.
+    let selected = if route.caller.get().is_some() {
+        &issued.permit.model
+    } else {
+        &route.model
+    };
+    if body.get("model").and_then(Value::as_str) != Some(selected.as_str())
         || body.get("models").is_some()
-        || !crate::compute::source::allows_body(&route.upstream, &route.model, &body)
+        || !crate::compute::source::allows_body(&route.upstream, selected, &body)
         || !receipt::include_usage(&route.upstream, &mut body)
         || !match route.wire_api {
             WireApi::ChatCompletions => body.get("messages").and_then(Value::as_array).is_some(),
@@ -442,14 +369,12 @@ async fn inference(
     let Some(mut forward) = Forward::begin(route, &body, issued) else {
         return error(StatusCode::CONFLICT, "上次请求未完成，请核对结果后重新连接");
     };
-    if route
-        .denial
-        .get()
-        .is_none_or(|guard| !guard.accepts(&forward.issued, &route.model))
-    {
+    if route.denial.get().is_none_or(|guard| {
+        !guard.accepts(&forward.issued, body["model"].as_str().unwrap_or_default())
+    }) {
         // An old, slow local body cannot borrow permission from a later turn.
         // No upstream request was offered, and an earlier stream is unaffected.
-        forward.complete = true;
+        forward.close_input();
         return error(
             StatusCode::FORBIDDEN,
             "任务已结束或授权已改变，请核对所选服务",

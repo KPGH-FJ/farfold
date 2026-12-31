@@ -19,7 +19,14 @@ pub(super) const BASE: &str = "https://openrouter.ai/api/v1";
 
 pub(super) fn fixed_model(model: &str) -> bool {
     let base = model.strip_suffix(":free").unwrap_or(model);
+    // Jev and its author-scoped aliases choose a model and effort for
+    // each request, with or without a routing plugin.
     !base.is_empty()
+        && !base.eq_ignore_ascii_case("typesafe/jev-router")
+        && !base
+            .rsplit('/')
+            .next()
+            .is_some_and(|name| name.eq_ignore_ascii_case("auto"))
         && base.split('/').count() <= 2
         && !base
             .split('/')

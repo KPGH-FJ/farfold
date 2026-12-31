@@ -16,6 +16,7 @@ use crate::agent_discovery::find_binary;
 use crate::shell_env;
 
 mod npm_entry;
+pub(crate) use npm_entry::is_native_program;
 #[cfg(windows)]
 pub(crate) use npm_entry::script_argument;
 

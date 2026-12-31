@@ -2,7 +2,7 @@
 
 ## 当前结论
 
-**邀请内测 G1–G4 已恢复研发，两个平台均未放行。** 2026-12-30 核实主线 [#255](https://github.com/KPGH-FJ/farfold/pull/255) `d73548302`，按[现行验收](development-delivery.md#首版阻断条件)和[活动计划](../plans/agent-access.md#当前接续)分工。沿用 [#254](https://github.com/KPGH-FJ/farfold/pull/254) 的[接口](architecture.md#任务与执行接口)及[集成顺序](../plans/active/alpha-integration.md#当前执行位置)。[原型](specs/infra-journeys.md#ac-workbench-01)仅为模拟。本轮[逐家复核及受控结果](evidence/2026-12-31-alpha/README.md)尚无新增正式通过项，正式应用、真实请求和[历史限制](../AGENTS.md#当前有效的授权与限制)另核。
+**邀请内测 G1–G4 已进入[候选收尾](../plans/active/alpha-integration.md#首版收尾清单)，两个平台均未放行。** 2026-12-30 核实主线 [#255](https://github.com/KPGH-FJ/farfold/pull/255) `d73548302`，按[现行验收](development-delivery.md#首版阻断条件)和[活动计划](../plans/agent-access.md#当前接续)分工。沿用 [#254](https://github.com/KPGH-FJ/farfold/pull/254) 的[接口](architecture.md#任务与执行接口)及[集成顺序](../plans/active/alpha-integration.md#当前执行位置)。[原型](specs/infra-journeys.md#ac-workbench-01)仅为模拟。本轮[逐家复核及受控结果](evidence/2026-12-31-alpha/README.md)尚无新增正式通过项，正式应用、真实请求和[历史限制](../AGENTS.md#当前有效的授权与限制)另核。
 
 - [#209](https://github.com/KPGH-FJ/farfold/pull/209) `df8ffb0b0` 和 [#200](https://github.com/KPGH-FJ/farfold/pull/200) `02cf726bb` 均已合入。Mac 停止、恢复和服务选择与 Windows 目录、归档、提醒、服务列表等只覆盖各自样本。展示了服务不代表切换后续答生效，旧未知请求不补发。原任务和安装额度不重开。
 - [#250](https://github.com/KPGH-FJ/farfold/pull/250) `ae13dea6c`、[#251](https://github.com/KPGH-FJ/farfold/pull/251) `05f9958cb`、[#252](https://github.com/KPGH-FJ/farfold/pull/252) `e8a5ebd43`、[#253](https://github.com/KPGH-FJ/farfold/pull/253) `7fa66bcca` 已合入。沿用程序版本检查和现有 CI，工程通过和产品实测分别记录。

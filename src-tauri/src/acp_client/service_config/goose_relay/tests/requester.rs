@@ -37,7 +37,10 @@ if sys.argv[1]=='root':
  sys.exit(child.wait(timeout=10))
 print('ready',flush=True)
 for line in sys.stdin:
- if line.strip()=='child':
+ if line.strip()=='next':
+  data['body']['model']='second-model'
+  post()
+ elif line.strip()=='child':
   subprocess.run([sys.executable,'-I',__file__,'other'],input=json.dumps(data),text=True,check=True,timeout=10)
  else:
   post()
@@ -48,9 +51,42 @@ async fn exact_owning_socket_required_even_with_the_token_and_the_same_executabl
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("serve");
     std::fs::write(&path, SAMPLE).unwrap();
-    let (relay, mut received, worker) = Relay::local_provider(MODEL, KEY).await;
+    use crate::{
+        compute::resources,
+        credentials::{SETTING, ServiceSelection},
+    };
+    let (upstream,mut received,worker)=mocked_upstream(|request|{
+        assert_eq!(request.headers[AUTHORIZATION],format!("Bearer {KEY}"));
+        assert_eq!(request.path,"/selected/chat/completions");
+        let body: Value=serde_json::from_slice(&request.body).unwrap();
+        assert_eq!(body["messages"][0]["content"],"synthetic prompt");
+        json_response(StatusCode::OK, json!({"model":body["model"],"choices":[{"message":{"content":"reply"},"finish_reason":"stop"}]}))
+    }).await;
+    let relay = start_for_fixture(&upstream).await;
     let owner = Relay::require_opencode(Some(&relay)).unwrap();
-    let (turn, _f, gate) = overlap::activate(&relay, "X");
+    let f = resources::tests::Fixture::new();
+    let mut items = f.store.get_setting(SETTING).unwrap().unwrap();
+    items[0]["models"] = json!([MODEL, "second-model"]);
+    f.store.set_setting(SETTING, &items).unwrap();
+    let revision = f.get("opencode", "X").service_revision;
+    let gate = relay.observe_denial(&f.store, "X", &revision).unwrap();
+    let begin = |model: &str, id: &str| {
+        let selected = ServiceSelection {
+            id: "X".into(),
+            revision: Some(revision.clone()),
+            model: model.into(),
+        };
+        let permit =
+            resources::authorize(&f.store, &f.row("opencode"), &selected, &f.cwd, false, id)
+                .unwrap();
+        let (identity, launch) = f.launch("X");
+        resources::with_permit(&f.store, &permit, &identity, &launch, || Ok::<_, ()>(()))
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        gate.start(&permit).unwrap()
+    };
+    let turn = begin(MODEL, "first");
     let mut command = Command::new(crate::platform_tests::python());
     command
         .arg("-I")
@@ -112,7 +148,21 @@ async fn exact_owning_socket_required_even_with_the_token_and_the_same_executabl
     assert_eq!(ask("child"), 403);
     assert!(received.try_recv().is_err());
     assert_eq!(ask("worker"), 200);
-    assert_eq!(received.try_recv().unwrap(), "synthetic prompt");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&received.try_recv().unwrap().body).unwrap()["model"],
+        MODEL
+    );
+    assert!(turn.finish());
+    let next = begin("second-model", "second");
+    assert!((400..500).contains(&ask("worker")));
+    assert!(received.try_recv().is_err());
+    assert_eq!(ask("next"), 200);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&received.try_recv().unwrap().body).unwrap()["model"],
+        "second-model"
+    );
+    assert!(next.finish());
+    let turn = begin("second-model", "stopped");
     gate.stop();
     assert_eq!(ask("worker"), 403);
     assert!(!turn.finish());
@@ -120,4 +170,26 @@ async fn exact_owning_socket_required_even_with_the_token_and_the_same_executabl
     drop(input);
     assert!(root.wait().unwrap().success());
     worker.abort();
+}
+
+#[tokio::test]
+async fn a_cancelled_or_unconfirmed_opencode_turn_cannot_borrow_the_next_grant() {
+    for outcome in ["cancelled", "incomplete", "dropped"] {
+        let (relay, mut seen, worker) = Relay::local_provider(MODEL, KEY).await;
+        Relay::require_opencode(Some(&relay)).unwrap();
+        let (turn, f, gate) = overlap::activate(&relay, "X");
+        match outcome {
+            "cancelled" => {
+                gate.stop();
+                assert!(!turn.finish());
+            }
+            "incomplete" => assert!(!turn.finish()),
+            _ => drop(turn),
+        }
+        let next = f.permit("opencode", "X", false, "next").unwrap();
+        assert!(gate.start(&next).is_none(), "{outcome}");
+        assert!(gate.failed());
+        assert!(seen.try_recv().is_err());
+        worker.abort();
+    }
 }

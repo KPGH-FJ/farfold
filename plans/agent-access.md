@@ -2,7 +2,7 @@
 
 ## 当前接续
 
-**已恢复 G1–G4 产品研发、工程验证和研发分工。** 已本地集成，按[状态](../docs/status.md#当前结论)、[原要求](../docs/agent-access-requirements.md)、[权限](../AGENTS.md#当前有效的授权与限制)和[首版阻断条件](../docs/development-delivery.md#首版阻断条件)执行。正式安装、真实调用、账号及费用、原暂停操作、公开送审、合入、发包与邀请另核授权。
+**G1–G4 已本地集成，进入[首版收尾](active/alpha-integration.md#首版收尾清单)。** 先冻结真实验收候选，按[状态](../docs/status.md#当前结论)、[原要求](../docs/agent-access-requirements.md)、[权限](../AGENTS.md#当前有效的授权与限制)和[首版阻断条件](../docs/development-delivery.md#首版阻断条件)执行。正式安装、真实调用、账号及费用、原暂停操作、公开送审、合入、发包与邀请另核授权。
 
 ## 当前可做
 

@@ -2,16 +2,18 @@
 //! Only the currently offered turn can authorize outbound inference.
 use super::{Arc, AtomicBool, Denial, Ordering};
 use crate::compute::resources::{self, Permit};
-use std::sync::Mutex;
+use std::sync::{Mutex, atomic::AtomicUsize};
 
 pub(in crate::acp_client) struct Gate {
     failed: Arc<AtomicBool>,
     current: Mutex<Option<Arc<Issued>>>,
+    opencode: bool,
 }
 
 pub(super) struct Issued {
     pub(super) permit: Permit,
     forwarded: AtomicBool,
+    pub(super) pending: AtomicUsize,
     pub(super) completed: AtomicBool,
 }
 
@@ -21,10 +23,11 @@ pub(in crate::acp_client) struct Turn {
 }
 
 impl Gate {
-    pub(in crate::acp_client) fn new(failed: Arc<AtomicBool>) -> Arc<Self> {
+    pub(in crate::acp_client) fn new(failed: Arc<AtomicBool>, opencode: bool) -> Arc<Self> {
         Arc::new(Self {
             failed,
             current: Mutex::default(),
+            opencode,
         })
     }
 
@@ -44,6 +47,7 @@ impl Gate {
         let issued = Arc::new(Issued {
             permit: permit.clone(),
             forwarded: AtomicBool::new(false),
+            pending: AtomicUsize::new(0),
             completed: AtomicBool::new(false),
         });
         *current = Some(issued.clone());
@@ -54,6 +58,11 @@ impl Gate {
     }
 
     pub(in crate::acp_client) fn stop(&self) {
+        // OpenCode can wake background work after cancellation. A new
+        // request from the old process could otherwise spend the next turn.
+        if self.opencode {
+            self.failed.store(true, Ordering::Release);
+        }
         if let Ok(mut current) = self.current.lock() {
             current.take();
         }
@@ -65,18 +74,29 @@ impl Gate {
 }
 
 impl Turn {
-    pub(in crate::acp_client) fn finish(self) -> bool {
-        self.close() && self.issued.completed.load(Ordering::Acquire) && !self.gate.failed()
+    #[cfg(test)]
+    pub(super) fn finish(self) -> bool {
+        self.finish_with_status(true)
     }
 
-    fn close(&self) -> bool {
+    pub(in crate::acp_client) fn finish_with_status(self, clean_end: bool) -> bool {
+        self.close(clean_end)
+    }
+
+    fn close(&self, clean_end: bool) -> bool {
         if let Ok(mut current) = self.gate.current.lock()
             && current
                 .as_ref()
                 .is_some_and(|p| Arc::ptr_eq(p, &self.issued))
         {
+            let confirmed = self.issued.completed.load(Ordering::Acquire);
+            if self.gate.opencode
+                && (!clean_end || !confirmed || self.issued.pending.load(Ordering::Acquire) != 0)
+            {
+                self.gate.failed.store(true, Ordering::Release);
+            }
             current.take();
-            return true;
+            return confirmed && !self.gate.failed();
         }
         false
     }
@@ -84,7 +104,7 @@ impl Turn {
 
 impl Drop for Turn {
     fn drop(&mut self) {
-        self.close();
+        self.close(false);
     }
 }
 

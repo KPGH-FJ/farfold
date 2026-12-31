@@ -435,7 +435,6 @@ pub(super) async fn send(
             async move |outcome| {
                 // An ACP message alone cannot establish a route when we
                 // also require a confirmed response from the selected service.
-                let relayed = !relay_required || transmission.is_some_and(|turn| turn.finish());
                 let matched_wire_error = outcome.as_ref().is_err_and(|error| {
                     !agent_client_protocol::is_incoming_transport_closed(error)
                         && observation.matched_wire_error()
@@ -467,6 +466,11 @@ pub(super) async fn send(
                             error,
                         )
                     });
+                let clean_end = outcome.as_ref().is_ok_and(|response| {
+                    response["stopReason"] == "end_turn" && !observation.result_unconfirmed()
+                });
+                let relayed = !relay_required
+                    || transmission.is_some_and(|turn| turn.finish_with_status(clean_end));
                 // A visible ACP answer cannot release the next queued input
                 // without this turn's required upstream result. Preserve a
                 // distinct cancellation, limit or matched failure as such.

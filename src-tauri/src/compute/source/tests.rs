@@ -895,6 +895,9 @@ fn a_router_alias_or_paid_modifier_cannot_act_as_the_chosen_model() {
     for model in [
         "openrouter/auto",
         "openrouter/free",
+        "typesafe/jev-router",
+        "openai/auto",
+        "anthropic/AUTO:free",
         "@preset/rewrite",
         "provider/name:free:online",
         "provider/name:online:free",
@@ -939,7 +942,14 @@ fn selected_route_owns_the_model_and_cannot_request_provider_extras() {
             selected,
             &json!({"model":selected,"stream":true})
         ));
-        assert!(!allows_body(&to, "openrouter/free", &json!({})));
+        for alias in [
+            "openrouter/free",
+            "typesafe/jev-router",
+            "author/auto",
+            "author/auto:free",
+        ] {
+            assert!(!allows_body(&to, alias, &json!({})), "{alias}");
+        }
         for extra in [
             "provider",
             "preset",

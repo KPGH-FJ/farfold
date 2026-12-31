@@ -118,6 +118,13 @@ pub(crate) fn allows_body(upstream: &reqwest::Url, model: &str, body: &serde_jso
     })
 }
 
+pub(crate) fn openrouter_inference(url: &reqwest::Url) -> bool {
+    matches!(
+        url.as_str().strip_prefix(openrouter::BASE),
+        Some("/chat/completions" | "/responses")
+    )
+}
+
 pub(crate) fn grok_inference(url: &reqwest::Url) -> bool {
     matches!(
         url.as_str().strip_prefix(grok::BASE),

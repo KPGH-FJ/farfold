@@ -5,8 +5,8 @@ const MIMO: &str = "https://api.xiaomimimo.com/v1/chat/completions";
 
 fn direct(url: &str) -> (Forward, super::super::access::Turn, Arc<Gate>, Fixture) {
     let f = Fixture::new();
-    f.grant("opencode", "Y", Access::Manual);
-    let permit = f.permit("opencode", "Y", false, "single").unwrap();
+    f.grant("opencode", "X", Access::Manual);
+    let permit = f.permit("opencode", "X", false, "single").unwrap();
     assert_eq!(permit.model, MODEL);
     let route = Route {
         active: Default::default(),
@@ -21,14 +21,14 @@ fn direct(url: &str) -> (Forward, super::super::access::Turn, Arc<Gate>, Fixture
         client: client(true).unwrap(),
         wire_api: WireApi::ChatCompletions,
     };
-    let gate = Gate::new(route.failed.clone());
+    let gate = Gate::new(route.failed.clone(), false);
     assert!(
         route
             .denial
             .set(Denial {
                 gate: gate.clone(),
                 store: f.store.clone(),
-                service: "Y".into(),
+                service: "X".into(),
                 revision: permit.service_revision.clone(),
             })
             .is_ok()
@@ -132,4 +132,25 @@ async fn a_changed_model_after_the_first_chunk_cannot_be_treated_as_success() {
             assert_ne!(gate.failed(), ok);
         }
     }
+}
+
+#[tokio::test]
+async fn an_explicit_openrouter_model_change_blocks_the_answer_and_further_posts() {
+    let direct_api = "https://openrouter.ai/api/v1/chat/completions";
+    assert!(accept(direct_api, r#""model":"same-model","#).await);
+    for fields in [
+        r#""model":"elsewhere","#,
+        r#""model":"elsewhere","model":"same-model","#,
+        r#""model":null,"#,
+        "",
+    ] {
+        assert!(!accept(direct_api, fields).await, "{fields}");
+    }
+    assert!(
+        accept(
+            "https://openrouter.ai.example.test/api/v1/chat/completions",
+            r#""model":"alias","#
+        )
+        .await
+    );
 }

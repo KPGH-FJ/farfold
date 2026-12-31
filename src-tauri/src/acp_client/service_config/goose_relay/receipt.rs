@@ -21,6 +21,42 @@ pub(super) fn include_usage(upstream: &reqwest::Url, body: &mut Value) -> bool {
     true
 }
 
+// A routing response is not an account or cost receipt. Require the
+// selected model on the reply itself. Do not infer aliases or drop :free.
+// Parse original JSON so a duplicate field cannot hide a mismatch.
+pub(super) fn openrouter_model(
+    bytes: &[u8],
+    wire: WireApi,
+    selected: &str,
+    event: bool,
+) -> Option<()> {
+    #[derive(Deserialize)]
+    struct Model<'a> {
+        model: &'a str,
+    }
+    if event && wire == WireApi::Responses {
+        #[derive(Deserialize)]
+        struct Envelope<'a> {
+            #[serde(rename = "type")]
+            kind: &'a str,
+            model: Option<&'a str>,
+            #[serde(borrow)]
+            response: Option<Model<'a>>,
+        }
+        let envelope: Envelope = serde_json::from_slice(bytes).ok()?;
+        if envelope.model.is_some_and(|value| value != selected) {
+            return None;
+        }
+        // Text deltas and tool output events do not carry a response object.
+        return match envelope.response {
+            None => (envelope.kind != "response.completed").then_some(()),
+            Some(obj) => (obj.model == selected).then_some(()),
+        };
+    }
+    let result: Model = serde_json::from_slice(bytes).ok()?;
+    (result.model == selected).then_some(())
+}
+
 // https://mimo.mi.com/docs/zh-CN/api/chat/openai-api-post
 // The direct chat response and every chat chunk identify the generating
 // model. A reported hosted search contradicts the admitted tool boundary.

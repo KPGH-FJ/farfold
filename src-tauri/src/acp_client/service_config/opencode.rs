@@ -7,10 +7,23 @@ use std::collections::BTreeSet;
 use super::{Map, ServiceSnapshot, Value, json};
 
 pub(in crate::acp_client) const UNAVAILABLE: &str = "该服务暂时无法安全连接 OpenCode，原配置已保留";
+const NATIVE_ONLY: &str =
+    "指定 API 需要 OpenCode 原生程序，请在程序管理中选择原生版本。原有设置和对话已保留";
+
+pub(in crate::acp_client) fn check_program(
+    row: &crate::meta_store::AgentRow,
+) -> Result<(), &'static str> {
+    if !crate::node_runtime::is_native_program(std::path::Path::new(&row.command)) {
+        return Err(NATIVE_ONLY);
+    }
+    Ok(())
+}
+
 pub(in crate::acp_client) fn validate_launch(
     row: &crate::meta_store::AgentRow,
     api: &str,
 ) -> Result<(), String> {
+    check_program(row)?;
     if super::catalog_id(row) != Some("opencode")
         || row.args != ["acp"]
         || !super::capability(row).api_types.contains(&api)
