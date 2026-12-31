@@ -18,6 +18,7 @@ mod distribution;
 
 #[derive(Default)]
 struct Ended {
+    hold_view: std::sync::atomic::AtomicBool,
     provider: Option<Provider>,
     count: AtomicUsize,
     unconfirmed: AtomicUsize,
@@ -294,6 +295,7 @@ async fn open_selected(
         ..Default::default()
     });
     let sink = ended.clone();
+    let resource = Arc::downgrade(connection.life.resource.get().unwrap());
     let replies = AtomicUsize::new(0);
     let config_options = crate::acp_client::service_config::opencode::for_open(
         agent,
@@ -324,6 +326,16 @@ async fn open_selected(
             mcp: None,
             browser_unavailable: None,
             events: Arc::new(move |e| {
+                // Keep the session view busy while the same connection receives
+                // the peer's text and prompt result. Do not delay the peer.
+                if e["kind"] == "promptOffered" && sink.hold_view.load(Ordering::Acquire) {
+                    let launch = resource.upgrade().unwrap();
+                    let deadline = Instant::now() + Duration::from_secs(6);
+                    while launch.text.lock().unwrap().active.strong_count() != 0 {
+                        assert!(Instant::now() < deadline, "wire result did not arrive");
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                }
                 if e.pointer("/update/content/text").and_then(Value::as_str) == Some("reply") {
                     replies.fetch_add(1, Ordering::SeqCst);
                 }

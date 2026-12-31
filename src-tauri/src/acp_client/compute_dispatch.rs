@@ -530,9 +530,15 @@ pub(super) fn commit<T>(
     send()
 }
 
-struct TextObservation {
+pub(super) struct TextObservation {
     session: String,
     received: AtomicBool,
+}
+
+impl TextObservation {
+    pub(super) fn delivered(&self) {
+        self.received.store(true, Ordering::Release);
+    }
 }
 
 /// Scoped to this configured process. Remember only opaque identities, never
@@ -543,21 +549,20 @@ struct TextEvidence {
     seen: std::collections::HashMap<String, Weak<TextObservation>>,
 }
 
-pub(super) fn observe_text(launch: Option<&Launch>, session: &str, params: &Value) {
-    let Some(launch) = launch else {
-        return;
-    };
+pub(super) fn text_for_delivery(
+    launch: &Launch,
+    session: &str,
+    params: &Value,
+) -> Option<Arc<TextObservation>> {
     if params.get("sessionId").and_then(Value::as_str) != Some(session)
         || params
             .pointer("/update/sessionUpdate")
             .and_then(Value::as_str)
             != Some("agent_message_chunk")
     {
-        return;
+        return None;
     }
-    let Ok(mut evidence) = launch.text.lock() else {
-        return;
-    };
+    let mut evidence = launch.text.lock().ok()?;
     // ACP v1 allows omitted/null IDs. At capacity, never evict a retired
     // identity to admit a duplicate as evidence for a later automatic task.
     match params.pointer("/update/messageId") {
@@ -570,16 +575,16 @@ pub(super) fn observe_text(launch: Option<&Launch>, session: &str, params: &Valu
             let id = credentials::digest(&(session, id));
             if let Some(original) = evidence.seen.get(&id) {
                 if !original.ptr_eq(&evidence.active) {
-                    return;
+                    return None;
                 }
             } else if evidence.seen.len() < 4096 {
                 let active = evidence.active.clone();
                 evidence.seen.insert(id, active);
             } else {
-                return;
+                return None;
             }
         }
-        _ => return,
+        _ => return None,
     }
     if let Some(text) = evidence.active.upgrade()
         && text.session == session
@@ -592,8 +597,9 @@ pub(super) fn observe_text(launch: Option<&Launch>, session: &str, params: &Valu
             .and_then(Value::as_str)
             .is_some_and(|s| !s.trim().is_empty())
     {
-        text.received.store(true, Ordering::Release);
+        return Some(text);
     }
+    None
 }
 
 pub(super) struct Reply {

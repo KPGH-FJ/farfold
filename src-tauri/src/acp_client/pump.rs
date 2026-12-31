@@ -344,7 +344,6 @@ fn handle_session_dispatch(dispatch: Dispatch, ctx: &mut DispatchContext<'_>) {
         Dispatch::Notification(message) => {
             if message.method() == "session/update" {
                 let (_, params) = message.into_parts();
-                prompt::observe_text(ctx, &params);
                 // Observe the owner before a terminal update removes its tool.
                 let stopping_owned_tool = ctx.prompt_cancelling
                     && params

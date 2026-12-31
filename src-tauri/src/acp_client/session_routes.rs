@@ -148,9 +148,17 @@ impl Routes {
             entry,
         })
     }
+    #[cfg(test)]
     pub(super) fn dispatch(
         &self,
         message: Dispatch,
+    ) -> Result<Handled<Dispatch>, agent_client_protocol::Error> {
+        self.dispatch_with_resource(message, None)
+    }
+    pub(super) fn dispatch_with_resource(
+        &self,
+        message: Dispatch,
+        launch: Option<&super::compute_dispatch::Launch>,
     ) -> Result<Handled<Dispatch>, agent_client_protocol::Error> {
         if message
             .message()
@@ -161,6 +169,17 @@ impl Routes {
                 retry: false,
             });
         }
+        // The ACP result callback can run before the session pump displays
+        // this update. Bind text in wire order, but only confirm it after a
+        // successful enqueue to the live session. Earlier IDs remain retired.
+        let text = match (launch, &message, session_id(&message)) {
+            (Some(launch), Dispatch::Notification(note), Some(id))
+                if note.method() == "session/update" =>
+            {
+                super::compute_dispatch::text_for_delivery(launch, id, note.params())
+            }
+            _ => None,
+        };
         let mut state = self
             .state
             .lock()
@@ -178,7 +197,12 @@ impl Routes {
                 .budget
                 .json(&message.message().map(|m| (m.method(), m.params())));
             match route.sender.0.send(Queued { message, lease }) {
-                Ok(()) => return Ok(Handled::Yes),
+                Ok(()) => {
+                    if let Some(text) = text {
+                        text.delivered();
+                    }
+                    return Ok(Handled::Yes);
+                }
                 Err(error) => {
                     let local = self
                         .unclaimed

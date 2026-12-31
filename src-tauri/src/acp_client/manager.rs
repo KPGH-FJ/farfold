@@ -929,7 +929,7 @@ impl AcpManager {
         );
         let receive_observer = observer.clone();
         let published_observer = observer.clone();
-        let receive_routes = life.routes.clone();
+        let receive_life = life.clone();
         let ingress_probe = life.ingress.clone();
         let task_agent_id = agent.id.clone();
         let closing_sessions = sessions.clone();
@@ -956,7 +956,7 @@ impl AcpManager {
                             Handled::Yes => return Ok(Handled::Yes),
                             Handled::No { message, .. } => message,
                         };
-                        receive_routes.dispatch(dispatch)
+                        receive_life.routes.dispatch_with_resource(dispatch, receive_life.resource.get().map(Arc::as_ref))
                     },
                     agent_client_protocol::on_receive_dispatch!(),
                 )

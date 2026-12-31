@@ -50,6 +50,9 @@ async fn verified_teams_still_require_permission_a_live_reply_and_one_unique_dis
         let (session, ended) = connect(&f, &m, &vault, (agent, service), None)
             .await
             .unwrap();
+        if (agent, service) == (A, "X") {
+            ended.hold_view.store(true, Ordering::Release);
+        }
         let token = review(&f, &m, agent, &session, "check");
         offer(
             &f,

@@ -139,10 +139,6 @@ pub(super) struct Input<'a, 'event> {
     pub unresolved: bool,
     pub service_revision_rejected: &'a mut bool,
 }
-pub(super) fn observe_text(ctx: &DispatchContext<'_>, params: &serde_json::Value) {
-    let launch = ctx.ops.life.resource.get().map(AsRef::as_ref);
-    super::super::compute_dispatch::observe_text(launch, ctx.session_id, params);
-}
 
 pub(super) async fn send(
     input: Input<'_, '_>,

@@ -1,6 +1,6 @@
 //! Use the real service catalog, local policy, pure selector, one-shot
 //! preparation and queue handoff with isolated observations and no vault.
-use super::super::{Launch, Reply, before_launch, commit, observe_text};
+use super::super::{Launch, Reply, before_launch, commit, text_for_delivery};
 use super::*;
 use crate::compute::{
     policy::{Access, Rule},
@@ -280,6 +280,12 @@ async fn a_scoped_confirmation_cannot_outlive_the_input_policy_or_automatic_swit
     }
 }
 
+fn observe_text(launch: &Launch, session: &str, params: &Value) {
+    if let Some(text) = text_for_delivery(launch, session, params) {
+        text.delivered();
+    }
+}
+
 #[tokio::test]
 async fn an_earlier_message_never_establishes_new_text_eligibility() {
     let f = Fixture::new();
@@ -304,8 +310,8 @@ async fn an_earlier_message_never_establishes_new_text_eligibility() {
             "content":{"type":"text","text":"A response"}
         }})
     };
-    observe_text(Some(&launch), "own", &chunk(json!("replayed")));
-    observe_text(Some(&launch), "another", &chunk(json!("fresh")));
+    observe_text(&launch, "own", &chunk(json!("replayed")));
+    observe_text(&launch, "another", &chunk(json!("fresh")));
     let turn = |ids: Vec<Value>, complete| {
         let permit = f.permit(A, "X", false, "manual").unwrap();
         let reply = Reply::start(
@@ -322,7 +328,7 @@ async fn an_earlier_message_never_establishes_new_text_eligibility() {
                 value["update"]["messageId"] = whitespace.clone();
                 value["update"]["content"]["text"] = json!("  ");
             }
-            observe_text(Some(&launch), "own", &value);
+            observe_text(&launch, "own", &value);
         }
         reply.finish(complete);
         f.get(A, "X").text_confirmed
@@ -371,6 +377,9 @@ async fn eligibility_needs_a_positive_matching_reply_with_the_exact_settings_and
     )
     .unwrap()
     .unwrap();
+    use crate::acp_client::session_routes::Routes;
+    use agent_client_protocol::{Dispatch, UntypedMessage};
+    let routes = Arc::new(Routes::default());
     let turn = |session: &str, kind: &str, text: &str, success: bool| {
         let permit = f.permit(A, "X", false, "manual").unwrap();
         let reply = Reply::start(
@@ -381,14 +390,40 @@ async fn eligibility_needs_a_positive_matching_reply_with_the_exact_settings_and
             &current(),
         )
         .unwrap();
-        observe_text(
-            Some(&l),
-            "own",
-            &json!({"sessionId":session,"update":{"sessionUpdate":kind,"content":{"type":"text","text":text}}}),
-        );
+        let update = UntypedMessage::new(
+            "session/update",
+            json!({"sessionId":session,"update":{"sessionUpdate":kind,"content":{"type":"text","text":text}}}),
+        ).unwrap();
+        let _ = routes
+            .dispatch_with_resource(Dispatch::Notification(update), Some(&l))
+            .unwrap();
         reply.finish(success);
         f.get(A, "X").text_confirmed
     };
+    let register = |id: &str, abandoned: bool| {
+        let (sender, inbox) = routes.channel();
+        let guard = routes
+            .register(
+                id,
+                sender,
+                Arc::new(std::sync::atomic::AtomicBool::new(abandoned)),
+                Arc::new(|_| {}),
+            )
+            .unwrap();
+        (guard, inbox)
+    };
+    assert!(!turn("own", "agent_message_chunk", "unclaimed", true));
+    {
+        let (_guard, _inbox) = register("own", true);
+        assert!(!turn("own", "agent_message_chunk", "abandoned", true));
+    }
+    {
+        let (_guard, inbox) = register("own", false);
+        drop(inbox);
+        assert!(!turn("own", "agent_message_chunk", "closed", true));
+    }
+    let (_own, _inbox) = register("own", false);
+    let (_other, _other_inbox) = register("other", false);
     assert!(!turn(
         "other",
         "agent_message_chunk",
