@@ -172,7 +172,15 @@ fn main() {
         "macos" => compile_macos(),
         // WebView2/WinRT and system credential APIs are linked by their Rust
         // platform modules. Never invoke the macOS toolchain for this target.
-        "windows" => compile_windows_launcher(),
+        "windows" => {
+            println!("cargo:rerun-if-env-changed=MXC_TELEMETRY_COMPONENT_PATH");
+            assert_eq!(
+                env::var_os("MXC_TELEMETRY_COMPONENT_PATH").as_deref(),
+                Some(std::ffi::OsStr::new("")),
+                "build Windows from the repository with SDK diagnostic routing disabled"
+            );
+            compile_windows_launcher()
+        }
         other => panic!("unsupported Farfold desktop platform: {other}"),
     }
     configure_desktop_resources();

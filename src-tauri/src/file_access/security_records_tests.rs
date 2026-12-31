@@ -128,3 +128,52 @@ fn both_actual_spans_charge_the_same_budget_and_cancel_refuses() {
         Err(Failure::Cancelled)
     );
 }
+
+#[test]
+fn account_files_require_current_owner_and_private_grants() {
+    let current = test_sid(100);
+    let cancel = AtomicBool::new(false);
+    let accepts = |bytes: &[u8], program| {
+        records(
+            bytes,
+            &cancel,
+            Some(OwnerCheck {
+                current: &current,
+                program,
+            }),
+        )
+        .is_ok()
+    };
+    let mut descriptor = packet(false, 0, 0);
+    // Only LocalSystem in addition to the current owner.
+    assert!(accepts(&descriptor, false));
+    let mut foreign = descriptor.clone();
+    foreign[28] = 101;
+    assert!(!accepts(&foreign, false));
+    assert!(!accepts(&foreign, true));
+    foreign[28] = 18;
+    assert!(!accepts(&foreign, false));
+    assert!(accepts(&foreign, true));
+    descriptor[68] = 101;
+    assert!(!accepts(&descriptor, false));
+    // A system installation may allow others to read or execute it.
+    assert!(accepts(&descriptor, true));
+    for bits in [
+        2u32, 4, 0x40, 0x100, 0x40000, 0x80000, 0x10000000, 0x40000000,
+    ] {
+        descriptor[56..60].copy_from_slice(&bits.to_le_bytes());
+        assert!(!accepts(&descriptor, true));
+    }
+    descriptor[52] = 1;
+    assert!(accepts(&descriptor, false));
+    descriptor[52] = 9;
+    assert!(!accepts(&descriptor, false));
+    descriptor[52] = 0;
+    descriptor[68] = 100;
+    assert!(accepts(&descriptor, false));
+    descriptor[16] = 0;
+    descriptor.truncate(44);
+    assert!(!accepts(&descriptor, false));
+    descriptor[2] = 0;
+    assert!(!accepts(&descriptor, false));
+}

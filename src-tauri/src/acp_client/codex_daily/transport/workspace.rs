@@ -1,10 +1,15 @@
+#[cfg(target_os = "macos")]
+use super::configure_short_text_tls;
 use super::work_network::WorkNetwork;
-use super::{LaunchIdentity, Selection, configure_short_text_tls, selection};
+use super::{LaunchIdentity, Selection, selection};
 use crate::acp_client::extension_inventory::{Code, Result, launch::Directory};
-use crate::acp_client::official_preflight::offline::{self, quote};
+use crate::acp_client::official_preflight::{offline, quote};
 use crate::meta_store::{AgentRow, codex_app_server::WorkScope};
-use std::fs::{OpenOptions, Permissions};
+use std::fs::OpenOptions;
+#[cfg(unix)]
+use std::fs::Permissions;
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -29,9 +34,11 @@ impl WorkLaunch {
             .ok_or(Code::CwdUnavailable)?
             .path()
             .join(name);
-        OpenOptions::new()
+        let mut options = OpenOptions::new();
+        #[cfg(unix)]
+        options.mode(0o600);
+        options
             .write(true)
-            .mode(0o600)
             .create_new(true)
             .open(&path)
             .and_then(|mut file| file.write_all(bytes))
@@ -87,6 +94,10 @@ pub(in crate::acp_client) fn launch_work(
     effort: &str,
     scope: WorkScope,
 ) -> Result<WorkLaunch> {
+    #[cfg(windows)]
+    if scope != WorkScope::ReadOnly {
+        return Err(Code::PlatformUnsupported.into());
+    }
     let Selection {
         profile,
         program,
@@ -97,6 +108,8 @@ pub(in crate::acp_client) fn launch_work(
         return Err(Code::Unavailable.into());
     }
     let cwd = cwd.canonicalize().map_err(|_| Code::CwdUnavailable)?;
+    #[cfg(windows)]
+    let cwd = offline::ordinary(&cwd)?;
     if cwd.starts_with(&profile.root) || cwd.starts_with(&original) {
         return Err(Code::CwdUnavailable.into());
     }
@@ -118,15 +131,19 @@ pub(in crate::acp_client) fn launch_work(
     if tmp.starts_with(&profile.root) {
         return Err(Code::CwdUnavailable.into());
     }
-    let scratch = tempfile::Builder::new()
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    builder.permissions(Permissions::from_mode(0o700));
+    let scratch = builder
         .prefix("farfold-codex-conversation-")
-        .permissions(Permissions::from_mode(0o700))
         .tempdir_in(tmp)
         .map_err(|_| Code::CwdUnavailable)?;
     let root = scratch.path();
     if !disjoint(&cwd, root) {
         return Err(Code::CwdUnavailable.into());
     }
+    #[cfg(windows)]
+    let pins = profile.check_workspace(&cwd, root)?;
     // The reviewed native client applies its workspace tools policy itself.
     let mut command = Command::new(program.path());
     command.current_dir(root).envs(&environment);
@@ -198,7 +215,10 @@ pub(in crate::acp_client) fn launch_work(
     }
     configure_work_tools(&mut command, &cwd, &profile.root, &original, scope)?;
     let network = WorkNetwork::hold()?;
+    #[cfg(target_os = "macos")]
     configure_short_text_tls(&mut command)?;
+    #[cfg(windows)]
+    command.env("TEMP", root).env("TMP", root);
     let proxy = network.proxy_url();
     command.env("HTTPS_PROXY", &proxy).env("HTTP_PROXY", proxy);
     command.args([
@@ -212,6 +232,7 @@ pub(in crate::acp_client) fn launch_work(
         "features.code_mode_prewarm=false",
     ]);
     command.args(["app-server", "--listen", "stdio://"]);
+    #[cfg(target_os = "macos")]
     offline::prevent_inherited_connections(&mut command)?;
 
     let launch = WorkLaunch {
@@ -221,6 +242,8 @@ pub(in crate::acp_client) fn launch_work(
             profile,
             program,
             workspace,
+            #[cfg(windows)]
+            pins,
         },
         cwd,
         network,

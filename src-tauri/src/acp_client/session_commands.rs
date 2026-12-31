@@ -285,7 +285,6 @@ pub async fn session_open(
             return Ok(opened);
         }
     }
-    #[cfg(target_os = "macos")]
     if !resumed
         && work.is_none()
         && service.is_none()

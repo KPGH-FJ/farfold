@@ -1,7 +1,5 @@
 use super::MetaStore;
-#[cfg(any(target_os = "macos", test))]
 use super::SessionRow;
-#[cfg(any(target_os = "macos", test))]
 use rusqlite::TransactionBehavior;
 use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -110,7 +108,6 @@ fn require_unambiguous_source(db: &rusqlite::Connection, index_id: &str) -> Resu
 }
 
 impl MetaStore {
-    #[cfg(any(target_os = "macos", test))]
     pub(crate) fn has_codex_app_server_session(&self, agent_id: &str) -> Result<bool, String> {
         self.lock()?
             .query_row(
@@ -228,7 +225,6 @@ impl MetaStore {
         owner.as_deref().map(Owner::read).transpose()
     }
 
-    #[cfg(any(target_os = "macos", test))]
     pub(crate) fn insert_codex_app_server_session(
         &self,
         row: &SessionRow,

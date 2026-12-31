@@ -37,7 +37,9 @@ pub(crate) use directory::entries as directory_entries;
 pub(crate) use directory::entries_with_work as directory_entries_with_work;
 mod ea;
 pub(crate) use ea::observation as ea_observation;
+mod ownership;
 mod security;
+pub(crate) use ownership::{private_owner, protected_program};
 pub(crate) use security::observation as security_observation;
 mod security_full;
 pub(crate) use security_full::{
@@ -50,7 +52,7 @@ mod streams;
 pub(crate) use streams::{RetiredBackup, observation as streams_observation};
 mod metadata;
 pub(crate) use metadata::{
-    EntryMetadata, MetadataFailure, MetadataKind, metadata_child, metadata_file,
+    EntryMetadata, MetadataFailure, MetadataKind, metadata_child, metadata_file, private_metadata,
 };
 mod pinned;
 pub(crate) use pinned::PinnedPath;

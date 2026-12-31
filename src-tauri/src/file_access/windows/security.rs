@@ -52,6 +52,22 @@ pub(super) fn query(
     budget: &mut WorkBudget,
     cancel: &AtomicBool,
 ) -> Result<Observation, Failure> {
+    query_inner(file, budget, cancel, None)
+}
+
+pub(super) fn owned(file: &File, check: security_records::OwnerCheck<'_>) -> io::Result<()> {
+    let mut budget = WorkBudget::new(QUERY_BYTES as u64);
+    query_inner(file, &mut budget, &AtomicBool::new(false), Some(check))
+        .map(|_| ())
+        .map_err(|_| denied())
+}
+
+fn query_inner(
+    file: &File,
+    budget: &mut WorkBudget,
+    cancel: &AtomicBool,
+    check: Option<security_records::OwnerCheck<'_>>,
+) -> Result<Observation, Failure> {
     let capacity = budget.capacity()?.min(QUERY_BYTES);
     if capacity < 20 {
         return Err(Failure::Limit);
@@ -88,7 +104,12 @@ pub(super) fn query(
     // Bound all self-relative fields before the native validity/length helpers.
     // This descriptor came from a successful synchronous kernel-object query;
     // no arbitrary foreign pointer or external descriptor is accepted.
-    let result = security_records::complete(bytes, budget, cancel)?;
+    let result = if check.is_some() {
+        budget.charge(bytes.len())?;
+        security_records::records(bytes, cancel, check)?
+    } else {
+        security_records::complete(bytes, budget, cancel)?
+    };
     if unsafe { IsValidSecurityDescriptor(buffer.as_mut_ptr().cast()) } == 0
         || unsafe { GetSecurityDescriptorLength(buffer.as_mut_ptr().cast()) } != needed
     {

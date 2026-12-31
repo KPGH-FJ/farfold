@@ -1,7 +1,6 @@
 //! A selected workspace keeps one official Codex process and uses the common
 //! conversation transport for prompts, events, approvals and stop.
 use super::manager::{AcpManager, ManagedConnection};
-#[cfg(target_os = "macos")]
 use super::manager::{ConnectionKey, next_connection_id};
 use crate::meta_store::{
     AgentRow, MetaStore,
@@ -30,18 +29,15 @@ pub(super) struct Launch {
     pub(super) command: String,
     pub(super) args: Vec<String>,
     pub(super) environment: HashMap<String, String>,
-    #[cfg(target_os = "macos")]
     _native: super::codex_daily::transport::WorkLaunch,
 }
 
 impl Launch {
     pub(super) fn close_network(&self) {
-        #[cfg(target_os = "macos")]
         self._native.close_network();
     }
 
     pub(super) fn keep_scratch(&mut self) {
-        #[cfg(target_os = "macos")]
         self._native.keep_scratch();
     }
 }
@@ -80,13 +76,11 @@ pub(super) async fn connect(
     scope: WorkScope,
     history: Option<super::history_admission::Permit>,
 ) -> Result<(ManagedConnection, Owner), String> {
-    #[cfg(not(target_os = "macos"))]
     {
-        let _ = (manager, row, cwd, store, native_id, config, scope, history);
-        Err("当前系统还不能打开这个工作对话".into())
-    }
-    #[cfg(target_os = "macos")]
-    {
+        #[cfg(windows)]
+        if scope != WorkScope::ReadOnly {
+            return Err(UNCONFIRMED.into());
+        }
         let cd = cwd.to_str().ok_or(UNCONFIRMED)?;
         let data = manager.data_directory();
         let account_digest = super::codex_daily::checked_work_account(row, data, store).await?;
@@ -123,18 +117,23 @@ pub(super) async fn connect(
             .write_worker("events.mjs", include_bytes!("events.mjs"))
             .map_err(|error| launch_failure("work_events", error.code))?;
         let command = native.take_command().ok_or(UNCONFIRMED)?;
-        let dirs = crate::shell_env::command_env()
-            .get("PATH")
-            .map(|paths| {
-                std::env::split_paths(paths)
-                    .filter(|p| p.is_absolute())
-                    .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
-        let node = crate::agent_discovery::find_binary("node", &dirs)
-            .and_then(|path| path.canonicalize().ok())
-            .filter(|path| trusted_node(path))
-            .ok_or("未找到可信的 Node 程序")?;
+        #[cfg(windows)]
+        let node = Path::new(&row.command);
+        #[cfg(target_os = "macos")]
+        let node = {
+            let dirs = crate::shell_env::command_env()
+                .get("PATH")
+                .map(|paths| {
+                    std::env::split_paths(paths)
+                        .filter(|p| p.is_absolute())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            crate::agent_discovery::find_binary("node", &dirs)
+                .and_then(|path| path.canonicalize().ok())
+                .filter(|path| trusted_node(path))
+                .ok_or("未找到可信的 Node 程序")?
+        };
         let mut removed =
             std::collections::BTreeSet::from(["NODE_OPTIONS".into(), "NODE_PATH".into()]);
         for (name, _) in std::env::vars_os() {
@@ -151,14 +150,25 @@ pub(super) async fn connect(
                 removed.insert(name);
             }
         }
-        let mut args: Vec<String> = removed
-            .into_iter()
-            .flat_map(|name| ["-u".into(), name])
-            .collect();
+        #[cfg(windows)]
+        let (program, mut args) = (argument(node.as_os_str())?, Vec::new());
+        #[cfg(target_os = "macos")]
+        let (program, mut args) = {
+            let mut args: Vec<String> = removed
+                .into_iter()
+                .flat_map(|name| ["-u".into(), name])
+                .collect();
+            args.push(argument(node.as_os_str())?);
+            ("/usr/bin/env".to_owned(), args)
+        };
+        #[cfg(windows)]
+        let expected =
+            super::official_preflight::offline::ordinary(cwd).map_err(|_| UNCONFIRMED)?;
+        #[cfg(target_os = "macos")]
+        let expected = cwd;
         args.extend([
-            argument(node.as_os_str())?,
             argument(worker_path.as_os_str())?,
-            cd.to_owned(),
+            argument(native.cwd().as_os_str())?,
             owner.account_digest.clone(),
             owner.model.clone(),
             owner.effort.clone(),
@@ -166,12 +176,18 @@ pub(super) async fn connect(
         if owner.read_only_work {
             args.push("--read-only-work".into());
             args.push(argument(native.original.as_os_str())?);
+            #[cfg(windows)]
+            args.push(argument(
+                crate::windows_process::helper_executable()
+                    .map_err(|_| UNCONFIRMED)?
+                    .as_os_str(),
+            )?);
         }
         args.push(argument(command.get_program())?);
         for value in command.get_args() {
             args.push(argument(value)?);
         }
-        if !native.current() || native.cwd() != cwd {
+        if !native.current() || native.cwd() != expected {
             return Err(UNCONFIRMED.into());
         }
         let native = tauri::async_runtime::spawn_blocking(move || {
@@ -183,7 +199,7 @@ pub(super) async fn connect(
         .await
         .map_err(|_| UNCONFIRMED)??;
         let work = Launch {
-            command: "/usr/bin/env".into(),
+            command: program,
             args,
             environment,
             _native: native,
@@ -210,9 +226,22 @@ pub(super) async fn connect(
     }
 }
 
-#[cfg(target_os = "macos")]
 fn launch_failure(stage: &'static str, code: super::extension_inventory::Code) -> String {
+    #[cfg(target_os = "macos")]
     crate::logging::record_codex_conversation_failure(stage, code, None, None, None, None, None);
+    #[cfg(windows)]
+    {
+        let _ = stage;
+        match code {
+            super::extension_inventory::Code::Unavailable => {
+                return "请检查独立账号登录和系统代理设置".into();
+            }
+            super::extension_inventory::Code::ConfigurationReadOnly => {
+                return "请核对独立目录的归属和访问权限".into();
+            }
+            _ => (),
+        }
+    }
     UNCONFIRMED.into()
 }
 
@@ -226,7 +255,6 @@ fn trusted_node(path: &Path) -> bool {
     })
 }
 
-#[cfg(target_os = "macos")]
 fn argument(value: &std::ffi::OsStr) -> Result<String, String> {
     value
         .to_str()
@@ -234,7 +262,6 @@ fn argument(value: &std::ffi::OsStr) -> Result<String, String> {
         .ok_or_else(|| UNCONFIRMED.into())
 }
 
-#[cfg(target_os = "macos")]
 fn selected(options: &[(String, Value)], id: &str) -> Result<String, String> {
     let mut values = options.iter().filter(|(key, _)| key == id);
     let selected = values.next().and_then(|(_, value)| value.as_str());
@@ -257,12 +284,6 @@ pub(super) fn save_owner(
     opened: &super::pump::OpenedSession,
     owner: &Owner,
 ) -> Result<(), String> {
-    #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (store, row, cwd, opened, owner);
-        Err(UNCONFIRMED.into())
-    }
-    #[cfg(target_os = "macos")]
     {
         let config = opened.config_options.as_ref().ok_or(UNCONFIRMED)?;
         let guard = super::model_guard::ModelGuard::new(config, None, false);

@@ -9,10 +9,14 @@ use tauri::{AppHandle, Webview};
 
 #[cfg(target_os = "macos")]
 pub(in crate::acp_client) mod offline;
+#[cfg(windows)]
+#[path = "offline_windows.rs"]
+pub(in crate::acp_client) mod offline;
+#[cfg(windows)]
+pub(crate) use offline::helper_if_requested;
 #[cfg(any(target_os = "macos", test))]
 mod wire;
 
-#[cfg(any(target_os = "macos", test))]
 pub(in crate::acp_client) fn quote(path: &std::path::Path) -> Result<String> {
     let text = path
         .to_str()

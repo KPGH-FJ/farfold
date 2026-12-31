@@ -563,7 +563,6 @@ impl AcpManager {
         .await
     }
 
-    #[cfg(target_os = "macos")]
     pub(super) async fn connect_codex_work(
         &self,
         agent: &AgentRow,
@@ -712,7 +711,6 @@ impl AcpManager {
         } else {
             process
         };
-        #[cfg(target_os = "macos")]
         let process = process.restrict_inherited_connections(single_session_worker);
         let sessions: SessionMap = SessionMap::default();
         let sessions_for_task = sessions.clone();

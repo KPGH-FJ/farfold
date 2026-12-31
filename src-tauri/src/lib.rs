@@ -77,6 +77,7 @@ pub fn run_process_helper_if_requested() -> Option<i32> {
     #[cfg(windows)]
     {
         windows_process::run_if_requested()
+            .or_else(acp_client::official_preflight::helper_if_requested)
     }
     #[cfg(not(windows))]
     {

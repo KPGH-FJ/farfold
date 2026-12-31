@@ -1,16 +1,21 @@
-//! Official zero-send ownership for the explicitly authorized, separate Codex profile.
+//! Official account verification and work in a separately signed-in Codex profile.
+#[cfg(any(target_os = "macos", windows))]
+mod account;
 #[cfg(target_os = "macos")]
 mod owner;
 #[cfg(target_os = "macos")]
 mod short_text;
 #[cfg(target_os = "macos")]
 pub(super) mod transport;
-#[cfg(any(target_os = "macos", test))]
+#[cfg(windows)]
+#[path = "transport/windows.rs"]
+pub(super) mod transport;
+#[cfg(any(target_os = "macos", windows))]
 #[cfg_attr(
     windows,
     expect(
         dead_code,
-        reason = "Windows checks account reads and rejects paths for the macOS-only thread route"
+        reason = "Windows uses the account exchange only, not the macOS unsent-thread exchange"
     )
 )]
 mod wire;
@@ -72,23 +77,25 @@ pub(super) fn descriptor(
     data: &std::path::Path,
     store: &crate::meta_store::MetaStore,
 ) -> Result<Option<Descriptor>, String> {
-    #[cfg(target_os = "macos")]
-    if transport::profile_selected(row, data, store)? {
+    if account::profile_selected(row, data, store)? {
         return Ok(Some(Descriptor {
             id: PURPOSE,
             model_option_id: "model",
             reasoning_option_id: "reasoning_effort",
-            zero_send: true,
-            workspace_write: true,
-            read_only_work: true,
+            zero_send: cfg!(target_os = "macos"),
+            workspace_write: cfg!(target_os = "macos"),
+            read_only_work: cfg!(any(
+                target_os = "macos",
+                all(windows, target_arch = "x86_64")
+            )),
         }));
     }
-    let _ = (row, data, store);
     Ok(None)
 }
 
+pub(super) use account::checked_work_account;
 #[cfg(target_os = "macos")]
-pub(super) use owner::{OpenRequest, checked_work_account, open};
+pub(super) use owner::{OpenRequest, open};
 #[cfg(target_os = "macos")]
 pub(super) use short_text::{AttemptInput, dispatch};
 

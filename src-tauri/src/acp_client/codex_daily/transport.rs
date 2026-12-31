@@ -16,7 +16,7 @@ mod workspace;
 pub(super) use short_text_network::ShortTextNetwork;
 pub(in crate::acp_client) use workspace::{WorkLaunch, launch_work};
 
-const PROFILE: &str = "codex-app-server";
+use super::account::PROFILE;
 const SYSTEM_CA_BUNDLE: &str = "/private/etc/ssl/cert.pem";
 
 fn configure_short_text_tls(command: &mut Command) -> Result<()> {
@@ -137,27 +137,6 @@ fn selection(row: &AgentRow, app_data: &Path) -> Result<Selection> {
         original,
         environment,
     })
-}
-
-pub(super) fn profile_selected(
-    row: &AgentRow,
-    app_data: &Path,
-    store: &crate::meta_store::MetaStore,
-) -> std::result::Result<bool, String> {
-    use super::super::extension_inventory::launch;
-    if !launch::codex_registration(&row.id) {
-        return Ok(false);
-    }
-    // Keep the selected route even when its credentials, permissions or program
-    // cannot currently be verified. The explicit open rechecks them before use.
-    if row.source == "registry" || launch::admission(row).is_ok() {
-        match app_data.join(PROFILE).symlink_metadata() {
-            Ok(_) => return Ok(true),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return Err("未能核对对话的接入方式，请重试".into()),
-        }
-    }
-    store.has_codex_app_server_session(&row.id)
 }
 
 pub(super) struct Launch {
@@ -479,7 +458,7 @@ mod tests {
             Path::new("/app/isolated"),
             Path::new("/bin/native"),
             Path::new("/tmp/owned"),
-            Path::new("/home/user/selected"),
+            Path::new("/sample/selected"),
             None,
         )
         .unwrap();
@@ -493,7 +472,7 @@ mod tests {
         );
         assert!(result.contains("(deny network*)"));
         assert!(result.contains("process-fork"));
-        assert!(result.contains("(allow file-read-metadata (literal \"/home/user/selected\"))"));
+        assert!(result.contains("(allow file-read-metadata (literal \"/sample/selected\"))"));
     }
 
     #[test]
@@ -502,7 +481,7 @@ mod tests {
             Path::new("/app/isolated"),
             Path::new("/bin/native"),
             Path::new("/tmp/owned"),
-            Path::new("/home/user/selected"),
+            Path::new("/sample/selected"),
             Some(43000),
         )
         .unwrap();

@@ -92,8 +92,36 @@ const accountValue = (value) =>
   !/[\u0000-\u001f\u007f-\u009f]/.test(value);
 const setting = (value) =>
   typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,126}$/.test(value);
+// Rust's canonical DOS spelling may carry the extended-length prefix.
+// Treat it as equivalent only for an otherwise identical absolute disk path.
+export function windowsDiskPath(path) {
+  if (typeof path !== "string") return undefined;
+  const plain = path.replace(/^\\\\\?\\(?=[A-Za-z]:\\)/, "");
+  if (
+    !/^[A-Za-z]:\\/.test(plain) ||
+    /[\/:*?"<>|\u0000-\u001f]/.test(plain.slice(2))
+  )
+    return undefined;
+  if (
+    plain.length > 3 &&
+    plain
+      .slice(3)
+      .split("\\")
+      .some(
+        (part) =>
+          !part ||
+          /[. ]$/.test(part) ||
+          /^(?:con|nul|prn|aux|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part),
+      )
+  )
+    return undefined;
+  return plain;
+}
+
+const nativePath = (path) =>
+  process.platform === "win32" ? windowsDiskPath(path) : path;
 const sameRoot = (value, cwd) =>
-  Array.isArray(value) && value.length === 1 && value[0] === cwd;
+  Array.isArray(value) && value.length === 1 && nativePath(value[0]) === cwd;
 const localEnvironment = (cwd) => ({
   environmentId: "local",
   cwd,
@@ -105,21 +133,23 @@ function isLocalEnvironment(value, cwd) {
     Array.isArray(value) &&
     value.length === 1 &&
     value[0]?.environmentId === "local" &&
-    value[0].cwd === cwd &&
+    nativePath(value[0].cwd) === cwd &&
     Array.isArray(value[0].runtimeWorkspaceRoots) &&
     value[0].runtimeWorkspaceRoots.length === 1 &&
-    value[0].runtimeWorkspaceRoots[0] === cwd
+    nativePath(value[0].runtimeWorkspaceRoots[0]) === cwd
   );
 }
 
 async function directory(cwd) {
-  if ((await realpath(cwd)) !== cwd) throw invalid();
+  if (nativePath(await realpath(cwd)) !== cwd) throw invalid();
   const info = await stat(cwd, { bigint: true });
   if (!info.isDirectory()) throw invalid();
   return `${info.dev}:${info.ino}`;
 }
 
-async function ownedRollout(root, path, threadId) {
+async function ownedRollout(target, locationPath, threadId) {
+  const { historyRoot: root, historyHelper } = target;
+  const path = nativePath(locationPath);
   if (typeof path !== "string" || !isAbsolute(path)) throw unavailable();
   const location = relative(root, path);
   const file = basename(path);
@@ -130,18 +160,38 @@ async function ownedRollout(root, path, threadId) {
     location.startsWith(`..${sep}`) ||
     !file.startsWith("rollout-") ||
     !file.endsWith(`-${threadId}.jsonl`) ||
-    (await realpath(root)) !== root ||
-    (await realpath(path)) !== path
+    nativePath(await realpath(root)) !== root ||
+    nativePath(await realpath(path)) !== path
   )
     throw unavailable();
   const info = await lstat(path);
-  if (
-    !info.isFile() ||
-    info.nlink !== 1 ||
+  if (!info.isFile() || info.nlink !== 1) throw unavailable();
+  if (process.platform === "win32") {
+    if (!target.readOnly || !historyHelper || !isAbsolute(historyHelper))
+      throw unavailable();
+    // Node's Windows uid does not identify the current user. Check the DACL
+    // and owner by handle in the application helper before replay or sending.
+    const checked = await new Promise((resolveCheck) => {
+      const child = spawn(
+        historyHelper,
+        ["--farfold-codex-history-owner", dirname(root), path],
+        {
+          shell: false,
+          windowsHide: true,
+          stdio: "ignore",
+          timeout: 5000,
+        },
+      );
+      child.once("error", () => resolveCheck(false));
+      child.once("exit", (code, signal) => resolveCheck(code === 0 && !signal));
+    });
+    if (!checked) throw unavailable();
+  } else if (
     typeof process.geteuid !== "function" ||
     info.uid !== process.geteuid()
-  )
+  ) {
     throw unavailable();
+  }
 }
 
 function deferred() {
@@ -443,7 +493,7 @@ function matchesPolicy(value, sandbox, target) {
       (mode.settings?.model !== target.model ||
         (mode.settings.reasoning_effort != null &&
           mode.settings.reasoning_effort !== target.effort))) ||
-    value.cwd !== target.cwd ||
+    nativePath(value.cwd) !== target.cwd ||
     value.approvalPolicy !== "on-request" ||
     value.approvalsReviewer !== "user" ||
     value.activePermissionProfile?.id !== workPermissions(target) ||
@@ -633,7 +683,7 @@ export function createCodexWork(target, native, host, fail) {
     const resumed = method === "session/load";
     if (
       attemptedOpen ||
-      params.cwd !== target.cwd ||
+      nativePath(params.cwd) !== target.cwd ||
       !Array.isArray(params.mcpServers) ||
       params.mcpServers.length ||
       (resumed && !identifier(params.sessionId)) ||
@@ -684,7 +734,7 @@ export function createCodexWork(target, native, host, fail) {
     )
       throw unavailable();
     owner = { id: thread.id, path: thread.path, valid: true, ready: false };
-    if (resumed) await ownedRollout(target.historyRoot, thread.path, thread.id);
+    if (resumed) await ownedRollout(target, thread.path, thread.id);
     else {
       await native.request("thread/name/set", {
         threadId: owner.id,
@@ -712,7 +762,7 @@ export function createCodexWork(target, native, host, fail) {
     return (
       identifier(thread?.id) &&
       thread.sessionId === thread.id &&
-      thread.cwd === target.cwd &&
+      nativePath(thread.cwd) === target.cwd &&
       thread.ephemeral === false &&
       thread.modelProvider === "openai" &&
       (thread.model == null || thread.model === target.model) &&
@@ -746,7 +796,7 @@ export function createCodexWork(target, native, host, fail) {
       owner.valid = false;
       throw unavailable();
     }
-    await ownedRollout(target.historyRoot, thread.path, owner.id);
+    await ownedRollout(target, thread.path, owner.id);
     owner.path = thread.path;
   }
 
@@ -1074,8 +1124,21 @@ async function run([cwd, accountDigest, model, effort, command, ...args]) {
   const profile = process.env.CODEX_HOME;
   const readOnly = command === "--read-only-work";
   let originalRoot;
+  let historyHelper;
+  if (process.platform === "win32" && !readOnly) throw unavailable();
   if (readOnly) {
     originalRoot = args.shift();
+    if (process.platform === "win32") {
+      historyHelper = args.shift();
+      if (
+        !historyHelper ||
+        !isAbsolute(historyHelper) ||
+        !windowsDiskPath(cwd) ||
+        !windowsDiskPath(originalRoot) ||
+        !windowsDiskPath(profile)
+      )
+        throw unavailable();
+    }
     command = args.shift();
     if (
       typeof originalRoot !== "string" ||
@@ -1100,6 +1163,7 @@ async function run([cwd, accountDigest, model, effort, command, ...args]) {
   await directory(profile);
   const child = spawn(command, args, {
     cwd: dirname(fileURLToPath(import.meta.url)),
+    windowsHide: true,
     stdio: ["pipe", "pipe", "ignore"],
     shell: false,
   });
@@ -1141,6 +1205,7 @@ async function run([cwd, accountDigest, model, effort, command, ...args]) {
       directory: workspace,
       readOnly,
       originalRoot,
+      historyHelper,
       historyRoot: join(profile, "sessions"),
     },
     native,
