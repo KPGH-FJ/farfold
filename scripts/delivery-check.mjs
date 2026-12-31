@@ -62,8 +62,53 @@ function changedPaths(base, head, read = git) {
     .filter(Boolean);
 }
 
-function changeScope(base, head) {
-  return classifyDeliveryPaths(changedPaths(base, head));
+// Local advice on committed sources only. Count the final line even without
+// a newline. Literal paths and NUL separators also cover moves and odd names.
+function warnLongSources(paths, head) {
+  const sources = paths.filter((path) =>
+    /\.(?:[cm]?[jt]sx?|rs|css|html|sh|ps1|py|swift|ya?ml)$/i.test(path),
+  );
+  if (!sources.length) return;
+  const result = spawnSync(
+    "git",
+    [
+      "--no-replace-objects",
+      "--literal-pathspecs",
+      "grep",
+      "--threads=1",
+      "--no-textconv",
+      "--no-color",
+      "-aGcz",
+      "-e",
+      "^",
+      head,
+      "--",
+      ...sources,
+    ],
+    { encoding: "utf8", timeout: 5000 },
+  );
+  // An empty or deleted file has no matches. Never interpret a failed count
+  // as a clean bill of health, or turn it into a new delivery requirement.
+  if (result.error || result.stderr || ![0, 1].includes(result.status)) {
+    console.warn("未能完整核对文件行数，请在推送前按 AGENTS.md 核实。");
+    return;
+  }
+  for (const [, name, count] of result.stdout.matchAll(/([^\0]+)\0(\d+)\n/g)) {
+    const path = name.slice(head.length + 1);
+    if (Number(count) > 1500 && sources.includes(path))
+      console.warn(
+        JSON.stringify(path) +
+          " 共 " +
+          count +
+          " 行，推送前请按 1500 行上限拆分。",
+      );
+  }
+}
+
+function changeScope(base, head, advise = false, read = git) {
+  const paths = changedPaths(base, head, read);
+  if (advise) warnLongSources(paths, head);
+  return classifyDeliveryPaths(paths);
 }
 
 // Local advice only. A push can consist of several commits, and main can
@@ -78,7 +123,7 @@ function pushScope(base, previous, head) {
   const fork = read("merge-base", "--all", base, head).trim();
   if (!commitId.test(fork))
     throw new Error("Recheck ambiguous branch history against the PR preview.");
-  const branch = classifyDeliveryPaths(changedPaths(fork, head, read));
+  const branch = changeScope(fork, head, true, read);
   const paths = changedPaths(previous, head, read);
   const increment = classifyDeliveryPaths(paths);
   let sync = null;
@@ -549,7 +594,7 @@ export async function runDeliveryChecks(args) {
       throw new Error("Use scope <main-SHA> [<previous-PR-head-SHA>] locally.");
     const scope =
       base === undefined
-        ? changeScope(output, head)
+        ? changeScope(output, head, !publish)
         : pushScope(output, base, head);
     console.log(JSON.stringify(scope));
     return;

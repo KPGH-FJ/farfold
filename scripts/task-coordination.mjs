@@ -182,6 +182,18 @@ function external(state, t) {
     waitsFor(state, t).length > 0
   );
 }
+// The live snapshot already carries these fields. A matching PR number
+// alone does not show that our candidate reached main.
+function matchingMerge(t, ctx) {
+  const pr = ctx.remote.recent?.find((p) => p.number === t.pr);
+  if (
+    pr?.state === "MERGED" &&
+    pr.baseRefName === "main" &&
+    pr.headRefOid === t.head &&
+    valid(commit, pr.mergeCommit?.oid)
+  )
+    return pr.mergeCommit.oid;
+}
 function status(t, b, state, ctx, held) {
   if (closed(t)) return t.phase;
   const entries = state.foreground ?? [];
@@ -210,12 +222,7 @@ function status(t, b, state, ctx, held) {
   if (!t.pr) return t.phase;
   if (!live(ctx)) return "unconfirmed";
   const pr = ctx.remote.prs.find((p) => p.number === t.pr);
-  if (!pr)
-    return ctx.remote.recent?.some(
-      (p) => p.number === t.pr && p.state === "MERGED",
-    )
-      ? "check-main"
-      : "inspect";
+  if (!pr) return matchingMerge(t, ctx) ? "check-main" : "inspect";
   if (!pr.targetsMain || pr.head !== t.head) return "changed";
   if (!previewMatches(pr) || pr.base !== ctx.remote.main) return "preview";
   if (t.phase !== "ready") return t.phase;
@@ -332,6 +339,9 @@ export function boardView(state, ctx) {
         .filter((s) => s !== t && s.areas.some((a) => t.areas.includes(a)))
         .map((s) => s.goal),
       decision,
+      ...(decision === "check-main" && {
+        mergeCandidate: matchingMerge(t, ctx),
+      }),
       proof: t.proof,
       updated: new Date(t.updated).toISOString(),
     })),
@@ -651,21 +661,15 @@ function update(b, state, ctx, t, data) {
     t.preview = pr.preview;
   }
   if (phase === "done" && t.pr) {
-    const merged = ctx.remote.recent.find(
-      (p) =>
-        p.number === t.pr &&
-        p.state === "MERGED" &&
-        p.baseRefName === "main" &&
-        p.headRefOid === t.head,
-    );
+    const merged = matchingMerge(t, ctx);
     requireState(
       ctx.integrated === true &&
         t.head === ctx.head &&
-        valid(commit, merged?.mergeCommit?.oid) &&
-        merged.mergeCommit.oid === data.merge,
+        merged !== undefined &&
+        merged === data.merge,
       "inspect",
     );
-    t.merged = merged.mergeCommit.oid;
+    t.merged = merged;
   }
   if (phase === "cancelled")
     requireState(data.authorized === true, "unauthorized");

@@ -51,10 +51,11 @@ const next = {
   inspect: "查原件",
   "in-flight": "原执行者在办",
   "product-first": "产品优先",
-  "check-main": "复验主线",
+  "check-main": "已合入，原主责复验主线后交回",
 };
 function hint(row) {
   const reasons = [];
+  if (row.mergeCandidate) reasons.push(row.mergeCandidate.slice(0, 9));
   if (row.changedEntry) reasons.push("主线更新，核本项入口");
   if (row.block) reasons.push(row.block);
   if (row.dedicated) reasons.push("专属，勿接管");
