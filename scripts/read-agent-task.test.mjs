@@ -303,6 +303,11 @@ it.each([
     expect(first).toContain("停点");
     expect(view).toContain("docs/status.md#" + id.toLowerCase());
     expect(view).toContain("docs/specs/" + scenario);
+    if (id === "NEW-30") {
+      expect(view).toContain("7/7");
+      expect(view).toContain("PRODUCT.md#g1-首发名单");
+      expect(view).not.toContain("21/21");
+    }
     expect(view).toContain("## 工作包 K");
   },
 );

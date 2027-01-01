@@ -36,6 +36,7 @@ import {
   summarizeCurrentAcceptance,
   validProductScope,
 } from "./acceptance-current.mjs";
+import { markdownContentLines, markdownSection } from "./task-scenarios.mjs";
 import { scopedReceiptFinish } from "./acceptance-receipts.mjs";
 
 // An evidence-side index, not an execution queue or a product event store.
@@ -98,7 +99,38 @@ export function parseAgentIds(text) {
   );
   const ids = [...array.matchAll(/"([^"]+)"/g)].map((item) => item[1]);
   unique(ids, "first-release identity");
-  assert.equal(ids.length, 21, "expected all 21 first-release identities");
+  assert.equal(ids.length, 21, "expected all 21 catalog identities");
+  return ids;
+}
+
+// Keep the approved G1 identities independent of catalog order and path count.
+// Reject silent substitutions as well as a missing or duplicated Agent.
+export function parseG1AgentIds(productText, catalog) {
+  const approved = new Map([
+    ["claude-acp", "Claude Code"],
+    ["codex-acp", "Codex"],
+    ["github-copilot-cli", "GitHub Copilot CLI"],
+    ["opencode", "OpenCode"],
+    ["cursor", "Cursor CLI"],
+    ["minimax-code", "MiniMax Code"],
+    ["goose", "Goose"],
+  ]);
+  const lines = markdownSection(
+    [...markdownContentLines(productText)],
+    "#### G1 首发名单",
+    "PRODUCT.md",
+  ).filter((line) => line.trim());
+  const ids = lines.map((line) => {
+    const match = /^- (.+)（`([a-z0-9-]+)`）$/.exec(line.trimEnd());
+    assert.ok(
+      match && approved.get(match[2]) === match[1],
+      "unexpected G1 identity",
+    );
+    assert.ok(catalog.has(match[2]), "G1 identity missing from catalog");
+    return match[2];
+  });
+  unique(ids, "G1 identity");
+  assert.equal(ids.length, approved.size, "incomplete G1 roster");
   return ids;
 }
 
@@ -196,6 +228,7 @@ export function parseAcceptanceAuthorities({
           }),
     },
     agents,
+    g1AgentIds: parseG1AgentIds(productText, new Set(agents)),
     standards,
     requirements,
     packages,
@@ -759,7 +792,7 @@ export function queryAcceptanceIndex(
       ? {
           currentAcceptance: selectCurrent(
             index.authorities.currentAcceptance,
-            { agentId },
+            { agentIds: agentId ? [agentId] : undefined },
           ),
         }
       : {}),
@@ -831,7 +864,7 @@ export function queryAcceptanceIndex(
 
 // Return pointers and the original S-statuses, never synthesize a new
 // receipt, claim of applicability or per-platform result from the roster.
-function priorObservations(rootDir, { agents, standards }, agentId) {
+function priorObservations(rootDir, { agents, standards }, agentIds) {
   const source =
     "docs/evidence/2026-11-15-cycle12-continuation/acceptance-roster.json";
   const { rows } = readBoundedJson(resolve(rootDir, source));
@@ -841,7 +874,7 @@ function priorObservations(rootDir, { agents, standards }, agentId) {
     "historical roster must match catalog identities",
   );
   const selected = rows.flatMap((row, index) => {
-    if (agentId && agentId !== row.agentId) return [];
+    if (agentIds && !agentIds.includes(row.agentId)) return [];
     const statuses = standards.map(({ id }) => {
       const { status } = row.standards[id];
       nonempty(status, id);
@@ -858,13 +891,15 @@ function priorObservations(rootDir, { agents, standards }, agentId) {
   return { source, role: "historical-only", rows: selected };
 }
 
-function selectCurrent(current, { axis, agentId } = {}) {
+function selectCurrent(current, { axis, agentIds } = {}) {
   const selected = Object.entries(current)
     .filter(([name]) => !axis || name === axis)
-    .filter(([name]) => !agentId || ["paths", "official"].includes(name))
+    .filter(([name]) => !agentIds || ["paths", "official"].includes(name))
     .map(([name, { rows }]) => [
       name,
-      agentId ? rows.filter(({ id }) => id.startsWith(`${agentId}/`)) : rows,
+      agentIds
+        ? rows.filter(({ id }) => agentIds.includes(id.split("/")[0]))
+        : rows,
     ]);
   return summarizeCurrentAcceptance(Object.fromEntries(selected));
 }
@@ -885,6 +920,11 @@ export function parseAcceptanceIndexArguments(args) {
       assert.equal(args.length, 1, "--help must be used alone");
       return { help: true };
     }
+    if (args[i] === "--g1") {
+      assert.ok(!parsed.g1, "duplicate option: --g1");
+      parsed.g1 = true;
+      continue;
+    }
     const key = options[args[i]];
     assert.ok(key, `unknown option: ${args[i]}`);
     assert.ok(!Object.hasOwn(parsed, key), `duplicate option: ${args[i]}`);
@@ -896,6 +936,10 @@ export function parseAcceptanceIndexArguments(args) {
   assert.ok(
     !parsed.indexFile || !(parsed.mappingFile || parsed.coverageFile),
     "--validate checks the saved index against current authorities; do not supply mapping or coverage",
+  );
+  assert.ok(
+    !parsed.g1 || (parsed.axis === "paths" && !parsed.agentId),
+    "--g1 requires --axis paths and cannot be combined with --agent",
   );
   if (parsed.axis) {
     assert.ok(
@@ -927,6 +971,8 @@ export function runAcceptanceIndex(args, { rootDir = root } = {}) {
       "node scripts/acceptance-index.mjs [--mapping FILE] [--coverage FILE] [--agent ID] [--standard S1] [--requirement P18]",
       "node scripts/acceptance-index.mjs --validate FILE",
       "node scripts/acceptance-index.mjs --axis infrastructure|paths|official|differentiated [--agent ID]",
+      "node scripts/acceptance-index.mjs --axis paths --g1",
+      "--g1 selects the required Agent IDs and their evidence pointers. Path counts do not establish per-platform G1 acceptance.",
       "Current declarations come from docs/status.md. Passes require matching evidence bytes. Path queries also return historical-only roster references. --standard queries historical S1–S8 evidence.",
       "Reads only and writes JSON to stdout. No product state or file is changed.",
       'Mapping: {"links":[{"standardId":"S5","requirementIds":["P18"]}],"newPackages":{}}',
@@ -946,19 +992,31 @@ export function runAcceptanceIndex(args, { rootDir = root } = {}) {
       !options.agentId || authorities.agents.includes(options.agentId),
       "unknown catalog Agent",
     );
+    const agentIds = options.g1
+      ? authorities.g1AgentIds
+      : options.agentId
+        ? [options.agentId]
+        : undefined;
     return {
       source: authorities.sources.status,
+      ...(options.g1
+        ? {
+            g1: {
+              requiredAgentIds: agentIds,
+              source: authorities.sources.product,
+            },
+          }
+        : {}),
       role: "current-acceptance-query",
       acceptanceVerified: false,
       requiresIndependentReview: true,
-      ...selectCurrent(authorities.currentAcceptance, options),
+      ...selectCurrent(authorities.currentAcceptance, {
+        axis: options.axis,
+        agentIds,
+      }),
       ...(options.axis === "paths"
         ? {
-            historical: priorObservations(
-              rootDir,
-              authorities,
-              options.agentId,
-            ),
+            historical: priorObservations(rootDir, authorities, agentIds),
           }
         : {}),
     };

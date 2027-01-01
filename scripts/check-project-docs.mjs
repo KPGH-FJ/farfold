@@ -16,7 +16,7 @@ import {
   markdownSection,
   readTaskScenarios,
 } from "./task-scenarios.mjs";
-import { loadCurrentAcceptance } from "./acceptance-index.mjs";
+import { loadCurrentAcceptance, parseG1AgentIds } from "./acceptance-index.mjs";
 import { taskRoutes } from "./task-intake.mjs";
 import { readTaskContext } from "./task-delivery-context.mjs";
 
@@ -207,6 +207,19 @@ export function checkProjectDocs() {
   const current = loadCurrentAcceptance(root, statusText);
   const agents = new Set(current.paths.rows.map(({ id }) => id.split("/")[0]));
   assert.equal(agents.size, 21, "expected an entry for each catalog Agent");
+  const product = readFileSync(resolve(root, "PRODUCT.md"), "utf8");
+  const g1 = parseG1AgentIds(product, agents);
+  const target = [`${g1.length}/${g1.length}`];
+  for (const rule of [
+    product.split(/\r?\n/).find((line) => line.startsWith("| G1 · NEW-30 ")),
+    currentReference.tasks.get("NEW-30").completion,
+  ]) {
+    assert.deepEqual(
+      rule?.match(/\d+\/\d+/g),
+      target,
+      "G1 and NEW-30 must require the full roster",
+    );
+  }
   for (const id of ["compute-distribution", "automatic-routing"])
     assert.ok(
       current.differentiated.rows.some((row) => row.id === id),
@@ -249,6 +262,7 @@ export function checkProjectDocs() {
     ...plan,
     currentApplicability: currentReference.tasks.size,
     catalogAgentsWithEntries: agents.size,
+    g1RequiredAgents: g1.length,
     activePlans: plans.length,
     taskExecutionPlans: planPaths.length,
     ...entrypoint,

@@ -17,6 +17,7 @@ import {
   parseAcceptanceAuthorities,
   parseAcceptanceIndexArguments,
   parseAgentIds,
+  parseG1AgentIds,
   parseStandards,
   queryAcceptanceIndex,
   runAcceptanceIndex,
@@ -180,6 +181,71 @@ describe("derived acceptance authority and complete scope", () => {
 });
 
 describe("current product acceptance on the existing index", () => {
+  it("limits G1 to the seven named identities without reclassifying the 21-Agent evidence", () => {
+    const ids = [
+      "claude-acp",
+      "codex-acp",
+      "github-copilot-cli",
+      "opencode",
+      "cursor",
+      "minimax-code",
+      "goose",
+    ];
+    const all = runAcceptanceIndex(["--axis", "paths"]);
+    const selected = runAcceptanceIndex(["--axis", "paths", "--g1"]);
+    expect(selected.g1.source).toEqual(authorities.sources.product);
+    expect(new Set(selected.g1.requiredAgentIds)).toEqual(new Set(ids));
+    expect(selected.g1.requiredAgentIds).toHaveLength(7);
+    expect(selected.paths.rows).toEqual(
+      all.paths.rows.filter(({ id }) => ids.includes(id.split("/")[0])),
+    );
+    expect(
+      new Set(selected.paths.rows.map(({ id }) => id.split("/")[0])),
+    ).toEqual(new Set(ids));
+    expect(selected.historical.rows).toEqual(
+      all.historical.rows.filter(({ agentId }) => ids.includes(agentId)),
+    );
+    expect(selected.historical.rows).toHaveLength(7);
+    expect(selected.historical.role).toBe("historical-only");
+    expect(selected.acceptanceVerified).toBe(false);
+    expect(selected.requiresIndependentReview).toBe(true);
+  });
+
+  it("rejects omissions, substitutions, duplicates and non-catalog G1 identities", () => {
+    const product = readFileSync(resolve(root, "PRODUCT.md"), "utf8").replace(
+      /\r?\n/g,
+      "\r\n",
+    );
+    const catalog = new Set(authorities.agents);
+    const goose = "- Goose（`goose`）";
+    expect(parseG1AgentIds(product, catalog)).toEqual(authorities.g1AgentIds);
+    for (const replacement of [
+      "",
+      "- Qoder（`qoder`）",
+      "- Codex（`codex-acp`）",
+      "- Goose（`opencode`）",
+      "<!-- " + goose + " -->",
+      goose + "\n" + goose,
+    ]) {
+      expect(() =>
+        parseG1AgentIds(product.replace(goose, replacement), catalog),
+      ).toThrow(/G1/);
+    }
+    catalog.delete("goose");
+    expect(() => parseG1AgentIds(product, catalog)).toThrow(/catalog/);
+  });
+
+  it("keeps G1 separate from individual, historical and other axis queries", () => {
+    for (const args of [
+      ["--g1"],
+      ["--g1", "--axis", "official"],
+      ["--axis", "paths", "--g1", "--g1"],
+      ["--axis", "paths", "--g1", "--agent", "goose"],
+      ["--axis", "paths", "--g1", "--standard", "S3"],
+    ])
+      expect(() => parseAcceptanceIndexArguments(args)).toThrow();
+  });
+
   it("looks up all 21 identities without counting old successes or failures as current", () => {
     const all = runAcceptanceIndex(["--axis", "paths"], { rootDir: root });
     const unique = new Set(all.paths.rows.map(({ id }) => id.split("/")[0]));
