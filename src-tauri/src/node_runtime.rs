@@ -206,7 +206,7 @@ fn try_system_node(job: &crate::install_job::Job) -> Option<NodeRuntime> {
     })
 }
 
-fn bundled_layout(app_data_dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
+pub(crate) fn bundled_layout(app_data_dir: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let root = app_data_dir.join("node").join(NODE_DIST_NAME);
     let node = root.join(NODE_BIN);
     let npm_cli = root.join(NPM_CLI);

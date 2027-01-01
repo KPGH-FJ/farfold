@@ -61,6 +61,11 @@ export const AGENT_REDESIGN = {
   confirmReattach: "检查并重新接入",
   confirmChange: "确认更换",
   confirmUpdate: "确认更新",
+  externalUpdate: "沿原方式更新（官方说明）",
+  installAndSelect: "另装并改用 Farfold 管理的版本",
+  externalScope:
+    "Farfold 将另外安装一份程序，检查通过后改用新程序。原程序仍由你管理，取消或失败会保留原选择。",
+  confirmSeparate: "确认另装并改用",
   cancel: "取消",
   customUnsaved: "还有未保存的接入信息",
   customUnsavedHint:

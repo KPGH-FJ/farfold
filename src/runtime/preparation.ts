@@ -10,7 +10,18 @@ export interface OfficialVersionRequirement {
   state: "satisfied" | "unsatisfied" | "unknown";
 }
 
+export type SharedTool = "node" | "uv" | "python";
+export interface InstallationPlan {
+  location: string;
+  reserveMiB: number;
+  node?: { location: string; reserveMiB: number; present: boolean };
+  tool?: SharedTool;
+  present?: boolean;
+  version?: string;
+  blocked?: string;
+}
 export interface AgentDependency {
+  installationPlan?: InstallationPlan;
   id: string;
   name: string;
   status: "ready" | "missing" | "failed";
@@ -36,6 +47,7 @@ export interface PreparationLink {
 }
 
 export interface PreparationInfo {
+  installationPlan?: InstallationPlan;
   dependencies: AgentDependency[];
   links: PreparationLink[];
   actions?: PreparationAction[];

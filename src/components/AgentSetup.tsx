@@ -270,6 +270,7 @@ export function AgentSetup({
   const prepConnection = preparationConnection(statuses, targetCwd);
   const prepConnected = !!prepConnection;
   const program = preparationProgram(card);
+  const installKey = JSON.stringify([program, card.registryVersion]);
   const testing = testInProgress(test.phase);
   const model = testThread ? modelConfigOption(testThread.configOptions) : null;
   useEffect(
@@ -584,7 +585,6 @@ export function AgentSetup({
     if (sameSource && choice === "api" && capability !== null && !modelValid)
       controller.invalidate();
   }, [sameSource, choice, capability, modelValid, controller]);
-
   const close = () => {
     if (savedCheck.open) {
       savedCheck.back();
@@ -918,8 +918,8 @@ export function AgentSetup({
             inventory={inventory}
             refreshKey={
               authJob && profilePurpose(authJob.operation)
-                ? JSON.stringify([program, authJob.attemptId, authBusy])
-                : program
+                ? JSON.stringify([installKey, authJob.attemptId, authBusy])
+                : installKey
             }
             onChange={setPrerequisitesReady}
             onInstallReadyChange={setInstallPrerequisitesReady}

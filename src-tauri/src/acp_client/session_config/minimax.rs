@@ -8,7 +8,7 @@ const OFFICIAL_DESCRIPTION: &str =
     "Controls how MiniMax Code handles tool permission requests in this process.";
 const ASK_DESCRIPTION: &str =
     "当前只支持文字对话。即使更改权限，也无法运行命令、读写文件或使用外部工具。";
-const REVIEWED: &str = "0.8.1";
+pub(in crate::acp_client) const REVIEWED: &str = "0.8.1";
 pub(in crate::acp_client) const TEXT_ONLY: &str = "_farfoldTextOnly";
 pub(in crate::acp_client) const UNAVAILABLE: &str =
     "无法确认此程序已关闭工具。请检查 MiniMax Code 的程序和版本。";

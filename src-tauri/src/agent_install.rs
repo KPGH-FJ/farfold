@@ -746,6 +746,7 @@ pub async fn agent_install(
     progress: tauri::ipc::Channel<crate::install_job::Progress>,
     installation_input: Option<crate::acp_client::installation_parameters::InstallationInput>,
     first_install: Option<FirstInstall>,
+    reviewed_version: Option<String>,
 ) -> Result<AgentRow, String> {
     let lease = crate::install_job::begin(&agent_id, progress)?;
     tauri::async_runtime::spawn(async move {
@@ -766,6 +767,8 @@ pub async fn agent_install(
             FirstInstall::bind_bundled(first_install.as_ref(), &review_id, &mut reviewed)?;
             if let Some(first) = &first_install {
                 first.matches_review(&reviewed)?;
+            } else if reviewed_version.as_deref() != Some(reviewed.entry.version.as_str()) {
+                return Err("安装版本已变化，请刷新并重新确认。".into());
             }
             registry_release::verify(&review_id, &reviewed.entry, &reviewed.launch)?;
             if let Some(first) = &first_install {

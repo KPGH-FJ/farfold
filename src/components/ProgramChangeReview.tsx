@@ -8,6 +8,7 @@ export interface ProgramChange {
   update?: boolean;
   component: boolean;
   reattach?: boolean;
+  replaceExternal?: boolean;
   apply: () => Promise<unknown>;
 }
 /** Uses the existing program executor only after the displayed target is confirmed. */
@@ -29,15 +30,17 @@ export function ProgramChangeReview({
   return (
     <WorkspaceDialog
       title={
-        change.reattach
-          ? U.reattachTitle
-          : change.component
-            ? change.update
-              ? U.updateComponent
-              : U.changeComponent
-            : change.update
-              ? U.updateProgram
-              : U.changeProgram
+        change.replaceExternal
+          ? U.installAndSelect
+          : change.reattach
+            ? U.reattachTitle
+            : change.component
+              ? change.update
+                ? U.updateComponent
+                : U.changeComponent
+              : change.update
+                ? U.updateProgram
+                : U.changeProgram
       }
       busy={busy}
       onClose={onClose}
@@ -60,9 +63,11 @@ export function ProgramChangeReview({
         <p>
           {change.reattach
             ? U.reattachScope
-            : change.component
-              ? U.componentScope
-              : U.programScope}
+            : change.replaceExternal
+              ? U.externalScope
+              : change.component
+                ? U.componentScope
+                : U.programScope}
         </p>
         <details>
           <summary>{U.evidenceScope}</summary>
@@ -86,9 +91,11 @@ export function ProgramChangeReview({
         >
           {change.reattach
             ? U.confirmReattach
-            : change.update
-              ? U.confirmUpdate
-              : U.confirmChange}
+            : change.replaceExternal
+              ? U.confirmSeparate
+              : change.update
+                ? U.confirmUpdate
+                : U.confirmChange}
         </button>
       </footer>
     </WorkspaceDialog>

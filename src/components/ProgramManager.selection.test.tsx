@@ -958,6 +958,7 @@ it.each([true, false])(
       inventory,
       installation: {
         ready: true,
+        plan: undefined,
         officialConversationCheck: undefined,
         read,
         onInfoChange: () => {},
@@ -1173,7 +1174,7 @@ it("keeps managed installation behind explicit review when local programs are av
   ).toBe(true);
   const update = content.find(
     (node) =>
-      node.type === "button" && node.props.children === STRINGS.install.update,
+      node.type === "button" && node.props.children === U.installAndSelect,
   )!;
   expect(update.props.disabled).toBe(false);
   (update.props.onClick as () => void)();
@@ -1411,4 +1412,33 @@ it("does not apply an old confirmation after cancelling and opening the same cho
   expect(select).toHaveBeenCalledExactlyOnceWith(card.id, "candidate");
   expect(selectedId).toBe("candidate");
   expect(review()).toBeUndefined();
+});
+
+it("keeps an externally updated program separate from installing a managed copy", () => {
+  card = {
+    ...card,
+    source: "discovered",
+    programEnv: null,
+    programPath: "/local/app",
+    status: "installed",
+    registryVersion: "2.0",
+    installGuide: "https://example.com/guide",
+  };
+  inventory.items = [
+    { ...record("external", "1.0", false), programOnly: false },
+  ];
+  const onInstall = vi.fn(async () => true);
+  const options = { onInstall };
+  const view = render(options);
+  expect(view.some((n) => n.props.children === STRINGS.install.update)).toBe(
+    false,
+  );
+  expect(button(U.externalUpdate, options)).toBeDefined();
+  (button(U.installAndSelect, options).props.onClick as () => void)();
+  const change = review(options).props.change;
+  expect(change).toMatchObject({ replaceExternal: true, update: true });
+  expect((change as { candidate: string }).candidate).toContain("2.0");
+  expect(onInstall).not.toHaveBeenCalled();
+  (review(options).props.onClose as () => void)();
+  expect(onInstall).not.toHaveBeenCalled();
 });

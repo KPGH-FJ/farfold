@@ -34,10 +34,10 @@ struct Tool {
     version: String,
 }
 
-fn uv_root(data: &Path) -> PathBuf {
+pub(crate) fn uv_root(data: &Path) -> PathBuf {
     data.join("uv").join(distribution::UV.root)
 }
-fn python_root(data: &Path) -> PathBuf {
+pub(crate) fn python_root(data: &Path) -> PathBuf {
     data.join("python").join(distribution::PYTHON.root)
 }
 fn uv_path(data: &Path) -> PathBuf {
@@ -184,6 +184,9 @@ fn preparation_from_tools(
             installable: true, managed_location: root.display().to_string(), check_command: command,
             required_for_install: true, required_for_use: false,
             version_diagnostic: None,
+            installation_plan:Some(crate::installations::space::Plan::shared(data,if id=="uv"{
+                crate::installations::space::Tool::Uv
+            }else{crate::installations::space::Tool::Python})),
         }
     }).collect()
 }

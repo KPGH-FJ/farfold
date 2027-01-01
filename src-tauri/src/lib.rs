@@ -288,6 +288,7 @@ pub fn run() {
                 agent_install::agent_remove,
                 data_reset::farfold_data_clear,
                 installations::agent_installations,
+                installations::space::agent_installation_space,
                 acp_client::pi_sdk::agent_sdk_conversation_select,
                 acp_client::copilot_sdk::agent_sdk_program_check,
                 installations::agent_installation_select,

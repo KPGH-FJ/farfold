@@ -10,6 +10,7 @@ use tauri::{AppHandle, Manager};
 static MUTATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
 const KEY: &str = "installations.v1";
 mod reattach;
+pub(crate) mod space;
 pub(crate) use reattach::Retained;
 #[cfg(test)]
 mod secure_environment_tests;

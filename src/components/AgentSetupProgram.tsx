@@ -13,6 +13,7 @@ import {
   AgentInstallOptions,
   useInstallationReview,
 } from "./AgentInstallOptions";
+import { InstallationNotice } from "./InstallationNotice";
 import { ProgramManager, type ProgramInventory } from "./ProgramManager";
 import { R5_PROGRAM_STRINGS as R } from "../runtime/r5_program_strings";
 
@@ -150,6 +151,21 @@ export function agentSetupProgram({
     operationPending ||
     dependenciesMissing ||
     (needsProgramInstall && !installation.ready);
+  const managedOnly = registered || card.registerable;
+  const notice = card.installable && (
+    <InstallationNotice
+      plan={installation.plan}
+      reason={
+        card.source === "discovered" || (!registered && card.registerable)
+          ? "separate"
+          : registered
+            ? "update"
+            : card.programEnv
+              ? "component"
+              : "prepare"
+      }
+    />
+  );
   const installOptions = card.installable && (
     <AgentInstallOptions
       {...installation.fieldProps}
@@ -177,6 +193,7 @@ export function agentSetupProgram({
       {(card.installable || !registered || progress) && (
         <div className="agent-program">
           {companion && <p className="auth-note">{S.companionHint}</p>}
+          {!managedOnly && notice}
           {(!card.registerable || !localPrograms.length) && installOptions}
           {localPrograms.length > 0 && (
             <>
@@ -250,9 +267,14 @@ export function agentSetupProgram({
             agents={agents}
             inventory={managedInventory}
             installOptions={
-              card.registerable && localPrograms.length
-                ? installOptions
-                : undefined
+              managedOnly ? (
+                <>
+                  {notice}
+                  {card.registerable &&
+                    localPrograms.length > 0 &&
+                    installOptions}
+                </>
+              ) : undefined
             }
             showHeading={localPrograms.length ? false : undefined}
             sharedProgressVisible={!!progress}

@@ -203,13 +203,18 @@ export function agentInstall(
   onProgress: (p: InstallProgress) => void,
   installationInput?: InstallationInput,
   firstInstall?: { localPath: string | null; registryVersion: string | null },
+  reviewedVersion?: string | null,
 ): Promise<AgentRow> {
   return runProgramCommand(
     "agent_install",
     {
       agentId,
       ...(installationInput ? { installationInput } : {}),
-      ...(firstInstall ? { firstInstall } : {}),
+      ...(firstInstall
+        ? { firstInstall }
+        : reviewedVersion
+          ? { reviewedVersion }
+          : {}),
     },
     "prepare",
     onProgress,
@@ -1199,6 +1204,7 @@ export function useAgents(): AgentsState {
                     registryVersion: card.registryVersion,
                   }
                 : undefined,
+              card.registryVersion,
             );
             acceptProgram(card.id);
           } finally {
@@ -1358,6 +1364,7 @@ export function useAgents(): AgentsState {
               registryVersion: card.registryVersion,
             }
           : undefined,
+        card.registryVersion,
       );
       acceptProgram(card.id);
       return true;

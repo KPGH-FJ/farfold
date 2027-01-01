@@ -46,7 +46,9 @@ pub(crate) use windows::{
     security_observation, streams_observation,
 };
 #[cfg(windows)]
-pub(crate) use windows::{TemporaryExport, absolute, open_directory, open_relative, stamp};
+pub(crate) use windows::{
+    TemporaryExport, absolute, allocated_bytes, open_directory, open_relative, stamp,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Identity {

@@ -154,6 +154,11 @@ fn info<T: Default>(file: &File, class: FILE_INFO_BY_HANDLE_CLASS) -> io::Result
     }
     Ok(result)
 }
+pub(crate) fn allocated_bytes(file: &File) -> io::Result<u64> {
+    let standard: FILE_STANDARD_INFO = info(file, FileStandardInfo)?;
+    u64::try_from(standard.AllocationSize).map_err(|_| denied())
+}
+
 pub(crate) fn stamp(file: &File) -> io::Result<Stamp> {
     if unsafe { GetFileType(handle(file)) } != FILE_TYPE_DISK {
         return Err(denied());

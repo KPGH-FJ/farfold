@@ -353,3 +353,29 @@ it("blocks first component installation for a failed explicit choice but allows 
   });
   expect(first.read()).toBeUndefined();
 });
+
+it("blocks a known incompatible release even without additional installation fields", () => {
+  h.cursor = 0;
+  const gate = useInstallationReview(progress, changed, {
+    registryVersion: "2",
+  });
+  const installationPlan = {
+    location: "/managed",
+    reserveMiB: 1024,
+    version: "2",
+  };
+  gate.onInfoChange({
+    dependencies: [],
+    links: [],
+    installationPlan: { ...installationPlan, blocked: "unsupported" },
+  });
+  expect(gate.read()).toBeNull();
+  gate.onInfoChange({
+    dependencies: [],
+    links: [],
+    installationPlan: { ...installationPlan, version: "3" },
+  });
+  expect(gate.read()).toBeNull();
+  gate.onInfoChange({ dependencies: [], links: [], installationPlan });
+  expect(gate.read()).toBeUndefined();
+});

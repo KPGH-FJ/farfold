@@ -123,6 +123,22 @@ it("rechecks the exact retained receipt only when explicitly reattaching, withou
   ).toBe(false);
 });
 
+it("confirms the reviewed distribution version for a managed update, without first-use claims", async () => {
+  expect(
+    await render().install({
+      ...card,
+      status: "installed",
+      source: "discovered",
+      registryVersion: "2.0",
+    }),
+  ).toBe(true);
+  const call = h.invoke.mock.calls.find(
+    ([name]) => name === "agent_install",
+  )![1];
+  expect(call.reviewedVersion).toBe("2.0");
+  expect(call).not.toHaveProperty("firstInstall");
+});
+
 it("keeps installation input across failure and retry without connecting a failed candidate", async () => {
   h.invoke.mockImplementationOnce(async () => {
     throw new Error("check failed");

@@ -11,6 +11,24 @@ const MAX_STABLE_RESPONSE: usize = 64;
 const UNAVAILABLE: &str = "暂时无法核对 Grok Build 官方稳定版，请稍后重试。";
 const INVALID_DISTRIBUTION: &str = "无法核对目录中的 Grok Build 安装方式，请查看官方说明。";
 
+/// Mirror existing launch restrictions before any installer or tool download.
+/// An allowed declaration never substitutes for the live package check.
+pub(crate) fn known_blocker(
+    id: &str,
+    entry: &RegistryAgent,
+    launch: &AgentLaunch,
+) -> Option<&'static str> {
+    if id != "registry:minimax-code" {
+        return None;
+    }
+    let version = super::session_config::minimax::REVIEWED;
+    let expected = format!("@minimax-ai/code-acp@{version}");
+    let supported = entry.id == "minimax-code"
+        && entry.version == version
+        && matches!(launch,AgentLaunch::Npx{package,args} if package==&expected && args==&["acp"]);
+    (!supported).then_some("此版本尚无法确认已关闭工具，暂不能安装。已选程序和对话保持不变。")
+}
+
 pub(crate) fn verify(
     agent_id: &str,
     entry: &RegistryAgent,
@@ -33,6 +51,9 @@ fn verify_with(
     launch: &AgentLaunch,
     fetch_stable: impl FnOnce() -> Result<Vec<u8>, ()>,
 ) -> Result<(), String> {
+    if let Some(reason) = known_blocker(agent_id, entry, launch) {
+        return Err(reason.into());
+    }
     if agent_id != GROK_REGISTRATION {
         return Ok(());
     }
@@ -89,6 +110,33 @@ fn fetch_grok_stable() -> Result<Vec<u8>, ()> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn minimax_install_rejects_unverified_text_only_releases_before_preparation() {
+        for (version, package, args, ok) in [
+            ("0.9.4", "@minimax-ai/code-acp@0.9.4", vec!["acp"], false),
+            ("0.8.1", "@minimax-ai/code-acp@0.8.1", vec!["acp"], true),
+            ("0.8.1", "@minimax-ai/code-acp@0.9.4", vec!["acp"], false),
+            (
+                "0.8.1",
+                "@minimax-ai/code-acp@0.8.1",
+                vec!["acp", "other"],
+                false,
+            ),
+        ] {
+            let entry: RegistryAgent = serde_json::from_value(json!({
+                "id":"minimax-code","version":version,"distribution":{"npx":{"package":package,"args":args}}
+            })).unwrap();
+            let launch = crate::agent_catalog::registry_launch(&entry).unwrap();
+            let result = verify_with("registry:minimax-code", &entry, &launch, || {
+                panic!("unexpected lookup")
+            });
+            assert_eq!(result.is_ok(), ok);
+            if !ok {
+                assert!(result.unwrap_err().contains("工具"));
+            }
+        }
+    }
 
     fn official_candidate(version: &str) -> (RegistryAgent, AgentLaunch) {
         let entry: RegistryAgent = serde_json::from_value(json!({

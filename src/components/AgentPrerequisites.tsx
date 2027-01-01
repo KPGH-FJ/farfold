@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { InstallationNotice, MeasureInstallation } from "./InstallationNotice";
 import type { ProgramInventory } from "./ProgramManager";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import {
@@ -338,6 +339,12 @@ export function AgentPrerequisites({
             </span>
           </div>
           {item.status !== "ready" && item.installable && (
+            <InstallationNotice
+              plan={item.installationPlan}
+              reason="dependency"
+            />
+          )}
+          {item.status !== "ready" && item.installable && (
             <button
               className="btn btn-primary"
               disabled={busy}
@@ -349,6 +356,14 @@ export function AgentPrerequisites({
           <details className="program-dependency-details">
             <summary>{S.details}</summary>
             {item.detail && <p>{item.detail}</p>}
+            {item.status === "ready" &&
+              item.installationPlan?.tool &&
+              item.installationPlan.present && (
+                <MeasureInstallation
+                  key={item.managedLocation}
+                  target={{ kind: "shared", tool: item.installationPlan.tool }}
+                />
+              )}
             {(item.programVersion != null ||
               item.componentVersion != null ||
               item.versionRequirement ||
@@ -407,6 +422,10 @@ export function AgentPrerequisites({
             )}
             {item.canInstallCandidate && (
               <div className="program-candidate-action">
+                <InstallationNotice
+                  plan={item.installationPlan}
+                  reason="alternate"
+                />
                 <button
                   className="btn btn-ghost"
                   disabled={busy || candidateBlocked}
