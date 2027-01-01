@@ -14,7 +14,7 @@
 
 1. 从已核主线按[原任务](../docs/maintenance/spec-and-execution.md#从目标到单项交付)查重。主 Agent 先核 G1/G2 的[逐家缺口](../docs/status.md#接入路径)、安全反例和外部条件。按[操作与样本](../AGENTS.md#真实-agent-与指定例外)汇总仍需的授权，共用根因优先，缺条件只挂起受影响路径。
 2. 按[分工](active/alpha-integration.md#四个角色)并行做 G3 资源、G4 离线决策和工作台。先通手选分发，自动实发依赖有效组合。按[集成顺序](active/alpha-integration.md#交付依赖)稳定共用执行后集中补验。
-3. [按变化复用](../docs/development-delivery.md#变更影响与证据复用)原证。每端须 G1 指定 7/7 且 G2–G4 齐备。提交判断即停，不自动发包或接下一轮。
+3. 核[接入与续做](active/alpha-integration.md#接入与续做)，[按变化复用](../docs/development-delivery.md#变更影响与证据复用)原证。每端须 G1 指定 7/7 且 G2–G4 齐备。提交判断即停，不自动发包或接下一轮。
 
 ## 已结历史
 
