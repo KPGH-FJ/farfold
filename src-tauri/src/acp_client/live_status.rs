@@ -26,6 +26,7 @@ pub(super) enum ToolOutcomeSource {
     Kilo,
     OpenCode,
     OpenCodeBackground,
+    CursorReplay,
     Devin,
 }
 
@@ -36,6 +37,7 @@ pub(super) enum ToolLaunch {
     Kilo,
     DiscoveredOpenCode,
     ManagedOpenCode(String),
+    Cursor,
     Devin,
 }
 
@@ -47,6 +49,9 @@ impl ToolLaunch {
     ) -> Self {
         if super::browser_capability::reviewed_opencode_launch(row) {
             return Self::DiscoveredOpenCode;
+        }
+        if row.source == "registry" && row.id == "registry:cursor" && row.args == ["acp"] {
+            return Self::Cursor;
         }
         if row.source != "registry"
             || row.args != ["acp"]
@@ -105,6 +110,11 @@ impl ToolOutcomeSource {
         launch: ToolLaunch,
         handshake: &super::handshake::Handshake,
     ) -> Self {
+        // Cursor can omit agentInfo. The catalog route and official load
+        // capability only let us withhold a success marker, never grant access.
+        if matches!(launch, ToolLaunch::Cursor) && handshake.typed.agent_capabilities.load_session {
+            return Self::CursorReplay;
+        }
         let Some(info) = handshake.typed.agent_info.as_ref() else {
             return Self::Unavailable;
         };
@@ -125,9 +135,10 @@ impl ToolOutcomeSource {
         }
     }
 
-    fn for_update(self, replaying_history_or_stopping_tool: bool) -> Self {
+    fn for_update(self, replay: bool, stopping: bool) -> Self {
         match self {
-            Self::Devin if !replaying_history_or_stopping_tool => Self::Unavailable,
+            Self::CursorReplay if !replay => Self::Unavailable,
+            Self::Devin if !replay && !stopping => Self::Unavailable,
             source => source,
         }
     }
@@ -400,7 +411,7 @@ pub(crate) fn forward_update(
     let result = reported_tool_outcome(
         owner
             .tool_outcome_source
-            .for_update(owner.opening.is_some() || stopping_owned_tool),
+            .for_update(owner.opening.is_some(), stopping_owned_tool),
         &params,
         &owner.session,
         &owner.connection,
@@ -438,13 +449,26 @@ fn reported_tool_outcome(
         return None;
     }
     let update = params.get("update")?;
+    let event = update.get("sessionUpdate")?.as_str()?;
     if params.get("sessionId")?.as_str()? != session
-        || update.get("sessionUpdate")?.as_str()? != "tool_call_update"
+        || (event != "tool_call_update"
+            && !(matches!(source, ToolOutcomeSource::CursorReplay) && event == "tool_call"))
     {
         return None;
     }
     let status = update.get("status")?.as_str()?;
     let kind = match source {
+        // Cursor renumbers replayed steps and reports completed even for a
+        // rejected command. For sparse updates the view checks the original
+        // execute kind and unique tool ID on this same connection and session.
+        ToolOutcomeSource::CursorReplay
+            if status == "completed"
+                && update
+                    .get("kind")
+                    .is_none_or(|kind| kind.is_null() || kind == "execute") =>
+        {
+            TOOL_RESULT_UNCONFIRMED
+        }
         // A null exit contradicts the success presentation without proving why
         // the command ended. Never derive status from stdout.
         // https://github.com/Kilo-Org/kilocode/blob/4089197545a01bbc9fa8041c1305b3fb0b0f8e66/packages/opencode/src/acp/tool.ts#L173-L220

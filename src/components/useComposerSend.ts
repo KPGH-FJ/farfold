@@ -30,6 +30,7 @@ import { uiError, type UiNotice } from "../runtime/ui_error";
 import { STRINGS } from "../runtime/strings";
 
 import {
+  limitBlockedInputs,
   ownsQueueContinuation,
   type QueueContinuation,
 } from "../runtime/queue";
@@ -392,7 +393,15 @@ export function useComposerSend({
   return {
     send: submit,
     continueQueue,
-    queueError,
+    queueError:
+      queueError ??
+      (active &&
+      thread?.queuePaused &&
+      !thread.uncertainPrompt &&
+      !thread.connectionOutcomeUnknown &&
+      limitBlockedInputs.has(thread.queued[0])
+        ? SENDING_STRINGS.computeHold.limits
+        : null),
     configChanged,
     consentDialog: consent.dialog,
   };

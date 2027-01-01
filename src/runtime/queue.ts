@@ -64,6 +64,9 @@ export interface PromptAdmission {
     | "embedded_context_unknown"
     | "permission_scope_unverified";
 }
+// A limit refusal describes this queued input, not the conversation.
+export const limitBlockedInputs = new WeakSet<PromptBlock[]>();
+
 export function pauseQueue(s: ThreadState, reason: QueuePause): void {
   forgetConfigurationPause(s);
   s.queuePaused = reason;

@@ -202,7 +202,7 @@ fn devin_interruption_requires_the_exact_failed_exec_and_reviewed_scope() {
     }});
     let event = |source: ToolOutcomeSource, trusted_scope, params: &Value| {
         reported_tool_outcome(
-            source.for_update(trusted_scope),
+            source.for_update(trusted_scope, false),
             params,
             "owned",
             "connection",

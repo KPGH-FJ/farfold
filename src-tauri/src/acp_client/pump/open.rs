@@ -43,6 +43,24 @@ fn allows_worker_history(
         && preview_token.is_none()
 }
 
+// The load reply can win the select while replay notifications are queued.
+// Saved settings do not turn those history-only outcomes into live results.
+fn drain_load_tail(
+    purpose: crate::acp_client::open_purpose::OpenPurpose,
+    recorded: Option<&Value>,
+    worker: bool,
+    source: crate::acp_client::live_status::ToolOutcomeSource,
+) -> bool {
+    use crate::acp_client::live_status::ToolOutcomeSource;
+    purpose == crate::acp_client::open_purpose::OpenPurpose::Conversation
+        && (recorded.is_none()
+            || worker
+            || matches!(
+                source,
+                ToolOutcomeSource::Devin | ToolOutcomeSource::CursorReplay
+            ))
+}
+
 fn worker_confirmed_empty(
     official_work: bool,
     original_load: bool,
@@ -602,14 +620,12 @@ pub(crate) async fn open_session_on_connection(
     if let Some(received) = received.as_mut() {
         // The reply can arrive while the last history notifications are still
         // in the route inbox. Their projection belongs to this open only.
-        if purpose == super::super::open_purpose::OpenPurpose::Conversation
-            && (recorded_config.is_none()
-                || received.worker_history
-                || matches!(
-                    ops.tool_outcome_source,
-                    super::super::live_status::ToolOutcomeSource::Devin
-                ))
-        {
+        if drain_load_tail(
+            purpose,
+            recorded_config.as_ref(),
+            received.worker_history,
+            ops.tool_outcome_source,
+        ) {
             let presentation = super::super::live_status::Owner::loading(
                 &ops,
                 &session_id,
@@ -791,6 +807,98 @@ async fn set_draft_title(
 #[cfg(test)]
 mod tests {
     use super::{allows_worker_history, worker_confirmed_empty};
+
+    #[tokio::test]
+    async fn saved_cursor_load_keeps_a_queued_command_when_the_reply_wins() {
+        use super::*;
+        use crate::acp_client::{
+            live_status::{Owner, ToolOutcomeSource},
+            open_purpose::OpenPurpose,
+        };
+        use serde_json::json;
+
+        let id = "saved";
+        let recorded = json!({"model":"auto"});
+        let life = ConnectionLife::new();
+        life.ready().unwrap();
+        let forms: PendingElicitations = Default::default();
+        let ops = SessionOps {
+            configuration_dialect: Default::default(),
+            session_title_supported: false,
+            live_status_enabled: false,
+            official_work: false,
+            tool_outcome_source: ToolOutcomeSource::CursorReplay,
+            tool_media_enabled: false,
+            history_supplement_source: None,
+            session_tools: crate::acp_client::session_tools::Availability::unavailable(),
+            workspace_access: crate::acp_client::workspace_access::Availability::new(None),
+            async_task_protocol: Default::default(),
+            opening: None,
+            connection_id: "test-route".into(),
+            verify_identity: Arc::new(|_, _, _| Ok(None)),
+            elicitations: forms.clone(),
+            inquiries: crate::acp_client::elicitation::ConnectionElicitations::new(
+                forms,
+                life.clone(),
+                "test-route".into(),
+            ),
+            life: life.clone(),
+            prompt_escrow: Default::default(),
+        };
+        let pending = Default::default();
+        let operation = Operation::new();
+        let purpose = OpenPurpose::Conversation;
+        let owner = Owner::loading(&ops, id, purpose, None, &operation);
+        let mut prefix = load_notifications::State::new(id, &ops);
+        let (sender, mut inbox) = life.routes.channel();
+        let command = json!({"sessionId":id,"update":{"sessionUpdate":"tool_call","toolCallId":"replay-0-1","kind":"execute","status":"completed","title":"Example"}});
+        sender
+            .send(Dispatch::Notification(
+                UntypedMessage::new("session/update", command.clone()).unwrap(),
+            ))
+            .unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let received = seen.clone();
+        let sink: SessionSink = Arc::new(move |event| received.lock().unwrap().push(event));
+        prefix
+            .while_loading(
+                id,
+                &mut inbox,
+                &sink,
+                &pending,
+                (&ops, &owner),
+                std::future::ready(()),
+            )
+            .await;
+        assert_eq!(inbox.queued_len(), 1);
+        if drain_load_tail(
+            purpose,
+            Some(&recorded),
+            prefix.worker_history,
+            ops.tool_outcome_source,
+        ) {
+            prefix.drain(id, &mut inbox, &sink, &pending, (&ops, &owner));
+        }
+        assert_eq!(inbox.queued_len(), 0);
+        let events = seen.lock().unwrap();
+        assert_eq!(events[0], command);
+        assert_eq!(
+            events[1],
+            json!({"kind":"toolResultUnconfirmed","connectionId":ops.connection_id,"sessionId":id,"toolCallId":"replay-0-1"})
+        );
+        assert!(!drain_load_tail(
+            OpenPurpose::SearchReadOnly,
+            Some(&recorded),
+            false,
+            ops.tool_outcome_source
+        ));
+        assert!(!drain_load_tail(
+            purpose,
+            Some(&recorded),
+            false,
+            ToolOutcomeSource::Unavailable
+        ));
+    }
 
     #[test]
     fn worker_empty_requires_matching_original_load_and_official_owner() {

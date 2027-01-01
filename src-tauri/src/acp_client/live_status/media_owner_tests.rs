@@ -1,4 +1,4 @@
-//! Media-only ownership, using production callbacks and controlled routes.
+//! Loading ownership, using production callbacks and controlled routes.
 //! No real Agent, model, user history, or image decoder is used.
 use super::*;
 use crate::acp_client::{
@@ -409,4 +409,79 @@ async fn preview_media_import_actual_load_and_registered_dispatch_keep_read_only
 #[tokio::test(flavor = "multi_thread")]
 async fn preview_media_search_actual_load_and_registered_dispatch_keep_read_only_admission() {
     preview_wire(OpenPurpose::SearchReadOnly).await;
+}
+
+#[tokio::test]
+async fn cursor_completion_is_inconclusive_only_on_the_owned_history_route() {
+    use crate::{
+        acp_client::handshake::Handshake,
+        meta_store::{AgentRow, MetaStore},
+    };
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = MetaStore::open(&dir.path().join("meta.db")).unwrap();
+    let mut row = AgentRow {
+        id: "registry:cursor".into(),
+        source: "registry".into(),
+        args: vec!["acp".into()],
+        name: "Fixture".into(),
+        command: "unused".into(),
+        env: vec![],
+        version: None,
+        handshake: None,
+        created_at: 0,
+        updated_at: 0,
+    };
+    let handshake =
+        Handshake::decode(json!({"protocolVersion":1,"agentCapabilities":{"loadSession":true}}))
+            .unwrap();
+    let mut ops = ops();
+    ops.tool_outcome_source = ToolOutcomeSource::from_initialize(
+        ToolLaunch::review(&row, &store, dir.path()).await,
+        &handshake,
+    );
+    let operation = Operation::new();
+    let owner = Owner::loading(&ops, NATIVE, OpenPurpose::Conversation, None, &operation);
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let seen = sent.clone();
+    let sink: super::super::super::pump::SessionSink =
+        Arc::new(move |event| seen.lock().unwrap().push(event));
+    let receive = |route: &Owner, raw: &Value| {
+        assert!(!forward_update(raw.clone(), route, false, &sink));
+        std::mem::take(&mut *sent.lock().unwrap())
+    };
+    for stopping in [false, true] {
+        assert!(matches!(
+            ops.tool_outcome_source.for_update(false, stopping),
+            ToolOutcomeSource::Unavailable
+        ));
+    }
+    let hint = json!({"kind":"toolResultUnconfirmed","connectionId":ops.connection_id,
+        "sessionId":NATIVE,"toolCallId":"replay-0-1"});
+    let step = json!({"sessionId":NATIVE,"update":{"sessionUpdate":"tool_call",
+        "toolCallId":"replay-0-1","kind":"execute","status":"completed","title":"Example"}});
+    let sparse = json!({"sessionId":NATIVE,"update":{"sessionUpdate":"tool_call_update",
+        "toolCallId":"replay-0-1","status":"completed"}});
+    for input in [&step, &sparse] {
+        assert_eq!(receive(&owner, input), [input.clone(), hint.clone()]);
+    }
+    for (path, value) in [
+        ("/sessionId", json!("foreign")),
+        ("/update/kind", json!("edit")),
+        ("/update/status", json!("failed")),
+        ("/update/status", json!("in_progress")),
+    ] {
+        let mut other = step.clone();
+        *other.pointer_mut(path).unwrap() = value;
+        assert_eq!(receive(&owner, &other), [other]);
+    }
+    row.source = "custom".into();
+    ops.tool_outcome_source = ToolOutcomeSource::from_initialize(
+        ToolLaunch::review(&row, &store, dir.path()).await,
+        &handshake,
+    );
+    let other = Owner::loading(&ops, NATIVE, OpenPurpose::Conversation, None, &operation);
+    assert_eq!(receive(&other, &step), std::slice::from_ref(&step));
+    operation.abandon();
+    assert_eq!(receive(&owner, &step), [step]);
 }

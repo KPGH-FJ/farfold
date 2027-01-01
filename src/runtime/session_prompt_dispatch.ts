@@ -17,6 +17,7 @@ import {
 import {
   canContinueQueue,
   canDrain,
+  limitBlockedInputs,
   parkBackgroundWork,
   pauseQueue,
   removeQueued,
@@ -101,6 +102,7 @@ export async function drainPrompt(
     return { status: "queued" };
   }
   const blocks = s.queued[0];
+  limitBlockedInputs.delete(blocks);
   const stopped = captureSubmissionStop(s);
   const finishPreparation = hooks.stop.prepare(s);
   const submission = {
@@ -182,6 +184,10 @@ export async function drainPrompt(
     s.stopping = false;
     s.stopUnconfirmed = false;
     s.items = s.items.filter((entry) => entry !== item);
+    if (!automatic && result.reason === "compute_limits") {
+      limitBlockedInputs.add(blocks);
+      return;
+    }
     const notice = promptRejectionItem(result, nextItemId);
     // The unbound editor already reports a definite rejection. Do not
     // make an otherwise empty temporary conversation non-discardable.
