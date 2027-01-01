@@ -595,6 +595,56 @@ fn copilot_updated_macos_package_offers_login_only_for_the_matching_native_versi
     f.denied();
 }
 
+#[test]
+fn copilot_129_is_only_eligible_for_the_selected_apple_silicon_text_program() {
+    use crate::acp_client::copilot_sdk::can_check_installation;
+    let f = Fixture::with_layout(true, "1.0.129");
+    f.denied();
+    let receipts = f.store.get_setting("installations.v1").unwrap().unwrap();
+    let id = receipts[0]["id"].as_str().unwrap();
+    let available = |selected| can_check_installation(&f.row, &f.store, &f.data, selected);
+    assert!(!available("other-installation"));
+    assert_eq!(
+        available(id),
+        cfg!(all(target_os = "macos", target_arch = "aarch64"))
+    );
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        use crate::acp_client::service_connection::copilot_service_capability;
+        let key = format!("conversation.sdkInstallation.v1:{}", f.row.id);
+        f.store.set_setting(&key, &json!(id)).unwrap();
+        let mut row = f.row.clone();
+        row.handshake = Some(json!({"agentInfo":{"name":"Copilot","version":"1.0.129"}}));
+        let formats = |new| {
+            copilot_service_capability(&row, &f.store, &f.data, new)
+                .unwrap()
+                .api_types
+        };
+        assert!(formats(false).is_empty());
+        assert_eq!(formats(true), ["chat-completions", "responses"]);
+
+        let path = f.target.with_file_name("package.json");
+        let mut native: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        native["version"] = json!("1.0.112");
+        std::fs::write(path, native.to_string()).unwrap();
+        assert!(!available(id));
+        assert!(formats(true).is_empty());
+        let newer = Fixture::with_layout(true, "1.0.130");
+        let items = newer
+            .store
+            .get_setting("installations.v1")
+            .unwrap()
+            .unwrap();
+        assert!(!can_check_installation(
+            &newer.row,
+            &newer.store,
+            &newer.data,
+            items[0]["id"].as_str().unwrap()
+        ));
+    }
+}
+
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
 #[test]
 fn copilot_text_selection_does_not_fall_back_to_ordinary_formats() {

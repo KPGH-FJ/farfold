@@ -7,15 +7,13 @@ use std::io::Read as _;
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 
 pub(super) struct Target {
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    pub(super) installation_id: String,
     version: &'static str,
     node: String,
     loader: String,
     pub(super) platform: PathBuf,
 }
 
-fn scoped_version(row: &AgentRow) -> Option<&'static str> {
+fn scoped_version(row: &AgentRow, text_sdk: bool) -> Option<&'static str> {
     let command = Path::new(&row.command);
     if row.id != DECLARATION.registry_id
         || row.source != "registry"
@@ -27,6 +25,11 @@ fn scoped_version(row: &AgentRow) -> Option<&'static str> {
         return None;
     }
     let version = row.version.as_deref()?;
+    // Only the separately selected text worker was verified for this build.
+    // It does not establish terminal-login or ordinary ACP service support.
+    if text_sdk && cfg!(all(target_os = "macos", target_arch = "aarch64")) && version == "1.0.129" {
+        return Some("1.0.129");
+    }
     DECLARATION
         .versions
         .iter()
@@ -60,8 +63,13 @@ fn absent(path: &Path) -> bool {
     matches!(std::fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
 }
 
-pub(super) fn verify(row: &AgentRow, store: &MetaStore, data: &Path) -> Option<Target> {
-    let version = scoped_version(row)?;
+pub(super) fn verify(
+    row: &AgentRow,
+    store: &MetaStore,
+    data: &Path,
+    sdk_installation: Option<&str>,
+) -> Option<Target> {
+    let version = scoped_version(row, sdk_installation.is_some())?;
     executable(Path::new(&row.command))?;
     let items: Vec<Installation> =
         serde_json::from_value(store.get_setting("installations.v1").ok()??).ok()?;
@@ -74,6 +82,7 @@ pub(super) fn verify(row: &AgentRow, store: &MetaStore, data: &Path) -> Option<T
         || item.source != "managed"
         || item.program_only
         || item.version != row.version
+        || sdk_installation.is_some_and(|id| id != item.id)
     {
         return None;
     }
@@ -140,8 +149,6 @@ pub(super) fn verify(row: &AgentRow, store: &MetaStore, data: &Path) -> Option<T
     exact_file(&target)?;
     let target = executable(&target)?;
     Some(Target {
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        installation_id: item.id.clone(),
         version,
         node: row.command.clone(),
         loader: row.args[0].clone(),
@@ -161,7 +168,7 @@ impl Target {
         command: &str,
         args: &[String],
     ) -> Option<Vec<String>> {
-        if scoped_version(row)? != self.version
+        if scoped_version(row, false)? != self.version
             || row.command != self.node
             || row.args[0] != self.loader
             || method.get("id")?.as_str()? != DECLARATION.method
