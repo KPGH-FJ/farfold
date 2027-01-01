@@ -128,6 +128,37 @@ export function previousCompactionFixture(path, change, source) {
 // the scan, including the rest of each line and all decoded forms.
 const previousAlphaChanges = new Map([
   [
+    "src/components/ImportConversations.saved-details.test.tsx",
+    [
+      "6aa8cd41876ea2270d559c1a9a076b5fbc50d577",
+      ["ef7958641fe398154e2c793059ce91857e593497"],
+      [
+        [[417], '"different-native-owner"'],
+        [[583], '"foreign-opening-native"'],
+        [[647], '"replacement-native-owner"'],
+      ],
+    ],
+  ],
+  [
+    "src/components/ImportConversations.scope.test.tsx",
+    [
+      "2740505ca9a6243ba82c75689cb74d1e165f9f9a",
+      ["f120822fb1d32747bbb7a51db237829e2b1f6713"],
+      [[[131], '"original-retired-history"']],
+    ],
+  ],
+  [
+    "src/runtime/history_import.receipt-owner.test.ts",
+    [
+      "7f4fd837aec5f60f205257b46387fadd9e42fff8",
+      ["642fd60ab0503458bd38f3ed549b2a509eb8f5d9"],
+      [
+        [[21], '"requested-native"'],
+        [[37], '"actual-acknowledged-native"'],
+      ],
+    ],
+  ],
+  [
     "src-tauri/src/acp_client/codex_daily/transport.rs",
     [
       "30008843557993af9b2d1f99cace5dca9cf17d6b",
@@ -298,6 +329,26 @@ export function previousAlphaSource(path, change, source) {
   return lines.join("\n");
 }
 
+// An exact public documentation URL includes a plural directory that
+// also looks like a local home path. Require the reviewed file object,
+// line and complete URL on each side. The caller verifies the blob ID.
+export function reviewedPreparationGuide(path, hash, source) {
+  if (path !== "src-tauri/src/acp_client/preparation.rs") return;
+  let number;
+  if (hash === "bdc0c3f65e1d2523ebb0ff33c1231b77780695c9") number = 139;
+  else if (hash === "7a417747ab7ac0df5352937d4dfd69aeb8de2eb9") number = 143;
+  else return;
+  const url = [
+    "https://qwenlm.github.io/qwen-code-docs/en",
+    "users",
+    "configuration/auth/",
+  ].join("/");
+  const lines = source.split("\n");
+  if (lines[number - 1] !== '            "' + url + '",') return;
+  lines[number - 1] = '            "<public-guide>",';
+  return lines.join("\n");
+}
+
 function blob(path, hash, mode, previousChange) {
   pathCheck(path);
   requireCheck(/^100(?:644|755)$/.test(mode), "link-or-submodule");
@@ -310,7 +361,10 @@ function blob(path, hash, mode, previousChange) {
   const data = run(["cat-file", "blob", hash]);
   const reviewed =
     previousCompactionFixture(path, previousChange, data) ??
-    previousAlphaSource(path, previousChange, data);
+    previousAlphaSource(path, previousChange, data) ??
+    (mode === "100644"
+      ? reviewedPreparationGuide(path, hash, data)
+      : undefined);
   if (reviewed !== undefined) {
     requireCheck(blobId(Buffer.from(data), hash) === hash);
     text(reviewed);

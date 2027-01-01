@@ -15,6 +15,7 @@ import { resolve, dirname, join } from "node:path";
 
 import {
   previousAlphaSource,
+  reviewedPreparationGuide,
   previousCompactionFixture,
 } from "./public-check.mjs";
 
@@ -534,3 +535,83 @@ test(
     }
   },
 );
+
+test("only the two reviewed copies of the exact public guide keep the surrounding scan", () => {
+  const file = "src-tauri/src/acp_client/preparation.rs";
+  const url = [
+    "https://qwenlm.github.io/qwen-code-docs/en",
+    "users",
+    "configuration/auth/",
+  ].join("/");
+  const line = '            "' + url + '",';
+  for (const [hash, n] of [
+    ["bdc0c3f65e1d2523ebb0ff33c1231b77780695c9", 139],
+    ["7a417747ab7ac0df5352937d4dfd69aeb8de2eb9", 143],
+  ]) {
+    const source = "\n".repeat(n - 1) + line;
+    const scan = (body) => reviewedPreparationGuide(file, hash, body);
+    expect(
+      reviewedPreparationGuide("elsewhere.rs", hash, source),
+    ).toBeUndefined();
+    expect(reviewedPreparationGuide(file, oldFixture, source)).toBeUndefined();
+    expect(scan(source.replace("qwenlm", "example"))).toBeUndefined();
+    expect(scan("\n" + source)).toBeUndefined();
+    expect(scan(source + " " + fixture)).toBeUndefined();
+    stage(file, source);
+    rejected(cmd("staged"));
+    stage(file, scan(source));
+    ok(cmd("staged"));
+    stage(file, scan(source + "\n" + fixture));
+    rejected(cmd("staged"));
+  }
+});
+test("only the reviewed previous synthetic history IDs are recognized", () => {
+  for (const [file, old, next, fields] of [
+    [
+      "src/components/ImportConversations.saved-details.test.tsx",
+      "6aa8cd41876ea2270d559c1a9a076b5fbc50d577",
+      "ef7958641fe398154e2c793059ce91857e593497",
+      [
+        [417, "different-native-owner"],
+        [583, "foreign-opening-native"],
+        [647, "replacement-native-owner"],
+      ],
+    ],
+    [
+      "src/components/ImportConversations.scope.test.tsx",
+      "2740505ca9a6243ba82c75689cb74d1e165f9f9a",
+      "f120822fb1d32747bbb7a51db237829e2b1f6713",
+      [[131, "original-retired-history"]],
+    ],
+    [
+      "src/runtime/history_import.receipt-owner.test.ts",
+      "7f4fd837aec5f60f205257b46387fadd9e42fff8",
+      "642fd60ab0503458bd38f3ed549b2a509eb8f5d9",
+      [
+        [21, "requested-native"],
+        [37, "actual-acknowledged-native"],
+      ],
+    ],
+  ]) {
+    const row = ":100644 100644 " + old + " " + next + " M";
+    const lines = Array(fields.at(-1)[0]).fill("");
+    for (const [n, id] of fields)
+      lines[n - 1] = 'nativeSessionId: "' + id + '"';
+    const source = lines.join("\n");
+    const inspect = (data) => previousAlphaSource(file, row, data);
+    expect(
+      previousAlphaSource(file, row.replace(next, old), source),
+    ).toBeUndefined();
+    expect(inspect(source + "\n" + fixture)).toBe(
+      source.replace(/"([a-z-]+)"/g, '("$1")') + "\n" + fixture,
+    );
+    expect(inspect(source.replace(fields[0][1], "unknown"))).toBeUndefined();
+    stage(file, source);
+    rejected(cmd("staged"));
+    stage(file, inspect(source));
+    ok(cmd("staged"));
+    stage(file, inspect(source + "\n" + fixture));
+    rejected(cmd("staged"));
+    stage(file, "");
+  }
+});
