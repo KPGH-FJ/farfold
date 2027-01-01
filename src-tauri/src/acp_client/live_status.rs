@@ -408,8 +408,13 @@ pub(crate) fn forward_update(
     events: &super::pump::SessionSink,
 ) -> bool {
     let media = tool_media(&params, owner);
-    let cursor_preview = owner.media_opening.is_some()
-        && matches!(owner.tool_outcome_source, ToolOutcomeSource::CursorReplay);
+    // A read-only replay stays a replay after the inbox changes hands.
+    // Revalidate the exact registration below, after the raw callback.
+    let cursor_preview = matches!(owner.tool_outcome_source, ToolOutcomeSource::CursorReplay)
+        && owner
+            .media_scope
+            .as_ref()
+            .is_some_and(|(purpose, _)| purpose.preview_name().is_some());
     let result = reported_tool_outcome(
         owner.tool_outcome_source.for_update(
             owner.opening.is_some() || cursor_preview,

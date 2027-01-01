@@ -47,12 +47,19 @@ fn allows_worker_history(
 // Saved settings do not turn those history-only outcomes into live results.
 fn drain_load_tail(
     purpose: crate::acp_client::open_purpose::OpenPurpose,
+    preview: Option<&str>,
     recorded: Option<&Value>,
     worker: bool,
     source: crate::acp_client::live_status::ToolOutcomeSource,
 ) -> bool {
     use crate::acp_client::live_status::ToolOutcomeSource;
-    purpose == crate::acp_client::open_purpose::OpenPurpose::Conversation
+    if purpose.preview_name().is_some() {
+        // Only an authorized read-only Cursor replay needs its pending
+        // command outcomes projected before the initial history snapshot.
+        return preview.is_some_and(|token| !token.is_empty())
+            && matches!(source, ToolOutcomeSource::CursorReplay);
+    }
+    preview.is_none()
         && (recorded.is_none()
             || worker
             || matches!(
@@ -622,6 +629,7 @@ pub(crate) async fn open_session_on_connection(
         // in the route inbox. Their projection belongs to this open only.
         if drain_load_tail(
             purpose,
+            preview_token.as_deref(),
             recorded_config.as_ref(),
             received.worker_history,
             ops.tool_outcome_source,
@@ -811,6 +819,19 @@ mod tests {
 
     #[tokio::test]
     async fn saved_cursor_load_keeps_a_queued_command_when_the_reply_wins() {
+        use crate::acp_client::open_purpose::OpenPurpose;
+        queued_cursor_command(OpenPurpose::Conversation).await;
+    }
+
+    #[tokio::test]
+    async fn preview_cursor_load_keeps_a_queued_command_when_the_reply_wins() {
+        use crate::acp_client::open_purpose::OpenPurpose;
+        for purpose in [OpenPurpose::ImportPreview, OpenPurpose::SearchReadOnly] {
+            queued_cursor_command(purpose).await;
+        }
+    }
+
+    async fn queued_cursor_command(purpose: crate::acp_client::open_purpose::OpenPurpose) {
         use super::*;
         use crate::acp_client::{
             live_status::{Owner, ToolOutcomeSource},
@@ -848,8 +869,8 @@ mod tests {
         };
         let pending = Default::default();
         let operation = Operation::new();
-        let purpose = OpenPurpose::Conversation;
-        let owner = Owner::loading(&ops, id, purpose, None, &operation);
+        let token = purpose.preview_name().map(|_| "test-preview");
+        let owner = Owner::loading(&ops, id, purpose, token, &operation);
         let mut prefix = load_notifications::State::new(id, &ops);
         let (sender, mut inbox) = life.routes.channel();
         let command = json!({"sessionId":id,"update":{"sessionUpdate":"tool_call","toolCallId":"replay-0-1","kind":"execute","status":"completed","title":"Example"}});
@@ -874,6 +895,7 @@ mod tests {
         assert_eq!(inbox.queued_len(), 1);
         if drain_load_tail(
             purpose,
+            token,
             Some(&recorded),
             prefix.worker_history,
             ops.tool_outcome_source,
@@ -889,12 +911,14 @@ mod tests {
         );
         assert!(!drain_load_tail(
             OpenPurpose::SearchReadOnly,
+            None,
             Some(&recorded),
             false,
             ops.tool_outcome_source
         ));
         assert!(!drain_load_tail(
             purpose,
+            token,
             Some(&recorded),
             false,
             ToolOutcomeSource::Unavailable

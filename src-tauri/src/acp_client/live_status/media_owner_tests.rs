@@ -157,6 +157,52 @@ fn preview_media_raw_callback_abandonment_prevents_the_adjacent_supplement() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn cursor_preview_marks_only_the_active_replay_after_the_load_handoff() {
+    let (f, c) = Fixture::open(NATIVE, true).await;
+    let command = json!({"sessionId":NATIVE,"update":{"sessionUpdate":"tool_call",
+        "toolCallId":"replay-0-1","kind":"execute","status":"completed","title":"Example"}});
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let seen = sent.clone();
+    let sink: super::super::super::pump::SessionSink =
+        Arc::new(move |event| seen.lock().unwrap().push(event));
+    let receive = |owner: &Owner| {
+        assert!(!forward_update(command.clone(), owner, false, &sink));
+        std::mem::take(&mut *sent.lock().unwrap())
+    };
+    for purpose in [
+        OpenPurpose::ImportPreview,
+        OpenPurpose::SearchReadOnly,
+        OpenPurpose::Conversation,
+    ] {
+        {
+            let mut rows = c.sessions.lock().unwrap();
+            let entry = rows.get_mut(NATIVE).unwrap();
+            entry.purpose = purpose;
+            entry.preview_token = purpose.preview_name().map(|_| "first".into());
+        }
+        let mut owner = Owner::bind(true, &c.connection_id, c.state.clone(), NATIVE, &c.sessions);
+        owner.tool_outcome_source = ToolOutcomeSource::CursorReplay;
+        let replies = receive(&owner);
+        assert_eq!(replies[0], command);
+        if purpose.preview_name().is_some() {
+            assert_eq!(replies.len(), 2);
+            assert_eq!(replies[1]["kind"], "toolResultUnconfirmed");
+            assert!(!owner.route_owner());
+            c.sessions
+                .lock()
+                .unwrap()
+                .get_mut(NATIVE)
+                .unwrap()
+                .preview_token = Some("other".into());
+            assert_eq!(receive(&owner), std::slice::from_ref(&command));
+        } else {
+            assert_eq!(replies.len(), 1);
+        }
+    }
+    drop(f);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn preview_media_registered_owner_keeps_exact_purpose_token_channel_and_ready_connection() {
     let (f, c) = Fixture::open(NATIVE, true).await;
     for purpose in [OpenPurpose::ImportPreview, OpenPurpose::SearchReadOnly] {

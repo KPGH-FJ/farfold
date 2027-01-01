@@ -11,6 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AgentExtensionOwners } from "./agent_extension_owner";
 import {
   beginProgramAuthenticationChange,
+  invalidateAuthentication,
   hasPendingProgramAuthenticationChange,
   programAuthenticationChanged,
 } from "./authentication";
@@ -809,6 +810,28 @@ function selectedProgram(
   return [row.command, row.args, row.version, program ?? null];
 }
 
+// The first report of a new connection is not a switch. Compare accepted
+// reports only within one live process; parallel tasks retain their own identity.
+function accountChanged(
+  previous: AgentConnectionStatus[],
+  next: AgentConnectionStatus,
+) {
+  if (!next.connectionId || next.state !== "ready") return false;
+  const before = previous.find(
+    (status) =>
+      status.connectionId === next.connectionId && status.state === "ready",
+  );
+  if (!before) return false;
+  const a = before.account;
+  const b = next.account;
+  return (
+    a?.kind !== b?.kind ||
+    a?.email !== b?.email ||
+    a?.displayName !== b?.displayName ||
+    a?.plan !== b?.plan
+  );
+}
+
 export function useAgents(): AgentsState {
   const statusRevisions = useRef(new Map<string, number>());
   const programRead = useRef({
@@ -824,6 +847,23 @@ export function useAgents(): AgentsState {
   const [statuses, setStatuses] = useState<
     Record<string, AgentConnectionStatus[]>
   >({});
+  const latestStatuses = useRef(statuses);
+  const publishStatuses = useCallback((next: typeof statuses) => {
+    // Publish once, outside React state updaters. The observer must become
+    // stale before a pending preview can resolve, even before the next render.
+    const previous = latestStatuses.current;
+    latestStatuses.current = next;
+    setStatuses(next);
+    for (const [id, current] of Object.entries(next)) {
+      const prior = previous[id];
+      if (
+        prior &&
+        prior !== current &&
+        current.some((status) => accountChanged(prior, status))
+      )
+        invalidateAuthentication(id);
+    }
+  }, []);
   const [busy, setBusy] = useState<Record<string, AgentBusy | null>>({});
   const [scanPhase, setScanPhase] = useState<"local" | "directory" | null>(
     null,
@@ -905,9 +945,9 @@ export function useAgents(): AgentsState {
       uniqueIds.map(async (id) => [id, await agentStatus(id)] as const),
     ).catch(discardObsoleteFailure);
     if (!statusPairs || isObsolete()) return;
-    setStatuses((current) =>
+    publishStatuses(
       mergeConnectionSnapshots(
-        current,
+        latestStatuses.current,
         Object.fromEntries(statusPairs),
         new Set(
           [...statusRevisions.current]
@@ -917,7 +957,7 @@ export function useAgents(): AgentsState {
       ),
     );
     setLoadError(null);
-  }, []);
+  }, [publishStatuses]);
 
   const finishLocalScan = useCallback(() => {
     const scan = scanInProgress.current;
@@ -991,16 +1031,14 @@ export function useAgents(): AgentsState {
     );
     const unlisten = listen<AgentConnectionStatus>("agent:status", (event) => {
       const status = event.payload;
-      if (!status?.agentId) return;
+      if (cancelled || !status?.agentId) return;
       statusRevisions.current.set(
         status.agentId,
         (statusRevisions.current.get(status.agentId) ?? 0) + 1,
       );
-      setStatuses((prev) => {
-        const existing = prev[status.agentId] ?? [];
-        const next = mergeConnectionStatus(existing, status);
-        return { ...prev, [status.agentId]: next };
-      });
+      const prev = latestStatuses.current;
+      const next = mergeConnectionStatus(prev[status.agentId] ?? [], status);
+      publishStatuses({ ...prev, [status.agentId]: next });
     });
     // Subscribe before reading status or starting discovery. A fast local
     // result can otherwise arrive before the catalog listener is ready.
@@ -1029,7 +1067,7 @@ export function useAgents(): AgentsState {
         () => {},
       );
     };
-  }, [finishLocalScan, refresh]);
+  }, [finishLocalScan, refresh, publishStatuses]);
 
   // One background scan per hook lifetime warms the catalog caches;
   // `catalog_list` itself never probes binaries or the network.

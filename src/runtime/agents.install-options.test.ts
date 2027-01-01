@@ -3,6 +3,7 @@ import type { AgentCardModel, AgentRow, CatalogEntry } from "./agents";
 import {
   captureProgramAuthentication,
   currentAuthenticationRequired,
+  subscribeAuthenticationChanges,
   pendingProgramAuthenticationChange,
 } from "./authentication";
 
@@ -203,6 +204,82 @@ it("checks existing settings again after selecting a different program and prese
   expect(currentAuthenticationRequired(id, "/project")).toBe(false);
   before.observe("/project", "AUTH_REQUIRED");
   expect(currentAuthenticationRequired(id, "/project")).toBe(false);
+});
+
+it("invalidates previous history on a real account change, never a fresh connection or late snapshot", async () => {
+  const id = "local-status";
+  const status = (connectionId: string, displayName: string) => ({
+    connectionId,
+    agentId: id,
+    purpose: "preparation",
+    cwd: "/fixture",
+    state: "ready",
+    account: { kind: "account", displayName },
+    authMethods: [],
+  });
+  const row = {
+    id,
+    command: "/fixture/app",
+    args: [],
+    env: [],
+    source: "custom",
+    name: "Fixture",
+    version: "1",
+    handshake: null,
+  };
+  let snapshot:
+    ReturnType<typeof status>[] | Promise<ReturnType<typeof status>[]> = [
+    status("one", "A"),
+  ];
+  h.invoke.mockImplementation(async (command: string) => {
+    if (command === "app_initial_snapshot") return { agents: [row] };
+    if (command === "agent_status") return snapshot;
+    if (command === "catalog_list") return [];
+  });
+  const changed = vi.fn();
+  const off = subscribeAuthenticationChanges(changed);
+  const agents = render();
+  const cleanup = h.effects[0]();
+  try {
+    await vi.waitFor(() =>
+      expect(render().statuses?.[id]?.[0]?.account?.displayName).toBe("A"),
+    );
+    const notify = h.listen.mock.calls.find(
+      ([name]) => name === "agent:status",
+    )![1];
+    const send = (value: unknown) => notify({ payload: value });
+    send(status("one", "A"));
+    send(status("parallel", "C"));
+    expect(changed).not.toHaveBeenCalled();
+    let release!: (value: ReturnType<typeof status>[]) => void;
+    snapshot = new Promise((resolve) => {
+      release = resolve;
+    });
+    const pending = agents.refresh();
+    await vi.waitFor(() =>
+      expect(
+        h.invoke.mock.calls.filter(([action]) => action === "agent_status")
+          .length,
+      ).toBe(2),
+    );
+    send(status("one", "B"));
+    expect(changed).toHaveBeenCalledExactlyOnceWith(id);
+    release([status("one", "A")]);
+    await pending;
+    expect(changed).toHaveBeenCalledTimes(1);
+    snapshot = [status("one", "D")];
+    await agents.refresh();
+    expect(changed).toHaveBeenCalledTimes(2);
+    await agents.refresh();
+    send({ ...status("one", "D"), state: "closed" });
+    send(status("new", "E"));
+    expect(changed).toHaveBeenCalledTimes(2);
+    send({ ...status("new", "E"), account: { kind: "none" } });
+    expect(changed).toHaveBeenCalledTimes(3);
+  } finally {
+    off();
+    cleanup?.();
+  }
 });
 
 it.each([
