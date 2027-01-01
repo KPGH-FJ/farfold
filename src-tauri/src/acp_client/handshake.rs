@@ -293,10 +293,15 @@ impl Handshake {
         })
     }
 
-    pub(super) fn with_reviewed_image_transport(mut self, text_only_cline: Option<&str>) -> Self {
-        self.image_transport_unsupported = self.typed.agent_info.as_ref().is_some_and(|info| {
-            info.name == "cline" && text_only_cline == Some(info.version.as_str())
-        });
+    pub(super) fn with_reviewed_image_transport(
+        mut self,
+        text_only_cline: Option<&str>,
+        text_only: bool,
+    ) -> Self {
+        self.image_transport_unsupported = text_only
+            || self.typed.agent_info.as_ref().is_some_and(|info| {
+                info.name == "cline" && text_only_cline == Some(info.version.as_str())
+            });
         self
     }
 

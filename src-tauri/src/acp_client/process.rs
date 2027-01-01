@@ -154,6 +154,7 @@ pub(crate) struct ProcessControl {
     pub(crate) mcp_spawn_facts: Arc<OnceLock<McpSpawnFacts>>,
     capture_mcp_facts: Option<super::browser_capability::LaunchKind>,
     restrict_inherited_connections: bool,
+    minimax_text_only: bool,
 }
 impl ProcessControl {
     pub fn new(diagnostics: Arc<Diagnostics>) -> Self {
@@ -162,6 +163,7 @@ impl ProcessControl {
             mcp_spawn_facts: Arc::new(OnceLock::new()),
             capture_mcp_facts: None,
             restrict_inherited_connections: false,
+            minimax_text_only: false,
             pid: Arc::new(AtomicU32::new(0)),
             identity: Arc::new(OnceLock::new()),
             started: Arc::new(AtomicBool::new(false)),
@@ -197,6 +199,10 @@ impl ProcessControl {
     }
     pub(super) fn prompt_escrow(&self) -> PromptEscrow {
         self.prompt_escrow.clone()
+    }
+    pub(super) fn with_minimax_protection(mut self, enabled: bool) -> Self {
+        self.minimax_text_only = enabled;
+        self
     }
     pub(super) fn restrict_inherited_connections(mut self, restrict: bool) -> Self {
         self.restrict_inherited_connections = restrict;
@@ -393,6 +399,10 @@ fn spawn_process_in(
         .args(config.arguments())
         .envs(config.environment())
         .current_dir(cwd);
+    if control.minimax_text_only {
+        super::session_config::minimax::protect(&mut command)
+            .map_err(agent_client_protocol::util::internal_error)?;
+    }
     use super::browser_capability::LaunchKind;
     let mcp_spawn_facts = match control.capture_mcp_facts {
         Some(LaunchKind::Node) => Some(capture_mcp_spawn_facts(&mut command, |name| {

@@ -117,7 +117,7 @@ impl ModelGuard {
             authorized_change: None,
             change_unknown: false,
             invalid,
-            record_invalid: baseline.invalid,
+            record_invalid: baseline.invalid || restored && !dialect.accepts_history(recorded),
             declared_ids,
             unclassified_ids: baseline.unclassified_ids,
         }
@@ -326,6 +326,9 @@ impl ModelGuard {
     pub(crate) fn record(&self) -> Value {
         let mut value = self.current_value();
         value["_farfoldConfig"] = json!(2);
+        if self.dialect == super::session_config::Dialect::MiniMax {
+            value[super::session_config::minimax::TEXT_ONLY] = json!(true);
+        }
         value
     }
     pub(crate) fn lock(&mut self) {

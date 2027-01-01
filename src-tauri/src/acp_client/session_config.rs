@@ -13,7 +13,9 @@ use super::{
 pub(crate) const LEGACY_MODEL_ID: &str = "__farfold_legacy_model";
 pub(super) mod autohand;
 mod deferred;
-mod minimax;
+pub(super) mod minimax;
+#[cfg(test)]
+mod minimax_wire_tests;
 pub(super) mod pi;
 mod vibe;
 pub(crate) use deferred::Deferred;

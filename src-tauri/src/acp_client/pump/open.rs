@@ -87,6 +87,14 @@ pub(crate) async fn open_session_on_connection(
         mcp.is_some(),
     )?;
     if let Some(id) = &native_session_id {
+        // Loading a pre-guard MiniMax session can resume work on its own.
+        // Keep its local history intact. Never ask the agent to reopen it.
+        if !ops
+            .configuration_dialect
+            .accepts_history(recorded_config.as_ref())
+        {
+            return Err("无法确认旧对话中的后台工作已结束。记录已保留，请新建文字对话。".into());
+        }
         super::super::session_tool_recovery::require_ready(&config_store, id).await?;
         let map = sessions.lock().map_err(|_| "session map lock poisoned")?;
         if map.contains_key(id) {

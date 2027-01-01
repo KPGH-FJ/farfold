@@ -1,18 +1,97 @@
 use serde_json::Value;
+use std::{path::Path, process::Command};
 
 use super::{super::handshake::Handshake, Dialect};
 
 const OPTION_ID: &str = "permissionMode";
 const OFFICIAL_DESCRIPTION: &str =
     "Controls how MiniMax Code handles tool permission requests in this process.";
-const ASK_DESCRIPTION: &str = "「Ask」会在规则要求时弹出审批。规则允许的操作会直接执行。";
+const ASK_DESCRIPTION: &str =
+    "当前只支持文字对话。即使更改权限，也无法运行命令、读写文件或使用外部工具。";
+const REVIEWED: &str = "0.8.1";
+pub(in crate::acp_client) const TEXT_ONLY: &str = "_farfoldTextOnly";
+pub(in crate::acp_client) const UNAVAILABLE: &str =
+    "无法确认此程序已关闭工具。请检查 MiniMax Code 的程序和版本。";
+
+/// The official launcher inherits the process environment. Its ACP greeting
+/// alone is identical with and without tools. Check the actual command after
+/// all normal launch settings have been applied, before creating the child.
+pub(in crate::acp_client) fn protect(command: &mut Command) -> Result<(), &'static str> {
+    let program = Path::new(command.get_program());
+    let mut args = command.get_args();
+    let loader = Path::new(args.next().ok_or(UNAVAILABLE)?);
+    if !program.is_absolute()
+        || crate::process_platform::program_name(program).as_deref() != Some("node")
+        || !loader.is_absolute()
+        || !loader.ends_with("node_modules/@minimax-ai/code-acp/acp.js")
+        || args.next() != Some(std::ffi::OsStr::new("acp"))
+        || args.next().is_some()
+        || !loader.is_file()
+    {
+        return Err(UNAVAILABLE);
+    }
+    let canonical = loader.canonicalize().map_err(|_| UNAVAILABLE)?;
+    // The npm installer gives Node a plain drive path on Windows. Use the
+    // same checked representation and read the manifest at the resolved path.
+    #[cfg(windows)]
+    if !program
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+        || crate::node_runtime::script_argument(&canonical, None).map_err(|_| UNAVAILABLE)?
+            != loader.to_str().ok_or(UNAVAILABLE)?
+    {
+        return Err(UNAVAILABLE);
+    }
+    #[cfg(not(windows))]
+    if canonical != loader {
+        return Err(UNAVAILABLE);
+    }
+    let package = canonical.parent().ok_or(UNAVAILABLE)?;
+    let manifest: Value =
+        super::super::account_launch::text(&package.join("package.json"), package)
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .ok_or(UNAVAILABLE)?;
+    if manifest["name"] != "@minimax-ai/code-acp"
+        || manifest["version"] != REVIEWED
+        || manifest["bin"]["code-acp"] != "acp.js"
+    {
+        return Err(UNAVAILABLE);
+    }
+    let names = crate::shell_env::EnvNames::current();
+    for name in [
+        "NODE_OPTIONS",
+        "NODE_PATH",
+        "MCODE_ACP_PACKAGE_NAME",
+        "MCODE_ACP_TARGET_VERSION",
+        "MCODE_ACP_CACHE_DIR",
+        "MCODE_ACP_NODE_ABI",
+        "MCODE_INSTALL_DIR",
+    ] {
+        let override_value = command
+            .get_envs()
+            .find(|(k, _)| k.to_str().is_some_and(|k| names.matches(k, name)));
+        if override_value.map_or_else(
+            || std::env::var_os(name).is_some_and(|v| !v.is_empty()),
+            |(_, v)| v.is_some_and(|v| !v.is_empty()),
+        ) {
+            return Err(UNAVAILABLE);
+        }
+    }
+    command.env("MAVIS_LOCAL_RUNTIME_DISABLE_TOOLS", "1");
+    Ok(())
+}
 
 impl Dialect {
-    pub(crate) fn is_registered_minimax(agent: &crate::meta_store::AgentRow) -> bool {
-        agent.source == "registry"
-            && agent.id == "registry:minimax-code"
-            && matches!(agent.args.as_slice(), [loader, mode]
-                if mode == "acp" && std::path::Path::new(loader).ends_with("node_modules/@minimax-ai/code-acp/acp.js"))
+    pub(in crate::acp_client) fn minimax_launch(
+        agent: &crate::meta_store::AgentRow,
+    ) -> Result<bool, String> {
+        if agent.id != "registry:minimax-code" {
+            return Ok(false);
+        }
+        if agent.source != "registry" || agent.version.as_deref().is_some_and(|v| v != REVIEWED) {
+            return Err(UNAVAILABLE.into());
+        }
+        Ok(true)
     }
 
     pub(crate) fn is_minimax_handshake(handshake: &Handshake) -> bool {
@@ -20,7 +99,14 @@ impl Dialect {
             .typed
             .agent_info
             .as_ref()
-            .is_some_and(|info| info.name == "minimax-code")
+            .is_some_and(|info| info.name == "minimax-code" && info.version == REVIEWED)
+    }
+
+    pub(in crate::acp_client) fn accepts_history(self, record: Option<&Value>) -> bool {
+        // Restore also uses an ordinary ModelGuard to compare only model
+        // choices. The MiniMax connection owns the tool restriction.
+        self != Self::MiniMax
+            || record.is_some_and(|v| v["_farfoldConfig"] == 2 && v[TEXT_ONLY] == true)
     }
 }
 
@@ -75,6 +161,35 @@ mod tests {
             ],
             "_meta":{"minimax-code/scope":"process"}
         })
+    }
+
+    #[test]
+    fn minimax_text_only_requires_the_reviewed_runtime_and_a_new_record() {
+        use crate::acp_client::model_guard::ModelGuard;
+        let handshake = |version: &str| {
+            Handshake::decode(json!({
+                "protocolVersion": 1, "agentCapabilities": {},
+                "agentInfo": {"name":"minimax-code","version":version}
+            }))
+            .unwrap()
+        };
+        assert!(Dialect::is_minimax_handshake(&handshake("0.8.1")));
+        assert!(!Dialect::is_minimax_handshake(&handshake("0.8.2")));
+        let options =
+            json!([{"category":"model","type":"select","id":"model","currentValue":"fixture"}]);
+        let original = ModelGuard::new(&options, None, false).record();
+        let guarded = ModelGuard::for_connection(&options, None, false, Dialect::MiniMax).record();
+        assert_eq!(guarded["_farfoldTextOnly"], true);
+        assert!(original.get("_farfoldTextOnly").is_none());
+        assert_eq!(original["choices"], guarded["choices"]);
+        assert!(
+            !ModelGuard::for_connection(&options, Some(&original), true, Dialect::MiniMax)
+                .admissible()
+        );
+        assert!(
+            ModelGuard::for_connection(&options, Some(&guarded), true, Dialect::MiniMax)
+                .admissible()
+        );
     }
 
     #[test]

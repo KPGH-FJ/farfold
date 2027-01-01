@@ -170,6 +170,13 @@ pub(super) async fn send(
         check.check(config_store)?;
     }
     ctx.tools.require_prompt_ready()?;
+    if ctx.ops.configuration_dialect == super::super::session_config::Dialect::MiniMax
+        && blocks
+            .iter()
+            .any(|block| !matches!(block, ContentBlock::Text(_)))
+    {
+        return Err("此对话只支持文字。请保留附件，在新对话中选择支持附件的 Agent。".into());
+    }
     if ctx.compactions.busy() {
         return Err("上下文整理尚未结束，请等待明确结果".into());
     }

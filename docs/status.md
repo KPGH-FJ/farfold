@@ -2,7 +2,7 @@
 
 ## 当前结论
 
-**邀请内测 G1–G4 已进入[候选收尾](../plans/active/alpha-integration.md#首版收尾清单)，两个平台均未放行。** 2026-12-30 核实主线 [#255](https://github.com/KPGH-FJ/farfold/pull/255) `d73548302`，按[现行验收](development-delivery.md#首版阻断条件)和[活动计划](../plans/agent-access.md#当前接续)分工。沿用 [#254](https://github.com/KPGH-FJ/farfold/pull/254) 的[接口](architecture.md#任务与执行接口)及[集成顺序](../plans/active/alpha-integration.md#当前执行位置)。[原型](specs/infra-journeys.md#ac-workbench-01)仅为模拟。[双端候选与实测](evidence/2026-12-31-alpha/README.md)已核 Mac 一条完整手选路径，仍有停止反例。安装、真实请求及[历史限制](../AGENTS.md#当前有效的授权与限制)逐项核准。
+**邀请内测 G1–G4 已进入[候选收尾](../plans/active/alpha-integration.md#首版收尾清单)，两个平台均未放行。** 2026-12-30 核实主线 [#255](https://github.com/KPGH-FJ/farfold/pull/255) `d73548302`，按[现行验收](development-delivery.md#首版阻断条件)和[活动计划](../plans/agent-access.md#当前接续)分工。沿用 [#254](https://github.com/KPGH-FJ/farfold/pull/254) 的[接口](architecture.md#任务与执行接口)及[集成顺序](../plans/active/alpha-integration.md#当前执行位置)。[原型](specs/infra-journeys.md#ac-workbench-01)仅为模拟。[双端候选与实测](evidence/2026-12-31-alpha/README.md)已核 Mac 三条完整手选路径，仍有停止反例。安装、真实请求及[历史限制](../AGENTS.md#当前有效的授权与限制)逐项核准。
 
 - [#209](https://github.com/KPGH-FJ/farfold/pull/209) `df8ffb0b0` 和 [#200](https://github.com/KPGH-FJ/farfold/pull/200) `02cf726bb` 均已合入。Mac 停止、恢复和服务选择与 Windows 目录、归档、提醒、服务列表等只覆盖各自样本。展示了服务不代表切换后续答生效，旧未知请求不补发。原任务和安装额度不重开。
 - [#250](https://github.com/KPGH-FJ/farfold/pull/250) `ae13dea6c`、[#251](https://github.com/KPGH-FJ/farfold/pull/251) `05f9958cb`、[#252](https://github.com/KPGH-FJ/farfold/pull/252) `e8a5ebd43`、[#253](https://github.com/KPGH-FJ/farfold/pull/253) `7fa66bcca` 已合入。沿用程序版本检查和现有 CI，工程通过和产品实测分别记录。
@@ -11,14 +11,14 @@
 
 ### NEW-30
 
-G1 [逐家原证与补核动作](evidence/2026-12-31-alpha/README.md)已按平台分开。Mac 有 19 家真实工作原件，Windows 有 2 家，含失败或未知。候选 `02d7fe7aa` 的 Mac 已有 5 家真实交付，另核 Codex 离线权限。OpenCode 后台命令在停止回复后仍写入。[后续修复](evidence/2026-12-31-alpha/README.md#首个候选后的定向修复)已在隔离环境拦住该命令，手选工具误拦有定向对照。两项均待正式复验。Windows 只有本轮工程和安装生命周期结果。Mac 完整通过 1/21（Claude 已有设置），其余 20 家仍需补验。Windows 完整通过 0/21。[逐家入口](#接入路径)关联旧样本及缺口。先核平台、接法和[累计变化](development-delivery.md#变更影响与证据复用)，再分开报[真实原证、可沿用、需实测与完整通过](development-delivery.md#邀请内测的交付判断)。优先核旧停止反例。Gemini 与 Antigravity 登录授权暂缓，Codex 仅恢复 [NEW-24 已批范围](#arch-08)，Claude 需分清服务来源。[Codex 官方工作对话接法](architecture.md#接入认证和服务配置)已有 Mac 接法与 Windows x64 只读实现，后者仅经交叉检查。缺授权不试发，历史后置不豁免整家。
+G1 [逐家原证与补核动作](evidence/2026-12-31-alpha/README.md)已按平台分开。Mac 有 19 家真实工作原件，Windows 有 2 家，含失败或未知。候选 `02d7fe7aa` 的 Mac 已有 5 家真实交付，另核 Codex 离线权限。[第二次实装](evidence/2026-12-31-alpha/README.md#第二次实装与原证复核)已核 OpenCode 后台拒绝、前台停止和 Qoder 手选工具修复。OpenCode 仍缺受保护的原号续答。MiniMax Code 0.8.1 停止后仍执行，[文字接法](evidence/2026-12-31-alpha/README.md#minimax-的文字接法)待正式验。Windows 只有本轮工程和安装生命周期结果。Mac 含经复核沿用共 3/21（Claude、Qoder、Goose），其余 18 家仍需补验。Windows 完整通过 0/21。[逐家入口](#接入路径)关联旧样本及缺口。先核平台、接法和[累计变化](development-delivery.md#变更影响与证据复用)，再分开报[真实原证、可沿用、需实测与完整通过](development-delivery.md#邀请内测的交付判断)。优先核旧停止反例。Gemini 与 Antigravity 登录授权暂缓，Codex 仅恢复 [NEW-24 已批范围](#arch-08)，Claude 需分清服务来源。[Codex 官方工作对话接法](architecture.md#接入认证和服务配置)已有 Mac 接法与 Windows x64 只读实现，后者仅经交叉检查。缺授权不试发，历史后置不豁免整家。
 <!-- /task-current -->
 
 <!-- task-current: NEW-31 -->
 
 ### NEW-31
 
-G2 [十个场景](#共用基础设施)有分项证据（含原正式首发、同家双工作和单侧停止），[Mac 旧版双任务](evidence/2026-11-15-cycle8-observation/README.md)有 OpenCode 与 Goose 的实际命令重叠。当前 Mac 候选已核同家双任务、单侧前台停止、等待撤回、跨家重叠、网页操作与原对话冷续。空闲后已有部分准备连接释放。跨家满额后的撤回和两端独立首次安装未证。Windows 还缺正式桌面任务。先沿原要求核差异和反例，再列未覆盖观察。[两端首次使用说明](../INTERNAL-USE.md#邀请内测首次使用)需随包核实，旧开发者实装不能替独立安装。[同目标独立草稿](../src/runtime/sessions.draft-intent.test.ts)和[单次交接](../src/runtime/task_intent.test.ts)已在本地受控环境覆盖。Mac 正式版同目标两份草稿在重启后可分别恢复，附件保留。
+G2 [十个场景](#共用基础设施)有分项证据（含原正式首发、同家双工作和单侧停止），[Mac 旧版双任务](evidence/2026-11-15-cycle8-observation/README.md)有 OpenCode 与 Goose 的实际命令重叠。当前 Mac 候选已核同家双任务、单侧前台停止、等待撤回、跨家重叠、网页操作与原对话冷续。空闲后已有部分准备连接释放。跨家满额后带附件等待稿已撤回，正文与附件保留，未派发。两端独立首次安装仍未证。Windows 还缺正式桌面任务。先沿原要求核差异和反例，再列未覆盖观察。[两端首次使用说明](../INTERNAL-USE.md#邀请内测首次使用)需随包核实，旧开发者实装不能替独立安装。[同目标独立草稿](../src/runtime/sessions.draft-intent.test.ts)和[单次交接](../src/runtime/task_intent.test.ts)已在本地受控环境覆盖。Mac 正式版同目标两份草稿在重启后可分别恢复，附件保留。
 <!-- /task-current -->
 
 <!-- task-current: NEW-32 -->

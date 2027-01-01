@@ -1,9 +1,6 @@
 //! `AcpManager`: owns each ACP process by Agent, project and selected service.
 //!
-//! Each connection is a spawned agent process running `initialize` once, then
-//! idling on a command channel for `authenticate`/shutdown and session work
-//! (`crate::acp_client::session`). All agent differences come through
-//! protocol data; this module holds no agent-specific logic.
+//! Each process initializes once before accepting session commands.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -744,7 +741,8 @@ impl AcpManager {
         } else {
             None
         };
-        let minimax = super::session_config::Dialect::is_registered_minimax(agent);
+        let minimax = super::session_config::Dialect::minimax_launch(agent)?;
+        let process = process.with_minimax_protection(minimax);
         let codebuddy_conversation = !candidate
             && key.conversation_id.is_some()
             && account_query == Some(super::account_query::AccountQuery::CodeBuddy)
@@ -1005,7 +1003,7 @@ impl AcpManager {
                         .map(move |value| {
                             let decoded = Handshake::decode(value)
                                 .map(|handshake| handshake.with_vibe_public_auth(vibe_public_auth)
-                                    .with_reviewed_image_transport(cline_image_package));
+                                    .with_reviewed_image_transport(cline_image_package, minimax));
                             if decoded.is_ok() { decode_diagnostics.accepted(); }
                             decoded
                         }).block_task().await {
@@ -1026,9 +1024,11 @@ impl AcpManager {
                         super::session_config::Dialect::OpenCodeService
                     } else if cline {
                         super::session_config::Dialect::Cline
-                    } else if minimax
-                        && super::session_config::Dialect::is_minimax_handshake(&init_response)
-                    {
+                    } else if minimax {
+                        if !super::session_config::Dialect::is_minimax_handshake(&init_response) {
+                            let _ = init_tx.send(Err(InitializeFailure::ServiceRuntimeUnverified));
+                            return Err(agent_client_protocol::Error::internal_error());
+                        }
                         super::session_config::Dialect::MiniMax
                     } else {
                         super::session_config::Dialect::for_connection(managed_vibe, &init_response)
