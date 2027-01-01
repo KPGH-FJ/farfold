@@ -11,6 +11,7 @@ import { stripVTControlCharacters } from "node:util";
 import {
   parseWindowsTestResult,
   requiredWindowsAffectedCommands,
+  rustFailureCase,
   windowsAffectedTests,
 } from "./delivery-check.mjs";
 
@@ -123,6 +124,14 @@ export function metrics(events) {
   const inChild = new Set(of("body").map((r) => r.worker));
   const repeats = repeated((r) => r.worker);
   const serial = repeated((r) => r.worker + "/" + r.thread);
+  // Even granting perfect reuse across concurrent starts, each process
+  // must prepare one repo. Retain the cheapest one for a generous ceiling.
+  const cheapest = new Map();
+  for (const r of repos)
+    cheapest.set(
+      r.worker,
+      Math.min(r.end - r.start, cheapest.get(r.worker) ?? Infinity),
+    );
   const waits = [
     ...of("create_wait"),
     ...of("prepare_wait"),
@@ -143,6 +152,10 @@ export function metrics(events) {
     in_child: stats(repos.filter((r) => inChild.has(r.worker))),
     repeat_process: stats(repeats),
     repeat_thread: stats(serial),
+    repeat_ceiling: {
+      n: repos.length - cheapest.size,
+      sum: ms(duration(repos) - sum([...cheapest.values()])),
+    },
     setup_or_cleanup: stats([...repos, ...of("cleanup")]),
     operation_wait: stats(waits),
     operation: stats(operations),
@@ -264,7 +277,35 @@ export function observe(state, row, stream, elapsed) {
   }
 }
 
-export async function execute(command, label) {
+export function failureDetails(head, result, stdout) {
+  const cargo = result.code === 101 && result.signal === null;
+  const complete = result.drained && stdout !== null;
+  const info = {
+    cargo101: Number(cargo),
+    signal: Number(result.signal !== null),
+    complete: Number(complete),
+  };
+  if (cargo && complete) {
+    const summary = stdout
+      .replaceAll("\r\n", "\n")
+      .match(
+        /\ntest result: FAILED\. (\d{1,5}) passed; ([1-9]\d{0,4}) failed; (\d{1,5}) ignored; 0 measured; (\d{1,5}) filtered out; finished in (\d{1,6}\.\d{1,4})s\n\n$/,
+      );
+    if (summary) {
+      info.passed = Number(summary[1]);
+      info.failed = Number(summary[2]);
+      info.ignored = Number(summary[3]);
+      info.filtered = Number(summary[4]);
+      info.libtest = Math.round(Number(summary[5]) * 1000);
+      // Only the existing delivery parser can identify an unambiguous case.
+      const id = rustFailureCase(head, stdout);
+      if (id) info.rustCase = id;
+    }
+  }
+  return info;
+}
+
+export async function execute(command, label, onSuiteFailure) {
   const [program, ...args] = command;
   const listing = command.includes("--list"),
     exact = command.includes("--exact");
@@ -272,6 +313,19 @@ export async function execute(command, label) {
   const start = performance.now();
   let text = "";
   const child = spawn(program, args, { stdio: ["ignore", "pipe", "pipe"] });
+  let chunks = [],
+    size = 0;
+  if (onSuiteFailure) {
+    child.stdout.once("error", () => {
+      chunks = null;
+    });
+    child.stdout.on("data", (chunk) => {
+      if (!chunks) return;
+      size += chunk.length;
+      if (size > 16 * 1024 * 1024) chunks = null;
+      else chunks.push(chunk);
+    });
+  }
   for (const stream of ["stdout", "stderr"]) {
     const lines = createInterface({
       input: child[stream],
@@ -314,6 +368,11 @@ export async function execute(command, label) {
     ok: Number(ok),
     ...(state.build === undefined ? {} : { build: state.build }),
   });
+  if (!ok && onSuiteFailure)
+    onSuiteFailure(
+      result,
+      result.drained && chunks ? Buffer.concat(chunks).toString("utf8") : null,
+    );
   assert(ok);
   if (exact) {
     const tally = parseWindowsTestResult(text);
@@ -329,7 +388,15 @@ function verify(head) {
     execFileSync("git", args, { encoding: "utf8", stdio: "pipe" }).trim();
   assert.equal(git("rev-parse", "HEAD"), head);
   assert.equal(git("status", "--porcelain", "--untracked-files=normal"), "");
-  return git("rev-parse", "HEAD^");
+  const base = git("rev-parse", "HEAD~2");
+  assert.equal(base, "d73548302f528551f796263daa22ea775e8c0b0e");
+  return base;
+}
+
+export function reportSpans(root) {
+  const data = metrics(readEvents(root));
+  for (const [key, values] of Object.entries(data)) report(key, values);
+  return data;
 }
 
 async function main() {
@@ -340,16 +407,34 @@ async function main() {
   const labels = ["01", "07", "08", "10", "11", "12", "13", "14", "09"];
   assert.equal(commands.length, labels.length);
   const root = join(process.env.RUNNER_TEMP, "farfold-suite-timings");
+  const onSuiteFailure = (result, transcript) => {
+    // Partial measurements must never produce a success or a receipt.
+    let stable = false;
+    try {
+      stable = verify(head) === base;
+    } catch {
+      // Do not attribute a failure to a changed checkout.
+    }
+    report("failure", {
+      stable: Number(stable),
+      ...failureDetails(stable ? head : "", result, transcript),
+    });
+    if (stable && result.drained) reportSpans(root);
+  };
   const results = [];
   for (const [i, command] of commands.entries()) {
     const label = labels[i];
     if (label === "09") mkdirSync(root);
-    results.push(await execute(command, label));
+    results.push(
+      await execute(
+        command,
+        label,
+        label === "09" ? onSuiteFailure : undefined,
+      ),
+    );
   }
   const suite = results.at(-1);
-  const rows = readEvents(root);
-  const data = metrics(rows);
-  for (const [key, values] of Object.entries(data)) report(key, values);
+  const data = reportSpans(root);
   const { summaries, starts, first, last, build, wall, statuses } = suite;
   report("outer", {
     programs: summaries.length,
