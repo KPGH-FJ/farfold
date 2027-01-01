@@ -6,7 +6,7 @@
 
 ## 当前可做
 
-- **NEW-30 NEW-31** · 既有手选 Mac 7/7、Windows 0/7。[接入与续做待验](active/alpha-integration.md#当前执行位置)
+- **NEW-30 NEW-31** · 手选工作 Mac 7/7、Windows 1/7。[接入与续做待验](active/alpha-integration.md#当前执行位置)
 - **NEW-32** · 已接回算力实现，缺两份可核费用来源。[手选分发](active/alpha-integration.md#交付依赖)
 - **NEW-33** · 已接回本地路由与共用执行，实发待验。[组合判断](../docs/specs/compute-routing.md#ac-route-06)
 

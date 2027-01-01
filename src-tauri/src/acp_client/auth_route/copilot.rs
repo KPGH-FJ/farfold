@@ -25,10 +25,22 @@ fn scoped_version(row: &AgentRow, text_sdk: bool) -> Option<&'static str> {
         return None;
     }
     let version = row.version.as_deref()?;
-    // Only the separately selected text worker was verified for this build.
-    // It does not establish terminal-login or ordinary ACP service support.
+    // On Apple silicon, only the separately selected text worker was verified.
     if text_sdk && cfg!(all(target_os = "macos", target_arch = "aarch64")) && version == "1.0.129" {
         return Some("1.0.129");
+    }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if version == "1.0.129"
+        && (text_sdk
+            || !command.extension()?.eq_ignore_ascii_case("exe")
+            || row
+                .handshake
+                .as_ref()?
+                .pointer("/agentInfo/version")?
+                .as_str()?
+                != version)
+    {
+        return None;
     }
     DECLARATION
         .versions
@@ -100,10 +112,19 @@ pub(super) fn verify(
     let package = root.join("node_modules").join(DECLARATION.package);
     let platform = root.join("node_modules").join(DECLARATION.platform_package);
     let loader = package.join(DECLARATION.loader);
-    if row.args[0] != loader.to_str()? {
+    exact_file(&loader)?;
+    let argument = loader.to_str()?;
+    // The managed root stays verbatim. Only accept the exact spelling the
+    // installer passes to Node, after rechecking both paths name the same file.
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let argument = if version == "1.0.129" {
+        crate::node_runtime::script_argument(&loader, None).ok()?
+    } else {
+        argument
+    };
+    if row.args[0] != argument {
         return None;
     }
-    exact_file(&loader)?;
     // These are the only closer package-search locations before the verified
     // root/node_modules export for this exact canonical scoped-package layout.
     for base in [&package, package.parent()?] {

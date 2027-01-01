@@ -2,7 +2,7 @@
 
 ## 当前结论
 
-**邀请内测 G1–G4 已进入[候选收尾](../plans/active/alpha-integration.md#首版收尾清单)，两个平台均未放行。** 2027-01-01 同步 [#259](https://github.com/KPGH-FJ/farfold/pull/259) 的首发名单，沿用 [#255](https://github.com/KPGH-FJ/farfold/pull/255) `d73548302`，按[现行验收](development-delivery.md#首版阻断条件)和[活动计划](../plans/agent-access.md#当前接续)分工。沿用 [#254](https://github.com/KPGH-FJ/farfold/pull/254) 的[接口](architecture.md#任务与执行接口)及[集成顺序](../plans/active/alpha-integration.md#当前执行位置)。[原型](specs/infra-journeys.md#ac-workbench-01)仅为模拟。[指定七家实证](evidence/2026-12-31-alpha/README.md#首发七家实证)的既有手选工作为 Mac 7/7、Windows 0/7。首次取得程序和外部历史带入等条件仍缺证。旧停止反例按原版本和接法保留。安装、真实请求及[历史限制](../AGENTS.md#当前有效的授权与限制)逐项核准。
+**邀请内测 G1–G4 已进入[候选收尾](../plans/active/alpha-integration.md#首版收尾清单)，两个平台均未放行。** 2027-01-01 同步 [#259](https://github.com/KPGH-FJ/farfold/pull/259) 的首发名单，沿用 [#255](https://github.com/KPGH-FJ/farfold/pull/255) `d73548302`，按[现行验收](development-delivery.md#首版阻断条件)和[活动计划](../plans/agent-access.md#当前接续)分工。沿用 [#254](https://github.com/KPGH-FJ/farfold/pull/254) 的[接口](architecture.md#任务与执行接口)及[集成顺序](../plans/active/alpha-integration.md#当前执行位置)。[原型](specs/infra-journeys.md#ac-workbench-01)仅为模拟。[指定七家实证](evidence/2026-12-31-alpha/README.md#首发七家实证)的既有手选工作为 Mac 7/7、Windows 1/7。[双端正式应用](evidence/2026-12-31-alpha/README.md#双端正式应用实测)仍缺完整接入和外部历史等证据。旧停止反例按原版本和接法保留。安装、真实请求及[历史限制](../AGENTS.md#当前有效的授权与限制)逐项核准。
 
 - [#209](https://github.com/KPGH-FJ/farfold/pull/209) `df8ffb0b0` 和 [#200](https://github.com/KPGH-FJ/farfold/pull/200) `02cf726bb` 均已合入。Mac 停止、恢复和服务选择与 Windows 目录、归档、提醒、服务列表等只覆盖各自样本。展示了服务不代表切换后续答生效，旧未知请求不补发。原任务和安装额度不重开。
 - [#250](https://github.com/KPGH-FJ/farfold/pull/250) `ae13dea6c`、[#251](https://github.com/KPGH-FJ/farfold/pull/251) `05f9958cb`、[#252](https://github.com/KPGH-FJ/farfold/pull/252) `e8a5ebd43`、[#253](https://github.com/KPGH-FJ/farfold/pull/253) `7fa66bcca` 已合入。沿用程序版本检查和现有 CI，工程通过和产品实测分别记录。
@@ -11,14 +11,14 @@
 
 ### NEW-30
 
-G1 逐平台核[首发 7 家](../PRODUCT.md#g1-首发名单)，包括 Claude Code、Codex、GitHub Copilot CLI、OpenCode、Cursor CLI、MiniMax Code 和 Goose。每端要求 7/7。[已实测候选](evidence/2026-12-31-alpha/README.md#首发七家实证) `6248e631d` 累计复核的已有程序手选工作路径为 Mac 7/7，Windows 0/7。Mac 的 Claude Code、Goose 和 OpenCode 有复核沿用，MiniMax Code 限[工具关闭的文字接法](evidence/2026-12-31-alpha/README.md#minimax-的文字接法)，GitHub Copilot CLI 限官方 SDK 文字接法。Codex 已核官方工作对话首答、停止与冷续。Cursor CLI 被拒绝的命令已在新版重开同一记录复核，结果未知，无重放和写入。[程序选择、历史预览及两款新程序](evidence/2026-12-31-alpha/README.md#接入与历史的受控补验)已有受控证据，仍缺正式安装、适用的首次带入和真实续答验证。Windows 已通过工程与临时机安装卸载，待普通桌面启动和逐家实测。[原 21 家观察](evidence/2026-12-31-alpha/README.md)含失败和未知，Qoder 不计入首发。[逐家入口](#接入路径)关联旧样本及缺口。先核平台、接法和[累计变化](development-delivery.md#变更影响与证据复用)，再分开报[真实原证、可沿用、需实测与完整通过](development-delivery.md#邀请内测的交付判断)。优先核旧停止反例。Gemini 与 Antigravity 登录授权暂缓，Codex 仅恢复 [NEW-24 已批范围](#arch-08)，Claude 需分清服务来源。[Codex 官方工作对话接法](architecture.md#接入认证和服务配置)已有 Mac 接法与 Windows x64 只读实现，后者仍缺实机验证。缺授权不试发，历史后置不豁免首发名单内的任何一家。
+G1 逐平台核[首发 7 家](../PRODUCT.md#g1-首发名单)，包括 Claude Code、Codex、GitHub Copilot CLI、OpenCode、Cursor CLI、MiniMax Code 和 Goose。每端要求 7/7。[已实测候选](evidence/2026-12-31-alpha/README.md#首发七家实证) `2689e1860` 累计复核的手选工作分项为 Mac 7/7，Windows 1/7。Mac 的 Claude Code、Goose 和 OpenCode 有复核沿用，MiniMax Code 限[工具关闭的文字接法](evidence/2026-12-31-alpha/README.md#minimax-的文字接法)，GitHub Copilot CLI 限官方 SDK 文字接法。Codex 已核官方工作对话首答、停止与冷续。Cursor CLI 被拒绝的命令已在新版重开同一记录复核，结果未知，无重放和写入。[程序选择、历史预览及两款新程序](evidence/2026-12-31-alpha/README.md#接入与历史的受控补验)已有受控证据。两端均已更新启动。Mac 四家新程序已完成真实工作，Windows OpenCode 已交付网页并冷续，另五家完成程序准备。Windows Copilot 内置登录受阻，两端 Goose 新程序未就绪，适用的外部历史首次带入和续答仍待核。[原 21 家观察](evidence/2026-12-31-alpha/README.md)含失败和未知，Qoder 不计入首发。[逐家入口](#接入路径)关联旧样本及缺口。先核平台、接法和[累计变化](development-delivery.md#变更影响与证据复用)，再分开报[真实原证、可沿用、需实测与完整通过](development-delivery.md#邀请内测的交付判断)。优先核旧停止反例。Gemini 与 Antigravity 登录授权暂缓，Codex 仅恢复 [NEW-24 已批范围](#arch-08)，Claude 需分清服务来源。[Codex 官方工作对话接法](architecture.md#接入认证和服务配置)已有 Mac 接法与 Windows x64 只读实现，后者仍缺实机验证。缺授权不试发，历史后置不豁免首发名单内的任何一家。
 <!-- /task-current -->
 
 <!-- task-current: NEW-31 -->
 
 ### NEW-31
 
-G2 [十个场景](#共用基础设施)有分项证据（含原正式首发、同家双工作和单侧停止），[Mac 旧版双任务](evidence/2026-11-15-cycle8-observation/README.md)有 OpenCode 与 Goose 的实际命令重叠。Mac 跨候选已有同家双任务、单侧前台停止、等待撤回、跨家重叠、网页操作与原对话冷续的证据。空闲后已有部分准备连接释放。跨家满额后带附件等待稿已撤回，正文与附件保留，未派发。两端独立首次安装仍未证。Windows 还缺正式桌面任务。先沿原要求核差异和反例，再列未覆盖观察。[两端首次使用说明](../INTERNAL-USE.md#邀请内测首次使用)需随包核实，旧开发者实装不能替独立安装。[同目标独立草稿](../src/runtime/sessions.draft-intent.test.ts)和[单次交接](../src/runtime/task_intent.test.ts)已在本地受控环境覆盖。Mac 正式版同目标两份草稿在重启后可分别恢复，附件保留。
+G2 [十个场景](#共用基础设施)有分项证据（含原正式首发、同家双工作和单侧停止），[Mac 旧版双任务](evidence/2026-11-15-cycle8-observation/README.md)有 OpenCode 与 Goose 的实际命令重叠。Mac 跨候选已有同家双任务、单侧前台停止、等待撤回、跨家重叠、网页操作与原对话冷续的证据。空闲后已有部分准备连接释放。跨家满额后带附件等待稿已撤回，正文与附件保留，未派发。两端独立首次安装仍未证。Windows 已核同家任务重叠、单侧停止和排队撤回，另一侧后来结果未知。跨家并行、审批及双成果待核。先沿原要求核差异和反例，再列未覆盖观察。[两端首次使用说明](../INTERNAL-USE.md#邀请内测首次使用)需随包核实，旧开发者实装不能替独立安装。[同目标独立草稿](../src/runtime/sessions.draft-intent.test.ts)和[单次交接](../src/runtime/task_intent.test.ts)已在本地受控环境覆盖。Mac 正式版同目标两份草稿在重启后可分别恢复，附件保留。
 <!-- /task-current -->
 
 <!-- task-current: NEW-32 -->
