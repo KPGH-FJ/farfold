@@ -475,6 +475,22 @@ async fn cursor_completion_is_inconclusive_only_on_the_owned_history_route() {
         *other.pointer_mut(path).unwrap() = value;
         assert_eq!(receive(&owner, &other), [other]);
     }
+    for purpose in [OpenPurpose::ImportPreview, OpenPurpose::SearchReadOnly] {
+        let opening = Operation::new();
+        let preview = Owner::loading(&ops, NATIVE, purpose, Some("preview"), &opening);
+        for input in [&step, &sparse] {
+            assert_eq!(receive(&preview, input), [input.clone(), hint.clone()]);
+        }
+        assert!(!preview.route_owner());
+        assert!(!preview.metadata_owner());
+        let no_token = Owner::loading(&ops, NATIVE, purpose, None, &opening);
+        assert_eq!(receive(&no_token, &step), std::slice::from_ref(&step));
+        let mut foreign = step.clone();
+        foreign["sessionId"] = json!("other");
+        assert_eq!(receive(&preview, &foreign), [foreign]);
+        opening.abandon();
+        assert_eq!(receive(&preview, &step), std::slice::from_ref(&step));
+    }
     row.source = "custom".into();
     ops.tool_outcome_source = ToolOutcomeSource::from_initialize(
         ToolLaunch::review(&row, &store, dir.path()).await,

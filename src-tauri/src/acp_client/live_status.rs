@@ -243,8 +243,8 @@ impl Owner {
             owner.opening = Some(operation.observer());
         } else if purpose.preview_name().is_some() && preview.is_some_and(|token| !token.is_empty())
         {
-            // This only owns replayable media. Preview loading never acquires
-            // the conversation metadata/live-status/fork predicates below.
+            // Owns replayable media and uncertain Cursor outcomes only. Never grants
+            // conversation metadata, live status or fork authority.
             owner.media_scope = Some((purpose, preview.map(str::to_owned)));
             owner.media_opening = Some(operation.observer());
         }
@@ -408,10 +408,13 @@ pub(crate) fn forward_update(
     events: &super::pump::SessionSink,
 ) -> bool {
     let media = tool_media(&params, owner);
+    let cursor_preview = owner.media_opening.is_some()
+        && matches!(owner.tool_outcome_source, ToolOutcomeSource::CursorReplay);
     let result = reported_tool_outcome(
-        owner
-            .tool_outcome_source
-            .for_update(owner.opening.is_some(), stopping_owned_tool),
+        owner.tool_outcome_source.for_update(
+            owner.opening.is_some() || cursor_preview,
+            stopping_owned_tool,
+        ),
         &params,
         &owner.session,
         &owner.connection,
@@ -422,9 +425,10 @@ pub(crate) fn forward_update(
     // offer. A raw annotation, replay or a retired sink has no such authority.
     let mut background = false;
     if let Some(result) = result
-        && owner.route_owner()
+        && (owner.route_owner() || (cursor_preview && owner.media_owner()))
     {
-        background = owner.opening.is_none()
+        background = !cursor_preview
+            && owner.opening.is_none()
             && owner.display_allowed.load(Ordering::SeqCst)
             && result["background"] == true;
         (events)(result);

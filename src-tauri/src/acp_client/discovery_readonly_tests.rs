@@ -53,6 +53,26 @@ async fn search_read_preview_token_cannot_commit_an_index_row() {
 async fn import_preview_token_still_commits_the_explicit_import() {
     let f = Fixture::new(true);
     let import = preview(&f, "only-import", OpenPurpose::ImportPreview).await;
+    for (cwd, id, token) in [
+        (f.cwd.join("other"), "history", "only-import"),
+        (f.cwd.clone(), "neighbor", "only-import"),
+        (f.cwd.clone(), "history", "other-preview"),
+    ] {
+        assert!(
+            commit_preview(
+                &f.manager,
+                &f.store,
+                f.agent.id.clone(),
+                cwd,
+                id.into(),
+                token.into(),
+                None
+            )
+            .await
+            .is_err()
+        );
+    }
+    assert!(f.store.list_sessions().unwrap().is_empty());
     let saved = commit_preview(
         &f.manager,
         &f.store,
@@ -66,6 +86,62 @@ async fn import_preview_token_still_commits_the_explicit_import() {
     .unwrap();
     assert_eq!(saved.native_session_id.as_deref(), Some("history"));
     assert_eq!(f.store.list_sessions().unwrap().len(), 1);
+}
+
+async fn changed_preview_cannot_be_imported(change: impl FnOnce(&Fixture)) {
+    let f = Fixture::new(true);
+    let import = preview(&f, "original", OpenPurpose::ImportPreview).await;
+    change(&f);
+    let saved = commit_preview(
+        &f.manager,
+        &f.store,
+        f.agent.id.clone(),
+        f.cwd.clone(),
+        "history".into(),
+        import.preview_token,
+        None,
+    )
+    .await;
+    assert!(
+        saved.is_err(),
+        "changed source must invalidate the original preview"
+    );
+    assert!(f.store.list_sessions().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn import_preview_rejects_changed_program() {
+    changed_preview_cannot_be_imported(|f| {
+        let mut replacement = f.agent.clone();
+        replacement.args.push("other".into());
+        f.store.replace_agent_launch(&replacement).unwrap();
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn import_preview_rejects_changed_account() {
+    use crate::acp_client::account_status::{AccountIdentity, AccountKind};
+    changed_preview_cannot_be_imported(|f| {
+        let owner = f
+            .manager
+            .session_connection(&f.agent.id, &f.cwd, "history")
+            .unwrap();
+        *owner.account.lock().unwrap() = Some(AccountIdentity::kind(AccountKind::Account));
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn import_preview_rejects_changed_credentials() {
+    changed_preview_cannot_be_imported(|f| {
+        f.store.set_setting(crate::credentials::SETTING, &json!([{
+            "id":"new","label":"test","provider":"example","endpoint":"https://example.test",
+            "apiType":"chat-completions","models":["model"],"secretRef":"synthetic",
+            "retired":[], "grants":[{"agentId":f.agent.id,"envName":"EXAMPLE","overrideExisting":false}],
+            "deleting":false
+        }])).unwrap();
+    }).await;
 }
 
 #[tokio::test]

@@ -692,6 +692,7 @@ pub(crate) async fn open_session_on_connection(
                 connection_id: ops.connection_id.clone(),
                 purpose,
                 preview_token,
+                import_context: None,
                 // A loaded conversation can resolve to a persisted location
                 // different from cwd. The rules response has no location echo.
                 permission_rules_scope_verified: !resumed

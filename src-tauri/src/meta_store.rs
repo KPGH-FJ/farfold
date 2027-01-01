@@ -425,6 +425,7 @@ impl MetaStore {
     /// Explicitly admit successfully loaded Agent history. The Agent's native
     /// id is deduplicated atomically, even when later listings change its cwd.
     /// A restored model report is deliberately not saved as an original choice.
+    #[cfg(test)]
     pub(crate) fn import_session(
         &self,
         agent_id: &str,
@@ -432,10 +433,32 @@ impl MetaStore {
         native_session_id: &str,
         title: Option<&str>,
     ) -> Result<SessionRow, String> {
+        self.import_session_checked(agent_id, cwd, native_session_id, title, |_, _, _| Ok(()))
+    }
+
+    /// No source edit may slip between the final preview check and admission.
+    pub(crate) fn import_session_checked(
+        &self,
+        agent_id: &str,
+        cwd: &str,
+        native_session_id: &str,
+        title: Option<&str>,
+        check: impl FnOnce(
+            Option<AgentRow>,
+            Option<serde_json::Value>,
+            Option<serde_json::Value>,
+        ) -> Result<(), String>,
+    ) -> Result<SessionRow, String> {
         let mut connection = self.lock()?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|_| "未能加入对话，请重试")?;
+        let (agent, sdk) = settings::resource_agent(&transaction, agent_id)?;
+        check(
+            agent,
+            sdk,
+            settings::setting(&transaction, crate::credentials::SETTING)?,
+        )?;
         let existing = {
             let mut statement = transaction.prepare(
                 "SELECT id, agent_id, cwd, native_session_id, title, config_options, pinned, archived, created_at, updated_at

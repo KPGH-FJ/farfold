@@ -175,6 +175,7 @@ pub(crate) struct SessionEntry {
     connection_id: String,
     pub(crate) purpose: super::open_purpose::OpenPurpose,
     pub(crate) preview_token: Option<String>,
+    pub(super) import_context: Option<String>,
     pub(crate) permission_rules_scope_verified: bool,
     /// Parameters accepted by this client's successful new/load, not Agent permissions.
     pub(crate) workspace: Option<Vec<std::path::PathBuf>>,

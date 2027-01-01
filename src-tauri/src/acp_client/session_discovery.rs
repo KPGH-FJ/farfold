@@ -14,7 +14,9 @@ use serde_json::Value;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, Manager, Window};
 
-use super::manager::{AcpManager, require_agent_row, validate_cwd_async};
+use super::manager::{
+    AcpManager, ManagedConnection, STATE_READY, require_agent_row, validate_cwd_async,
+};
 use super::open_purpose::OpenPurpose;
 use super::session_index::iso8601_millis;
 use crate::meta_store::{AgentRow, HistoryAssociation, MetaStore, SessionRow};
@@ -24,6 +26,50 @@ use crate::meta_store::{AgentRow, HistoryAssociation, MetaStore, SessionRow};
 mod qoder_locations;
 
 static NEXT_PREVIEW: AtomicU64 = AtomicU64::new(1);
+const SOURCE_CHANGED: &str = "接入、账号或文件夹已变化，请重新查找对话。";
+
+// Keep a local comparison only on the open preview. Neither account data nor
+// credential metadata goes into the index, the IPC token or a second ledger.
+fn import_settings(row: &AgentRow, sdk: Option<Value>, credentials: Option<Value>) -> String {
+    crate::credentials::digest(&(
+        &row.id,
+        &row.source,
+        &row.command,
+        &row.args,
+        &row.env,
+        &row.version,
+        row.created_at,
+        sdk,
+        credentials,
+    ))
+}
+
+fn import_context(owner: &ManagedConnection, settings: &str) -> Result<String, String> {
+    let account = owner.account.lock().map_err(|_| SOURCE_CHANGED)?;
+    Ok(crate::credentials::digest(&(
+        settings,
+        &owner.connection_id,
+        &*account,
+        owner.service.as_ref().map(|service| &service.revision),
+    )))
+}
+
+async fn preview_settings(store: &MetaStore, row: &AgentRow) -> Result<String, String> {
+    let expected = row.clone();
+    store
+        .run(move |store| {
+            store.with_resource_settings(Some(&expected.id), |agent, sdk, credentials, _| {
+                let row = agent.ok_or(SOURCE_CHANGED)?;
+                if !super::cold_history_open::same_launch(&expected, &row)
+                    || row.version != expected.version
+                {
+                    return Err(SOURCE_CHANGED.into());
+                }
+                Ok((import_settings(&row, sdk, credentials), None))
+            })
+        })
+        .await
+}
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -196,6 +242,11 @@ pub(super) async fn open_preview(
     if purpose.preview_name().is_none() {
         return Err("读取对话的用途无法确认，本次尚未开始".into());
     }
+    let settings = if purpose == OpenPurpose::ImportPreview {
+        Some(preview_settings(store, row).await?)
+    } else {
+        None
+    };
     let channel = channel.into();
     let delivery_failed = Arc::new(AtomicBool::new(false));
     let failed = delivery_failed.clone();
@@ -230,7 +281,16 @@ pub(super) async fn open_preview(
             .unwrap_or_default()
     };
     let failed = delivery_failed.load(Ordering::SeqCst) || connection.is_err();
-    let source = connection.ok().and_then(|connection| connection.service);
+    let connection = connection.ok();
+    // Capture the original owner before the completion callback can change it.
+    let context = connection
+        .as_ref()
+        .zip(settings.as_deref())
+        .map(|(owner, settings)| import_context(owner, settings))
+        .transpose()?;
+    let source = connection
+        .as_ref()
+        .and_then(|connection| connection.service.as_ref());
     let preview = ImportPreview {
         preview_token: token.clone(),
         purpose: opened.purpose.preview_name().ok_or("无法确认读取状态")?,
@@ -244,10 +304,10 @@ pub(super) async fn open_preview(
             workspace_access: None, // A preview is not an executable session owner.
             session_operations,
             connection_id: opened.connection_id,
-            service: source.as_ref().map(|source| source.identity.clone()),
+            service: source.map(|source| source.identity.clone()),
             service_model_value: None,
             service_binding: None,
-            service_context: source.map(|source| source.revision),
+            service_context: source.map(|source| source.revision.clone()),
             native_session_id: opened.session_id,
             cwd: cwd.to_string_lossy().into_owned(),
             config_options: opened.config_options.unwrap_or(Value::Null),
@@ -279,6 +339,20 @@ pub(super) async fn open_preview(
             }))
             .is_ok()
     {
+        // A cleanup-only receipt from a failed delivery must never authorize an import.
+        if let Some(context) = context {
+            let owner = connection.as_ref().ok_or(SOURCE_CHANGED)?;
+            let mut routes = owner.sessions.lock().map_err(|_| SOURCE_CHANGED)?;
+            let entry = routes
+                .get_mut(&preview.session.native_session_id)
+                .filter(|entry| {
+                    entry.connection_is(&preview.session.connection_id)
+                        && entry.purpose == purpose
+                        && entry.preview_token.as_deref() == Some(&token)
+                })
+                .ok_or(SOURCE_CHANGED)?;
+            entry.import_context = Some(context);
+        }
         return Ok(preview);
     }
     if discard_unpublished_preview(
@@ -535,11 +609,12 @@ pub async fn session_import_commit(
     app: AppHandle,
     agent_id: String,
     cwd: String,
+    requested_cwd: String,
     session_id: String,
     preview_token: String,
     title: Option<String>,
 ) -> Result<SessionRow, String> {
-    let cwd = validate_cwd_async(&cwd).await?;
+    let cwd = import_directory(&cwd, &requested_cwd).await?;
     let manager = app.state::<AcpManager>();
     commit_preview(
         &manager,
@@ -553,6 +628,14 @@ pub async fn session_import_commit(
     .await
 }
 
+async fn import_directory(canonical: &str, requested: &str) -> Result<PathBuf, String> {
+    let checked = validate_cwd_async(requested).await?;
+    if !Path::new(requested).is_absolute() || checked != Path::new(canonical) {
+        return Err(SOURCE_CHANGED.into());
+    }
+    Ok(checked)
+}
+
 pub(super) async fn commit_preview(
     manager: &AcpManager,
     store: &MetaStore,
@@ -562,29 +645,38 @@ pub(super) async fn commit_preview(
     preview_token: String,
     title: Option<String>,
 ) -> Result<SessionRow, String> {
-    let _opening = manager
+    let opening = manager
         .opening_sessions
         .reserve(&agent_id, &cwd, &session_id)?;
     let connection = manager.session_connection(&agent_id, &cwd, &session_id)?;
-    if connection
-        .sessions
-        .lock()
-        .map_err(|_| "无法读取对话状态")?
-        .get(&session_id)
-        .is_none_or(|entry| {
-            entry.preview_token.as_deref() != Some(preview_token.as_str())
-                || entry.purpose != OpenPurpose::ImportPreview
-        })
-    {
-        return Err("此预览已结束，请重新打开后再加入".into());
-    }
     store
         .run(move |store| {
-            store.import_session(
+            let _opening = opening;
+            store.import_session_checked(
                 &agent_id,
                 &cwd.to_string_lossy(),
                 &session_id,
                 title.as_deref(),
+                |agent, sdk, credentials| {
+                    let row = agent.ok_or(SOURCE_CHANGED)?;
+                    let settings = import_settings(&row, sdk, credentials);
+                    let context = import_context(&connection, &settings)?;
+                    let routes = connection.sessions.lock().map_err(|_| "无法读取对话状态")?;
+                    let entry = routes
+                        .get(&session_id)
+                        .filter(|entry| {
+                            entry.connection_is(&connection.connection_id)
+                                && entry.preview_token.as_deref() == Some(preview_token.as_str())
+                                && entry.purpose == OpenPurpose::ImportPreview
+                                && connection.state.load(Ordering::SeqCst) == STATE_READY
+                                && !entry.control.is_closed()
+                        })
+                        .ok_or("此预览已结束，请重新打开后再加入")?;
+                    if entry.import_context.as_ref() != Some(&context) {
+                        return Err(SOURCE_CHANGED.into());
+                    }
+                    Ok(())
+                },
             )
         })
         .await
@@ -594,6 +686,37 @@ pub(super) async fn commit_preview(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[tokio::test]
+    async fn commit_checks_the_original_directory_again() {
+        let dir = tempfile::tempdir().unwrap();
+        let original = dir.path().join("work");
+        std::fs::create_dir(&original).unwrap();
+        let alias = original.join("..").join("work");
+        let canonical = original.canonicalize().unwrap();
+        let saved = canonical.to_string_lossy();
+        assert_eq!(
+            import_directory(&saved, &alias.to_string_lossy())
+                .await
+                .unwrap(),
+            canonical
+        );
+        assert!(
+            import_directory(&saved, &dir.path().to_string_lossy())
+                .await
+                .is_err()
+        );
+        #[cfg(unix)]
+        {
+            let link = dir.path().join("selected");
+            std::os::unix::fs::symlink(&original, &link).unwrap();
+            let selected = link.to_string_lossy();
+            assert!(import_directory(&saved, &selected).await.is_ok());
+            std::fs::remove_file(&link).unwrap();
+            std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+            assert!(import_directory(&saved, &selected).await.is_err());
+        }
+    }
 
     #[test]
     fn listed_and_imported_same_id_uses_its_exact_saved_folder() {
