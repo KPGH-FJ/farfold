@@ -1,17 +1,9 @@
 import { statSync, statfsSync } from "node:fs";
 import { join } from "node:path";
-
-// tsc -b compiles these imports even when the desktop build skips Vitest.
-const fixtures = [
-  "attachment-archive/backend/actual-wire.json",
-  "attachment-archive/backend/canonical-wire.json",
-  "claude-history/backend/actual-wire.json",
-  "history-search/backend/actual-wire.json",
-  "history-search/backend/final-wire.json",
-].map((file) => `docs/evidence/2026-10-09-capability-hardening/${file}`);
+import { frontendBuildFixtures } from "./delivery-scope.mjs";
 
 export function checkBuildFixtures(root) {
-  const missing = fixtures.filter(
+  const missing = frontendBuildFixtures.filter(
     (file) => !statSync(join(root, file), { throwIfNoEntry: false })?.isFile(),
   );
   if (missing.length)
