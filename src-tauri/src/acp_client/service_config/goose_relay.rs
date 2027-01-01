@@ -313,6 +313,18 @@ async fn inference(
     issued: Arc<access::Issued>,
     caller: Option<Caller>,
 ) -> Response<RelayBody> {
+    if let Some(owner) = route.caller.get()
+        && one_header(
+            request.headers(),
+            HeaderName::from_static(super::opencode::foreground::HEADER),
+        )
+        .is_none_or(|value| value.as_bytes() != owner.foreground.marker().as_bytes())
+    {
+        return error(
+            StatusCode::BAD_REQUEST,
+            "未确认命令能在前台运行，已停止本次请求",
+        );
+    }
     if !has_mime(request.headers(), "application/json") {
         return error(StatusCode::BAD_REQUEST, "模型请求格式无效");
     }

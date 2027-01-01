@@ -20,6 +20,15 @@
 - **停止反例。** OpenCode 的后台命令在停止回复后仍继续运行并写入，界面保留未知。前台停止成功不能覆盖此例。未重发。按[安全要求](../../development-delivery.md#官方能力缺失时)暂停受影响的操作。
 - **手选误拦。** Qoder 的一份独立新稿因“请用 Bash 工具”被识别为指定执行者，保稿且未送到外部。因而未能观察本次停止或跨家满额撤回。[定向对照](../../../src-tauri/src/compute/routing/tests/limit_tokens.rs)检查工具能力、指定对象与权限边界，须在修复后的候选上核原行为。
 
+## 首个候选后的定向修复
+
+以下是 2027-01-01 的本地工程及隔离结果，尚未用于上述安装。原反例保留。
+
+- **工具指令。** 同一合成输入在修前误拦，修后识别为需要工具。指定执行者、禁止工具、外发限制、费用上限和同名 Agent 仍生效。独审发现同一句的后置选择可能丢失，已补[执行者和计费项目对照](../../../src-tauri/src/compute/routing/tests/limit_tokens.rs)。手选和续做排除不符组合，自动不改投另一家。
+- **OpenCode 指定服务。** [执行前检查](../../../src-tauri/src/acp_client/service_config/opencode/foreground.mjs)沿用[官方工具接口](https://github.com/anomalyco/opencode/blob/v2.2.7/packages/plugin/src/promise/adapter.ts#L685-L690)，注册后才为本次本机地址加核对标记。[单连接检查](../../../src-tauri/src/acp_client/service_config/goose_relay/tests/requester.rs)保留原凭据、进程和本轮许可检查。缺标记或旧标记均未送到合成上游，标记不随有效请求转发。
+- **Mac 隔离实测。** 原 OpenCode 2.2.7 使用空白目录和仅本机可达的合成服务。预先允许工具时同一后台写入原先落盘，加入保护后在执行前失败且未落盘。普通前台仍可写入。另一前台命令实际开始后取消，连接保持到超过原工时，未出现迟写。缺插件时合成服务收不到有效标记。没有使用真实服务、正式数据或新安装。
+- **未覆盖范围。** [新版前台超时可能转入后台](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/core/src/tool/plugin/shell.ts#L680-L701)。[合成事件](../../../scripts/opencode-foreground.test.mjs)核此类调用保守拒绝，不能代证 Windows 实机可用。原有账号接法、其他工具与任意脚本自行创建的外部工作不据此判定安全。两端仍须核同一获准接法的正式操作。
+
 ## 核过的范围
 
 - [原 21 家、8 大项、168 格](../2026-11-15-cycle12-continuation/acceptance-roster.json)未改。核 180 份不同的仓库内引用文件与对应 Git 对象一致，包括证据索引和规则文件。受限端只定位的文件不据此当作已读原件。查旧细项用 `corepack pnpm acceptance:index --agent opencode --standard S7`，换成对应 ID 即可。

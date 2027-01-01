@@ -12,10 +12,12 @@ use std::{
 const SAMPLE: &str = r#"
 import http.client,json,os,sys,subprocess
 data=json.loads(sys.stdin.readline())
-def post():
+def post(proof="current"):
  conn=http.client.HTTPConnection('127.0.0.1',data['port'],timeout=10)
- conn.request('POST','/v1/chat/completions',json.dumps(data['body']),
-    {'Content-Type':'application/json','Authorization':'Bearer '+data['token']})
+ headers={'Content-Type':'application/json','Authorization':'Bearer '+data['token']}
+ if proof!='missing':
+  headers['x-farfold-foreground']=data['proof'] if proof=='current' else 'stale'
+ conn.request('POST','/v1/chat/completions',json.dumps(data['body']),headers)
  r=conn.getresponse()
  r.read()
  conn.close()
@@ -40,6 +42,8 @@ for line in sys.stdin:
  if line.strip()=='next':
   data['body']['model']='second-model'
   post()
+ elif line.strip() in ('missing','stale'):
+  post(line.strip())
  elif line.strip()=='child':
   subprocess.run([sys.executable,'-I',__file__,'other'],input=json.dumps(data),text=True,check=True,timeout=10)
  else:
@@ -58,6 +62,7 @@ async fn exact_owning_socket_required_even_with_the_token_and_the_same_executabl
     let (upstream,mut received,worker)=mocked_upstream(|request|{
         assert_eq!(request.headers[AUTHORIZATION],format!("Bearer {KEY}"));
         assert_eq!(request.path,"/selected/chat/completions");
+        assert!(!request.headers.contains_key("x-farfold-foreground"));
         let body: Value=serde_json::from_slice(&request.body).unwrap();
         assert_eq!(body["messages"][0]["content"],"synthetic prompt");
         json_response(StatusCode::OK, json!({"model":body["model"],"choices":[{"message":{"content":"reply"},"finish_reason":"stop"}]}))
@@ -110,7 +115,7 @@ async fn exact_owning_socket_required_even_with_the_token_and_the_same_executabl
     writeln!(
         input,
         "{}",
-        json!({"port":relay.port(),"token":relay.token(),"body":prompt(MODEL,false)})
+        json!({"port":relay.port(),"token":relay.token(),"proof":owner.foreground.marker(),"body":prompt(MODEL,false)})
     )
     .unwrap();
     assert_eq!(output.next().unwrap().unwrap(), "ready");
@@ -146,6 +151,10 @@ async fn exact_owning_socket_required_even_with_the_token_and_the_same_executabl
     );
     assert_eq!(ask("parent"), 403);
     assert_eq!(ask("child"), 403);
+    // A registered worker with the correct token must still demonstrate
+    // that its guard was installed for this connection and this request.
+    assert_eq!(ask("missing"), 400);
+    assert_eq!(ask("stale"), 400);
     assert!(received.try_recv().is_err());
     assert_eq!(ask("worker"), 200);
     assert_eq!(

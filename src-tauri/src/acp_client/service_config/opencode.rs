@@ -6,6 +6,8 @@ use std::collections::BTreeSet;
 
 use super::{Map, ServiceSnapshot, Value, json};
 
+pub(in crate::acp_client) mod foreground;
+
 pub(in crate::acp_client) const UNAVAILABLE: &str = "该服务暂时无法安全连接 OpenCode，原配置已保留";
 const NATIVE_ONLY: &str =
     "请在程序管理中选择可直接启动的 OpenCode 版本，再使用指定 API。原有设置和对话已保留";
@@ -218,6 +220,7 @@ pub(super) fn prepare(
     service: &ServiceSnapshot,
     id: &str,
     provider: Value,
+    guard: Value,
 ) -> Result<(), String> {
     if service.models.iter().any(|model| !safe_identifier(model))
         || substitution(&service.endpoint)
@@ -245,7 +248,13 @@ pub(super) fn prepare(
         return Err(CONFLICT.into());
     }
     restrict(settings, id)?;
+    // Only the exact entry generated for this same connection is idempotent.
+    let plugins = list(settings, "plugins")?;
+    if plugins.last() == Some(&guard) {
+        plugins.pop();
+    }
     disable_background(settings)?;
+    list(settings, "plugins")?.push(guard);
     object(settings, "provider")?.insert(id.into(), provider);
     Ok(())
 }

@@ -1,6 +1,7 @@
 //! The single caller for a selected OpenCode service is fixed between
 //! initialize and the first session. A bearer token alone never identifies it.
 //! Process and socket observations are local to this connection and never saved.
+use super::super::opencode::foreground::Foreground;
 use super::Relay;
 use crate::acp_client::{handshake::Handshake, process::ProcessControl};
 use std::{
@@ -17,8 +18,11 @@ use crate::windows_process::service_peer::Worker;
 #[cfg(target_os = "macos")]
 use macos::Worker;
 
-#[derive(Default, Clone)]
-pub(in crate::acp_client) struct Owner(Arc<OnceLock<Worker>>);
+#[derive(Clone)]
+pub(in crate::acp_client) struct Owner {
+    worker: Arc<OnceLock<Worker>>,
+    pub(in crate::acp_client) foreground: Arc<Foreground>,
+}
 
 pub(super) type Scope = Arc<OnceLock<Owner>>;
 
@@ -29,7 +33,17 @@ impl Relay {
         relay: Option<&Self>,
     ) -> Result<Owner, &'static str> {
         let relay = relay.ok_or(super::super::opencode::UNAVAILABLE)?;
-        Ok(relay.caller.get_or_init(Owner::default).clone())
+        if let Some(owner) = relay.caller.get() {
+            return Ok(owner.clone());
+        }
+        let foreground = Arc::new(Foreground::new()?);
+        Ok(relay
+            .caller
+            .get_or_init(|| Owner {
+                worker: Arc::default(),
+                foreground,
+            })
+            .clone())
     }
 }
 
@@ -67,7 +81,7 @@ impl Owner {
         else {
             return false;
         };
-        self.0.set(worker).is_ok()
+        self.worker.set(worker).is_ok()
     }
 }
 
@@ -103,13 +117,13 @@ impl Caller {
         let Some(owner) = scope.get() else {
             return caller.is_none();
         };
-        let Some(caller) = caller.filter(|c| Arc::ptr_eq(&owner.0, &c.owner.0)) else {
+        let Some(caller) = caller.filter(|c| Arc::ptr_eq(&owner.worker, &c.owner.worker)) else {
             return false;
         };
         let this = caller.clone();
         let check = tokio::task::spawn_blocking(move || {
             this.owner
-                .0
+                .worker
                 .get()
                 .is_some_and(|worker| worker.owns(&this.accepted))
         });

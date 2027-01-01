@@ -28,7 +28,13 @@ fn opencode_private_connections_bound_user_and_background_choices() {
     assert_eq!(merged["enabled_providers"], json!([id]));
     assert_eq!(merged["disabled_providers"], json!(["elsewhere"]));
     assert_eq!(merged["permission"]["edit"], "ask");
-    assert_eq!(merged["plugins"], json!(["-extra", "-opencode.warming"]));
+    assert_eq!(
+        merged["plugins"],
+        json!(["-extra", "-opencode.warming", {
+            "package": local().2,
+            "options": {"proof":"ff-foreground-example","url":format!("{}/chat/completions",LOCAL.0),"providerID":id}
+        }])
+    );
     for field in ["warming", "automations"] {
         assert_eq!(merged[field], false, "{field}");
     }
@@ -149,14 +155,21 @@ fn local_credentials_do_not_cross_inherited_proxies_or_shadow_existing_keys() {
         &selected,
         &inherited,
         EnvNames::CaseSensitive,
-        Some(LOCAL),
+        Some(local()),
     )
     .unwrap();
     let env: HashMap<_, _> = config.env_overrides.into_iter().collect();
     assert_eq!(env["no_proxy"], "example.test,127.0.0.1");
     assert_eq!(env["NO_PROXY"], "sample.test,127.0.0.1");
     assert!(
-        compile_with_names(&row, &selected, &inherited, EnvNames::Windows, Some(LOCAL)).is_err()
+        compile_with_names(
+            &row,
+            &selected,
+            &inherited,
+            EnvNames::Windows,
+            Some(local())
+        )
+        .is_err()
     );
     inherited.clear();
     inherited.insert(

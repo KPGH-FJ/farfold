@@ -222,7 +222,13 @@ pub(super) fn compile_opencode(
         selected,
         inherited,
         crate::shell_env::EnvNames::current(),
-        Some((relay.base_url(), relay.token())),
+        Some((
+            relay.base_url(),
+            relay.token(),
+            goose_relay::Relay::require_opencode(Some(relay))?
+                .foreground
+                .directory(),
+        )),
     )
 }
 
@@ -231,7 +237,7 @@ fn compile_with_names(
     service: &ServiceSnapshot,
     inherited: &HashMap<String, String>,
     names: crate::shell_env::EnvNames,
-    local: Option<(&str, &str)>,
+    local: Option<(&str, &str, &std::path::Path)>,
 ) -> Result<LaunchConfig, String> {
     let supported = capability(agent);
     if !supported.api_types.contains(&service.api_type.as_str()) {
@@ -276,7 +282,7 @@ fn compile_with_names(
     if catalog_id(agent) != Some("opencode") {
         return Err("此接入尚未提供 API 配置方式，可继续使用已有设置".into());
     }
-    let (base, credential) = local.ok_or(opencode::UNAVAILABLE)?;
+    let (base, credential, directory) = local.ok_or(opencode::UNAVAILABLE)?;
     opencode::check_inheritance(&service.secret, inherited)?;
     if names.get(inherited, &env_name)?.is_some() {
         return Err("所选 API 的密钥与已有环境设置冲突，请检查后重试".into());
@@ -285,7 +291,9 @@ fn compile_with_names(
     let inline_name = "OPENCODE_CONFIG_CONTENT";
     let mut config = inline_config(inherited, inline_name, names)?;
     let provider = opencode_provider(service, &env_name, base)?;
-    opencode::prepare(&mut config, service, &provider_id, provider)?;
+    let guard =
+        opencode::foreground::registration(directory, &provider_id, base, &service.api_type)?;
+    opencode::prepare(&mut config, service, &provider_id, provider, guard)?;
     let model_id = format!("{provider_id}/{}", service.identity.model);
     config.insert("model".into(), json!(model_id));
     let encoded = serde_json::to_string(&config).map_err(|_| "无法准备 API 配置")?;
@@ -380,6 +388,13 @@ mod tests {
     use crate::credentials::ServiceIdentity;
 
     const LOCAL: (&str, &str) = ("http://127.0.0.1:31876/v1", "temporary-connection");
+    fn local() -> (&'static str, &'static str, &'static std::path::Path) {
+        (
+            LOCAL.0,
+            LOCAL.1,
+            std::path::Path::new("/fixture/ff-foreground-example"),
+        )
+    }
     fn local_config(
         row: &AgentRow,
         service: &ServiceSnapshot,
@@ -390,7 +405,7 @@ mod tests {
             service,
             env,
             crate::shell_env::EnvNames::current(),
-            Some(LOCAL),
+            Some(local()),
         )
     }
 
@@ -448,7 +463,7 @@ mod tests {
             json!({"model_reasoning_effort":"high", "other":{"keep":true}}).to_string(),
         )]);
         let launch =
-            compile_with_names(&agent(id), &selected, &inherited, names, Some(LOCAL)).unwrap();
+            compile_with_names(&agent(id), &selected, &inherited, names, Some(local())).unwrap();
         let key_name = launch
             .env_overrides
             .iter()
@@ -464,14 +479,17 @@ mod tests {
         assert_eq!(settings["other"]["keep"], true);
         assert_eq!(merged[&key_name], LOCAL.1);
         assert!(
-            compile_with_names(&agent("codex"), &selected, &inherited, names, Some(LOCAL)).is_err()
+            compile_with_names(&agent("codex"), &selected, &inherited, names, Some(local()))
+                .is_err()
         );
         let mut conflict = inherited;
         conflict.insert(
             key_name.to_ascii_lowercase(),
             "synthetic-other-account".into(),
         );
-        assert!(compile_with_names(&agent(id), &selected, &conflict, names, Some(LOCAL)).is_err());
+        assert!(
+            compile_with_names(&agent(id), &selected, &conflict, names, Some(local())).is_err()
+        );
     }
 
     #[test]

@@ -63,7 +63,14 @@ def relay_reply(text):
  else: request["input"]=text
  path="/v1/chat/completions" if chat else "/v1/responses"
  client=http.client.HTTPConnection(url.hostname,url.port,timeout=10)
- client.request("POST",path,json.dumps(request),{"Content-Type":"application/json","Authorization":"Bearer "+auth})
+ # Simulate the packaged hook after checking the selected local target.
+ plugin=local["plugins"][-1]
+ folder=Path(plugin["package"])
+ assert (folder/"server.js").is_file() and plugin["options"]["providerID"]==provider
+ assert plugin["options"]["url"]=="http://"+url.netloc+path
+ assert plugin["options"]["proof"]==folder.name
+ client.request("POST",path,json.dumps(request),{"Content-Type":"application/json","Authorization":"Bearer "+auth,
+    "x-farfold-foreground":plugin["options"]["proof"]})
  response=client.getresponse()
  assert response.status==200,response.status
  data=json.load(response)
