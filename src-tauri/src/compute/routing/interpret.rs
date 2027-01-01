@@ -372,7 +372,16 @@ fn clauses(text: &str) -> Vec<Range<usize>> {
         {
             continue;
         }
-        if i > start && limits::embedded_exclusion(before, rest) {
+        // A leading tool name consumes the initial “用”. Read a later
+        // selector independently, just as we would after a comma.
+        let tool_qualifier = (rest.starts_with(['只', '仅', '由', '让', '@'])
+            || rest.starts_with("限用")
+            || rest.starts_with("指定")
+            || rest.starts_with("使用")
+            || before.ends_with(['且', '并']))
+            && !limits::negates_assignment(before)
+            && requests_bash_tool(before.trim_start());
+        if i > start && (limits::embedded_exclusion(before, rest) || tool_qualifier) {
             spans.push(start..i);
             start = i;
             continue;

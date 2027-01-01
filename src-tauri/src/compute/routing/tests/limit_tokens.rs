@@ -116,3 +116,27 @@ fn bash_tool_does_not_name_an_executor_or_relax_binding_limits() {
     s.aliases.push(Alias::Agent("Bash".into(), "B".into()));
     assert!(!allows(&s, command, &[], &p));
 }
+
+#[test]
+fn a_bash_tool_request_does_not_override_an_assignment_in_the_same_clause() {
+    let mut s = snapshot();
+    s.paths[0].methods[0].capabilities.push(Tools);
+    for (constraint, wanted) in [("只由 B 执行", "BX"), ("只能使用计费项目 Y", "AY")] {
+        let q = format!("请用 Bash 工具运行检查且{constraint}");
+        assert!(!allows(&s, &q, &[], &s.paths[0]), "{q}");
+        let separated = format!("请用 Bash 工具运行检查，{constraint}");
+        assert_eq!(run(&s, &q, &[]), run(&s, &separated, &[]), "{q}");
+        let mut eligible = s.clone();
+        let p = eligible
+            .paths
+            .iter_mut()
+            .find(|p| p.path_ref == wanted)
+            .unwrap();
+        p.methods[0].capabilities.push(Tools);
+        let expected = match wanted {
+            "BX" => ExistingFlow(Target::Manual("BX".into())),
+            _ => plan(&eligible, wanted),
+        };
+        assert_eq!(run(&eligible, &q, &[]), expected, "{q}");
+    }
+}
