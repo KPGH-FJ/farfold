@@ -51,7 +51,7 @@ const next = {
   inspect: "查原件",
   "in-flight": "原执行者在办",
   "product-first": "产品优先",
-  "check-main": "已合入，原主责复验主线后交回",
+  "check-main": "原主责核对合入方式并复验主线",
 };
 function hint(row) {
   const reasons = [];
