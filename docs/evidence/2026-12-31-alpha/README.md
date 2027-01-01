@@ -2,6 +2,16 @@
 
 ## 首发七家实证
 
+### 已有程序的手选工作
+
+2027-01-01，草稿 [#256](https://github.com/KPGH-FJ/farfold/pull/256) 的 `6248e631d` 和以 `ff392b7f7` 为主线的合并预览 `ef1152c9f` 同树。[双端工程](https://github.com/KPGH-FJ/farfold/actions/runs/53123514136/attempts/1)与[自动 Mac 构建报告](https://github.com/KPGH-FJ/farfold/actions/runs/53123514148/attempts/1)通过。Mac 使用同树、另行核对的本机包。更新、启动和冷开已验，原索引、未发内容、附件和未知结果保留。[Windows 临时机](https://github.com/KPGH-FJ/farfold/actions/runs/53127238109/attempts/1)安装、受控卸载和合成数据保留通过。核过两份制品与主程序，未覆盖普通桌面启动、原位更新和真实任务。
+
+- **Mac 既有程序手选工作 7/7，Windows 0/7。** 原六家的手选工作按累计差异复核沿用。Cursor CLI 2026.11.13 重开下述原拒绝记录一次，结果未知，无自动执行和写入。独立复核通过。仅说明同版本、同配置的正式重开。首次带入前的预览仍须单列。
+- **Mac OpenCode 2.2.7。** 原服务与默认思考设置。受限新稿在本机拦住，清空和编辑时旧未发提示仍在，保留该项失败。另起的新稿及原号冷开追问各派发一次，回答按要求只改时间且保留其余事实，已发送对话未误报。前稿仅在编辑框，未覆盖已入队稿的撤回。
+- **放行仍受阻。** 按[已有 Agent 接入与工作延续](../../specs/infra-journeys.md#ac-alpha-02)另核程序取得、重新选择、历史身份与首次带入。两端均缺独立首次安装，缺三组费用归属明确的真实组合和自动派发。仅复用已证的工作路径。
+
+### 上一候选与累计依据
+
 2027-01-01，草稿 [#256](https://github.com/KPGH-FJ/farfold/pull/256) 的 `c29f8d778` 与当时的合并预览 `c1e0fc17f` 同树。核过[双端检查](https://github.com/KPGH-FJ/farfold/actions/runs/53087038182/attempts/1)、[Mac 包](https://github.com/KPGH-FJ/farfold/actions/runs/53087038183/attempts/1)及 [Windows 安装生命周期](https://github.com/KPGH-FJ/farfold/actions/runs/53091296778/attempts/1)。Mac 原位更新前后索引、草稿、附件和待发保护一致。Windows 临时机只证安装、卸载和数据保留，普通桌面尚未验证。两个平台均缺独立用户首次安装。
 
 按[指定身份](../../../PRODUCT.md#g1-首发名单)逐平台核算，Mac 有七家任务原件（含失败），六家至少一条手选路径经独立复核成立。Windows 仅 OpenCode 有历史工作原件，旧结果含未知，七家均待实机核验。两端均未放行。
