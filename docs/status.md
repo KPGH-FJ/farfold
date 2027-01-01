@@ -11,7 +11,7 @@
 
 ### NEW-30
 
-G1 尚未证明任一拟发平台 21/21。[逐家入口](#接入路径)关联旧样本及缺口。先核平台、接法和[累计变化](development-delivery.md#变更影响与证据复用)，再分开报[真实原证、可沿用、需实测与完整通过](development-delivery.md#邀请内测的交付判断)。优先核旧停止反例。Gemini 与 Antigravity 登录授权暂缓，Codex 受 NEW-24 限制，Claude 需分清服务来源。[Codex 官方工作对话接法](architecture.md#接入认证和服务配置)限 macOS，Windows 另核正式路径。缺授权不试发，历史后置不豁免整家。
+G1 逐平台核[首发 7 家](../PRODUCT.md#g1-首发名单)，包括 Claude Code、Codex、GitHub Copilot CLI、OpenCode、Cursor CLI、MiniMax Code 和 Goose。尚未证明任一拟发平台达到 7/7。[逐家入口](#接入路径)关联旧样本及缺口。先核平台、接法和[累计变化](development-delivery.md#变更影响与证据复用)，再分开报[真实原证、可沿用、需实测与完整通过](development-delivery.md#邀请内测的交付判断)。优先核旧停止反例。名单外 Gemini 与 Antigravity 的登录授权仍暂缓。Codex 受 NEW-24 限制，Claude 需分清服务来源。[Codex 官方工作对话接法](architecture.md#接入认证和服务配置)限 macOS，Windows 另核正式路径。缺授权不试发，历史后置不豁免首发名单内的任何一家。
 <!-- /task-current -->
 
 <!-- task-current: NEW-31 -->
@@ -180,7 +180,7 @@ G4 [智能路由规格](specs/compute-routing.md)已定义，产品未开发、�
 
 ### 接入路径
 
-**21 个精确身份，非通过计数。** `corepack pnpm acceptance:index --axis paths` 定位每家原件，加 `--agent <精确 ID>` 查一家。新增入口从[原逐家记录](evidence/2026-11-15-cycle12-continuation/acceptance-roster.json)定位，表内的 ACP、服务和旧样本仅描述待核路径。逐条先读旧观察、剩余项与后续修正，再按[当前候选](development-delivery.md#变更影响与证据复用)判断。未写平台时不推断跨端有效。已批准后置只描述特定操作，仍计入 G1 分母。
+**21 个精确身份，非通过计数。** `corepack pnpm acceptance:index --axis paths` 定位每家原件，加 `--agent <精确 ID>` 查一家。新增入口从[原逐家记录](evidence/2026-11-15-cycle12-continuation/acceptance-roster.json)定位，表内的 ACP、服务和旧样本仅描述待核路径。逐条先读旧观察、剩余项与后续修正，再按[当前候选](development-delivery.md#变更影响与证据复用)判断。未写平台时不推断跨端有效。用 `--axis paths --g1` 只查首发 7 家。已批准后置只描述特定操作，不改变首发名单。其余 14 家的记录仍按原范围保留。
 
 原表 S7 的四个失败要回看 Autohand 的子进程、Copilot 的工具终态、Mistral Vibe 的回收和 OpenCode 的后台 Shell。[Autohand 后续源码核对](evidence/2026-11-22-cycle12-official-return/README.md#autohand-停止回执)和 [Copilot SDK 观察](evidence/2026-11-22-cycle12-sdk-and-goose-isolation/README.md#copilot-sdk-的历史审批停止与恢复)另列，不能替代原接法实测。前台通过不能抹去后台反例，旧失败也不能直接判当前版本失败。先查同一风险能否从拟开放路径触发。[Mistral Vibe 原中断样本](evidence/2026-11-20-cycle12-mistral-queue-recovery/README.md#两次读取都触发厂商在原轮继续推理)中加载曾触发继续推理，不能把预览或重开当作无副作用的只读查证。
 
