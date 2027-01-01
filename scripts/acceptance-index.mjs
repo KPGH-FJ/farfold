@@ -115,8 +115,21 @@ export function parseG1AgentIds(productText, catalog) {
     ["minimax-code", "MiniMax Code"],
     ["goose", "Goose"],
   ]);
-  const lines = markdownSection(
+  const delivery = markdownSection(
     [...markdownContentLines(productText)],
+    "### 当前内测交付条件",
+    "PRODUCT.md",
+  );
+  const rules = delivery.filter((line) => /^ {0,3}\|\s*G1\b/.test(line));
+  assert.equal(rules.length, 1, "expected one visible G1 target");
+  assert.match(rules[0], /^ {0,3}\|\s*G1\s*·\s*NEW-30\b/);
+  assert.deepEqual(
+    rules[0].match(/\d+\/\d+/g),
+    [`${approved.size}/${approved.size}`],
+    "G1 must require the full roster",
+  );
+  const lines = markdownSection(
+    delivery,
     "#### G1 首发名单",
     "PRODUCT.md",
   ).filter((line) => line.trim());

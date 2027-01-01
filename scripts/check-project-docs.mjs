@@ -209,17 +209,11 @@ export function checkProjectDocs() {
   assert.equal(agents.size, 21, "expected an entry for each catalog Agent");
   const product = readFileSync(resolve(root, "PRODUCT.md"), "utf8");
   const g1 = parseG1AgentIds(product, agents);
-  const target = [`${g1.length}/${g1.length}`];
-  for (const rule of [
-    product.split(/\r?\n/).find((line) => line.startsWith("| G1 · NEW-30 ")),
-    currentReference.tasks.get("NEW-30").completion,
-  ]) {
-    assert.deepEqual(
-      rule?.match(/\d+\/\d+/g),
-      target,
-      "G1 and NEW-30 must require the full roster",
-    );
-  }
+  assert.deepEqual(
+    currentReference.tasks.get("NEW-30").completion.match(/\d+\/\d+/g),
+    [`${g1.length}/${g1.length}`],
+    "NEW-30 must require the full G1 roster",
+  );
   for (const id of ["compute-distribution", "automatic-routing"])
     assert.ok(
       current.differentiated.rows.some((row) => row.id === id),

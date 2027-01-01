@@ -211,6 +211,31 @@ describe("current product acceptance on the existing index", () => {
     expect(selected.requiresIndependentReview).toBe(true);
   });
 
+  it("requires one visible G1 target in the current release section", () => {
+    const product = readFileSync(resolve(root, "PRODUCT.md"), "utf8");
+    const catalog = new Set(authorities.agents);
+    const row = product.match(/^\| G1 · NEW-30 .+$/m)[0];
+    const short = row.replace("7/7", "6/7");
+    const hidden = "<!--\n" + row + "\n-->";
+    const fenced = "~~~\n" + row + "\n~~~";
+    for (const replacement of [
+      short,
+      hidden,
+      hidden + "\n" + short,
+      fenced + "\n" + short,
+      row + "\n" + short,
+      row.replace("NEW-30", "NEW-31"),
+      "### 其他条件\n" + row,
+    ]) {
+      expect(() =>
+        parseG1AgentIds(product.replace(row, replacement), catalog),
+      ).toThrow(/G1/);
+    }
+    expect(parseG1AgentIds(hidden + "\n" + product, catalog)).toEqual(
+      authorities.g1AgentIds,
+    );
+  });
+
   it("rejects omissions, substitutions, duplicates and non-catalog G1 identities", () => {
     const product = readFileSync(resolve(root, "PRODUCT.md"), "utf8").replace(
       /\r?\n/g,
