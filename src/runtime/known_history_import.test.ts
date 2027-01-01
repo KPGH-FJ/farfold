@@ -22,6 +22,7 @@ function fixture() {
     cwd: "/canonical",
     nativeSessionId: "owned",
     purpose: "importPreview",
+    requestedCwd: "/alias",
     previewToken: "exact-owner",
     replayComplete: true,
     state,
@@ -203,5 +204,41 @@ it.each(["reset", "retire"] as const)(
     expect(f.reader.state.saved).toBeNull();
     expect(refresh).toHaveBeenCalledOnce();
     expect(f.actions.close).toHaveBeenCalledExactlyOnceWith(f.receipt);
+  },
+);
+
+it("explains the old text-only restriction without suggesting retries or exposing arbitrary errors", async () => {
+  const f = fixture();
+  const blocked =
+    "无法确认旧对话中的后台工作已结束。记录已保留，请新建文字对话。";
+  f.actions.load.mockRejectedValueOnce(new Error(blocked));
+  await f.read();
+  expect(f.reader.state.error).toBe(S.textOnlyHistory);
+  await f.reader.add(vi.fn());
+  expect(f.actions.commit).not.toHaveBeenCalled();
+  f.actions.load.mockRejectedValueOnce(blocked + "untrusted detail");
+  await f.read();
+  expect(f.reader.state.error).toBe(S.loadFailed);
+});
+
+it.each(["agentId", "nativeSessionId", "cwd", "requestedCwd", "previewToken"])(
+  "rechecks the original %s on a typed preview before committing",
+  async (field) => {
+    const f = fixture();
+    await f.read();
+    expect(f.reader.preview).not.toBeNull();
+    Object.assign(f.receipt, { [field]: "changed" });
+    await f.reader.add(vi.fn());
+    expect(f.actions.commit).not.toHaveBeenCalled();
+    expect(f.reader.preview).toBeNull();
+    await f.reader.release();
+    expect(f.actions.close).toHaveBeenCalledWith(
+      expect.objectContaining({
+        agentId: "agent",
+        nativeSessionId: "owned",
+        cwd: "/canonical",
+        previewToken: "exact-owner",
+      }),
+    );
   },
 );

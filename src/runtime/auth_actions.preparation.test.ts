@@ -9,6 +9,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 import { beginPreparationAction } from "./auth_actions";
 import {
   authenticationActivity,
+  subscribeAuthenticationChanges,
   observeAuthentication,
   authenticationRequired,
   useAuthentication,
@@ -263,3 +264,37 @@ it("a failed independent logout cannot be converted into a successful review", a
     "pty_await",
   ]);
 });
+
+it.each([
+  "account_login",
+  "separate_profile_login",
+  "separate_profile_logout",
+] as const)(
+  "invalidates only the targeted Agent before starting %s even when the outcome is uncertain",
+  async (purpose) => {
+    const target = { agentId: "configured", cwd: "/original" };
+    const events: string[] = [];
+    const stop = subscribeAuthenticationChanges((id) => events.push(id));
+    h.invoke.mockImplementation(async (name) => {
+      events.push(name);
+      if (name === "agent_preparation_action_run") return "profile";
+      if (name === "pty_await") return 1;
+      throw new Error("Unexpected command");
+    });
+    try {
+      const job = beginPreparationAction({
+        target,
+        action: { ...action, purpose },
+        onChanged: vi.fn(),
+      });
+      await vi.waitFor(() => expect(job.getSnapshot()?.phase).toBe("failed"));
+      expect(events).toEqual([
+        target.agentId,
+        "agent_preparation_action_run",
+        "pty_await",
+      ]);
+    } finally {
+      stop();
+    }
+  },
+);

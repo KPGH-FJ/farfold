@@ -52,6 +52,7 @@ export function KnownHistoryImport({
   const saved = joined?.nativeSessionId === requestedId ? joined : null;
   const target = existing ?? saved;
   const localOnly = !canReadOfficial || !cwd;
+  const blocked = !localOnly && reader.state.error === S.textOnlyHistory;
   useLayoutEffect(() => {
     const owner = { alive: true };
     lifetime.current = owner;
@@ -68,7 +69,7 @@ export function KnownHistoryImport({
     return () => owner.alive && current();
   };
   const lookup = () => {
-    if (busy || !requestedId) return;
+    if (busy || !requestedId || blocked) return;
     const interested = interest();
     if (!interested()) return;
     if (localOnly) {
@@ -128,7 +129,7 @@ export function KnownHistoryImport({
       type="button"
       className="btn btn-primary"
       // Keep the initiating keyboard focus while WebKit is waiting for a read.
-      disabled={!requestedId}
+      disabled={!requestedId || blocked}
       aria-disabled={busy || undefined}
       style={busy ? { opacity: 0.55, cursor: "default" } : undefined}
       onMouseDown={(event) => {

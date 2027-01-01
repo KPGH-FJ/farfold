@@ -19,7 +19,7 @@ const h = vi.hoisted(() => ({
   refresh: vi.fn(),
   index: [] as import("../runtime/sessions").IndexRow[],
   indexListeners: new Set<() => void>(),
-  authenticationListeners: new Set<(agentId: string) => void>(),
+  invoke: vi.fn(),
   credentialListeners: new Set<() => void>(),
 }));
 vi.mock("react", async (original) => ({
@@ -67,11 +67,10 @@ vi.mock("../runtime/credentials", async (original) => ({
     return () => h.credentialListeners.delete(listener);
   },
 }));
-vi.mock("../runtime/authentication", async (original) => ({
-  ...(await original<typeof import("../runtime/authentication")>()),
-  subscribeAuthenticationChanges: (listener: (agentId: string) => void) => {
-    h.authenticationListeners.add(listener);
-    return () => h.authenticationListeners.delete(listener);
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: h.invoke,
+  Channel: class {
+    onmessage = (_: unknown) => {};
   },
 }));
 vi.mock("../runtime/history_import", () => ({
@@ -97,6 +96,13 @@ vi.mock("../runtime/sessions", () => ({
   },
 }));
 import { ImportConversations } from "./ImportConversations";
+import { beginAuthentication } from "../runtime/auth_actions";
+import {
+  invalidateAuthentication,
+  observeAuthentication,
+} from "../runtime/authentication";
+import { AUTH_ACTIVITY_STRINGS as A } from "../runtime/auth_strings";
+import { KnownHistoryImport } from "./KnownHistoryImport";
 import { IMPORT_STRINGS as S } from "../runtime/import_strings";
 import type { AgentCardModel } from "../runtime/agents";
 import type {
@@ -221,6 +227,7 @@ function readReceipt(token = "read-original"): HistoryPreview {
     purpose: "searchReadOnly",
     agentId: agent.id,
     cwd: row.cwd,
+    requestedCwd: row.cwd,
     nativeSessionId: row.nativeSessionId,
     previewToken: token,
     replayComplete: true,
@@ -288,6 +295,7 @@ async function displayedReadPreview() {
     purpose: "searchReadOnly",
     agentId: agent.id,
     cwd: row.cwd,
+    requestedCwd: row.cwd,
     nativeSessionId: row.nativeSessionId,
     previewToken: "read-original",
     replayComplete: true,
@@ -327,7 +335,11 @@ beforeEach(() => {
   h.effects.length = 0;
   h.index = [];
   h.indexListeners.clear();
-  h.authenticationListeners.clear();
+  h.invoke.mockReset().mockImplementation(async (name) => {
+    if (name === "auth_run") return { kind: "agent", ptyId: null };
+    if (["agent_logout", "auth_refresh", "auth_recheck"].includes(name)) return;
+    throw new Error("Unexpected command");
+  });
   h.credentialListeners.clear();
   h.choose.mockReset();
   h.discover.mockReset().mockResolvedValue({
@@ -338,6 +350,7 @@ beforeEach(() => {
   h.preview.mockReset().mockImplementation(async (agentId, record) => ({
     agentId,
     cwd: record.cwd,
+    requestedCwd: record.cwd,
     nativeSessionId: record.nativeSessionId,
     purpose: "importPreview",
     previewToken: `preview-${record.nativeSessionId}`,
@@ -523,10 +536,10 @@ it.each(["account", "credential"])(
     selectOriginal();
     await idle();
     expect(showsBody()).toBe(true);
-    for (const listener of h.authenticationListeners) listener("other-agent");
+    invalidateAuthentication("other-agent");
     expect(showsBody()).toBe(true);
     if (change === "account") {
-      for (const listener of h.authenticationListeners) listener(agent.id);
+      invalidateAuthentication(agent.id);
     } else {
       for (const listener of h.credentialListeners) listener();
     }
@@ -666,4 +679,473 @@ it("shows the empty/unsupported state as the third outcome without an alert or s
     cleared.some((node) => node.props.children === S.unsupportedTitle),
   ).toBe(false);
   expect(outcomes()).toHaveLength(0);
+});
+
+function changeSource(change: string) {
+  if (change === "account") invalidateAuthentication(agent.id);
+  else if (change === "credential")
+    for (const notify of h.credentialListeners) notify();
+  else {
+    props = {
+      ...props,
+      agents: props.agents.map((a) =>
+        a.id === agent.id ? { ...a, programPath: "/other-program" } : a,
+      ),
+    };
+    render();
+    props = {
+      ...props,
+      agents: props.agents.map((a) => (a.id === agent.id ? agent : a)),
+    };
+    render();
+  }
+}
+function listed() {
+  return render().some((node) => node.props.children === row.title);
+}
+const supported = {
+  status: "supported",
+  sessions: [row],
+  nextCursor: "second",
+  canLoad: true,
+};
+it.each(["account", "credential", "program"])(
+  "drops prior results and captured actions after %s changes, even with the same ID on return",
+  async (change) => {
+    h.discover.mockResolvedValue(supported);
+    click(S.search);
+    await idle();
+    selectForAdd();
+    selectOriginal();
+    await idle();
+    expect(showsBody()).toBe(true);
+    const oldAdd = button(S.add)!.props.onClick as () => void;
+    const oldPage = button(S.more)!.props.onClick as () => void;
+    changeSource(change);
+    expect(listed()).toBe(false);
+    expect(showsBody()).toBe(false);
+    expect(button(S.more)).toBeUndefined();
+    expect(button(S.clearSelection)).toBeUndefined();
+    expect(button(S.knownTitle)).toBeUndefined();
+    expect(render().some((n) => n.props.children === S.sourceChanged)).toBe(
+      true,
+    );
+    await idle();
+    expect(h.closePreview).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ previewToken: "read-original" }),
+    );
+    oldPage();
+    await idle();
+    expect(h.discover).toHaveBeenCalledTimes(1);
+    click(S.again);
+    await idle();
+    expect(listed()).toBe(true);
+    expect(button(S.add)?.props.disabled).toBe(true);
+    oldAdd();
+    await idle();
+    expect(h.preview).not.toHaveBeenCalled();
+    expect(h.commit).not.toHaveBeenCalled();
+    expect(h.closePreview).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ previewToken: "read-original" }),
+    );
+    selectForAdd();
+    click(S.add);
+    await idle();
+    expect(h.commit).toHaveBeenCalledOnce();
+  },
+);
+
+it.each(["account", "credential", "program"])(
+  "does not restore a previous %s by switching away and back",
+  async (change) => {
+    props.agents.push({ ...agent, id: "other", name: "Other" });
+    h.discover.mockResolvedValue(supported);
+    click(S.search);
+    await idle();
+    selectForAdd();
+    props = { ...props, initialAgentId: "other", requestRevision: 2 };
+    await idle();
+    click(S.search);
+    await idle();
+    selectForAdd();
+    changeSource(change);
+    expect(listed()).toBe(change !== "credential");
+    props = { ...props, initialAgentId: "a", requestRevision: 3 };
+    await idle();
+    expect(listed()).toBe(false);
+    expect(button(S.more)).toBeUndefined();
+    expect(button(S.clearSelection)).toBeUndefined();
+    expect(button(S.knownTitle)).toBeUndefined();
+    expect(h.discover).toHaveBeenCalledTimes(2);
+  },
+);
+
+it.each(["first", "next"])(
+  "discards an old %s page while its service changes",
+  async (page) => {
+    if (page === "next") {
+      h.discover.mockResolvedValueOnce(supported);
+      click(S.search);
+      await idle();
+      selectForAdd();
+    }
+    let finish!: (value: unknown) => void;
+    h.discover.mockReturnValueOnce(
+      new Promise((resolve) => (finish = resolve)),
+    );
+    click(page === "first" ? S.search : S.more);
+    await vi.waitFor(() =>
+      expect(h.discover).toHaveBeenCalledTimes(page === "first" ? 1 : 2),
+    );
+    changeSource("credential");
+    finish({ ...supported, nextCursor: "old-next" });
+    await idle();
+    expect(listed()).toBe(false);
+    expect(button(S.more)).toBeUndefined();
+    expect(button(S.clearSelection)).toBeUndefined();
+    expect(button(S.knownTitle)).toBeUndefined();
+    expect(h.preview).not.toHaveBeenCalled();
+  },
+);
+
+it.each(["success", "failure"])(
+  "does not repopulate drafts with a late %s after account replacement",
+  async (result) => {
+    h.discover.mockResolvedValue(supported);
+    let settle!: () => void;
+    h.commit.mockReturnValueOnce(
+      new Promise((resolve, reject) => {
+        settle = () =>
+          result === "success" ? resolve(indexRow()) : reject("old");
+      }),
+    );
+    click(S.search);
+    await idle();
+    selectForAdd();
+    click(S.add);
+    await vi.waitFor(() => expect(h.commit).toHaveBeenCalledOnce());
+    changeSource("account");
+    settle();
+    await idle();
+    expect(listed()).toBe(false);
+    expect(button(S.retryRow)).toBeUndefined();
+    expect(button(S.open)).toBeUndefined();
+    expect(button(S.clearSelection)).toBeUndefined();
+    expect(h.closePreview).toHaveBeenCalledOnce();
+    if (result === "success") expect(h.refresh).toHaveBeenCalledOnce();
+    click(S.again);
+    await idle();
+    expect(button(S.add)?.props.disabled).toBe(true);
+    expect(button(S.clearSelection)).toBeUndefined();
+    expect(button(S.open)).toBeUndefined();
+  },
+);
+
+it.each(["agentId", "nativeSessionId", "cwd", "purpose"])(
+  "does not display or commit a list preview with a different %s",
+  async (field) => {
+    click(S.search);
+    await idle();
+    const bad = { ...readReceipt(), [field]: "wrong" };
+    h.readPreview.mockResolvedValueOnce(bad);
+    selectOriginal();
+    await idle();
+    expect(showsBody()).toBe(false);
+    h.preview.mockResolvedValueOnce({
+      ...bad,
+      purpose: field === "purpose" ? "searchReadOnly" : "importPreview",
+      previewToken: "wrong-import",
+    });
+    selectForAdd();
+    click(S.add);
+    await idle();
+    expect(h.commit).not.toHaveBeenCalled();
+    expect(h.closePreview).toHaveBeenCalledWith(
+      expect.objectContaining({ previewToken: "wrong-import" }),
+    );
+  },
+);
+
+it.each(["view", "add"])(
+  "explains a protected text-only history on list %s without offering a retry",
+  async (operation) => {
+    const blocked =
+      "无法确认旧对话中的后台工作已结束。记录已保留，请新建文字对话。";
+    h.readPreview.mockRejectedValueOnce(blocked);
+    h.preview.mockRejectedValueOnce(blocked);
+    click(S.search);
+    await idle();
+    if (operation === "view") selectOriginal();
+    else {
+      selectForAdd();
+      click(S.add);
+    }
+    await idle();
+    expect(render().some((n) => n.props.children === S.textOnlyHistory)).toBe(
+      true,
+    );
+    expect(render().some((n) => n.props.children === S.loadFailed)).toBe(false);
+    expect(button(S.retryRow)).toBeUndefined();
+    expect(button(S.retrySelected)).toBeUndefined();
+    expect(h.commit).not.toHaveBeenCalled();
+  },
+);
+
+function knownEntry() {
+  const entry = render().find((node) => node.type === KnownHistoryImport);
+  expect(entry).toBeDefined();
+  return entry!.props as ComponentProps<typeof KnownHistoryImport>;
+}
+
+it.each(["account", "credential", "program"])(
+  "retires a pending typed read and its captured controls on %s replacement",
+  async (change) => {
+    h.discover.mockResolvedValue(supported);
+    click(S.search);
+    await idle();
+    click(S.knownTitle);
+    await idle();
+    const entry = knownEntry();
+    entry.idDraft.value = row.nativeSessionId;
+    let finish!: (preview: HistoryPreview) => void;
+    h.preview.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+    const pending = entry.run(async () => {
+      await entry.read(row.nativeSessionId, row.cwd, () => true);
+    });
+    await vi.waitFor(() => expect(h.preview).toHaveBeenCalledOnce());
+    changeSource(change);
+    finish({ ...readReceipt("typed"), purpose: "importPreview" });
+    await pending;
+    await idle();
+    expect(knownEntry().idDraft.value).toBe("");
+    expect(knownEntry().canReadOfficial).toBe(false);
+    expect(entry.reader.preview).toBeNull();
+    expect(entry.current()).toBe(false);
+    expect(h.closePreview).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ previewToken: "typed" }),
+    );
+    click(S.again);
+    await idle();
+    expect(knownEntry().canReadOfficial).toBe(true);
+    await entry.read(row.nativeSessionId, row.cwd, () => true);
+    await entry.add();
+    expect(h.preview).toHaveBeenCalledOnce();
+    expect(h.commit).not.toHaveBeenCalled();
+  },
+);
+
+it("closes a displayed typed preview on credential change before any other action", async () => {
+  h.discover.mockResolvedValue(supported);
+  click(S.search);
+  await idle();
+  click(S.knownTitle);
+  await idle();
+  const entry = knownEntry();
+  entry.idDraft.value = row.nativeSessionId;
+  await entry.run(async () => {
+    await entry.read(row.nativeSessionId, row.cwd, () => true);
+  });
+  expect(entry.reader.preview).not.toBeNull();
+  changeSource("credential");
+  await idle();
+  expect(entry.reader.preview).toBeNull();
+  expect(h.closePreview).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ previewToken: "preview-original" }),
+  );
+  await entry.add();
+  expect(h.commit).not.toHaveBeenCalled();
+});
+
+it("does not restore a selected folder's results after a change while the dialog was closed", async () => {
+  h.discover.mockResolvedValue(supported);
+  h.choose.mockResolvedValueOnce("/selected-folder");
+  click(S.chooseLocation);
+  await idle();
+  click(S.search);
+  await idle();
+  selectForAdd();
+  click(S.resetScope);
+  await idle();
+  props = { ...props, open: false };
+  render();
+  changeSource("account");
+  props = { ...props, open: true };
+  await idle();
+  h.choose.mockResolvedValueOnce("/selected-folder");
+  click(S.chooseLocation);
+  await idle();
+  expect(listed()).toBe(false);
+  expect(button(S.clearSelection)).toBeUndefined();
+  expect(button(S.more)).toBeUndefined();
+  expect(knownEntry().canReadOfficial).toBe(false);
+  expect(h.discover).toHaveBeenCalledOnce();
+});
+
+it("retires a pending batch before commit and closes just its own receipt", async () => {
+  h.discover.mockResolvedValue(supported);
+  click(S.search);
+  await idle();
+  selectForAdd();
+  let finish!: (preview: HistoryPreview) => void;
+  h.preview.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+  click(S.add);
+  await vi.waitFor(() => expect(h.preview).toHaveBeenCalledOnce());
+  changeSource("account");
+  finish({ ...readReceipt("late-batch"), purpose: "importPreview" });
+  await idle();
+  expect(h.closePreview).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ previewToken: "late-batch" }),
+  );
+  expect(listed()).toBe(false);
+  expect(h.commit).not.toHaveBeenCalled();
+});
+
+function startAccountAction(
+  intent: "switch" | "logout" | "login",
+  agentId = agent.id,
+) {
+  const logout = intent !== "login";
+  return beginAuthentication({
+    target: { agentId, cwd: row.cwd },
+    method: { id: logout ? "logout" : "login", kind: "agent" },
+    logout,
+    switchAccount: intent === "switch",
+    expectedConnectionId: logout ? "reviewed" : undefined,
+    onChanged: async () => {},
+  });
+}
+
+it.each(["switch", "logout", "login"] as const)(
+  "clears hidden results through the actual %s action before the same ID can be joined",
+  async (intent) => {
+    h.discover.mockResolvedValue(supported);
+    h.choose.mockResolvedValueOnce(row.cwd);
+    click(S.chooseLocation);
+    await idle();
+    click(S.search);
+    await idle();
+    selectForAdd();
+    const captured = button(S.add)!.props.onClick as () => void;
+    props = { ...props, open: false };
+    render();
+    const activity = startAccountAction(intent);
+    await vi.waitFor(() => expect(activity.getSnapshot()?.checked).toBe(true));
+    expect(h.invoke.mock.calls.map(([name]) => name)).toEqual(
+      intent === "login"
+        ? ["auth_run", "auth_refresh"]
+        : ["agent_logout", "auth_recheck"],
+    );
+    if (intent === "switch") {
+      const login = startAccountAction("login");
+      await vi.waitFor(() => expect(login.getSnapshot()?.checked).toBe(true));
+    }
+    h.preview.mockResolvedValueOnce({
+      ...readReceipt("new-account"),
+      purpose: "importPreview",
+    });
+    props = { ...props, open: true, requestRevision: 2 };
+    await idle();
+    // An enabled Add here could mix a new account's receipt with the old title.
+    if (button(S.add)?.props.disabled === false) {
+      click(S.add);
+      await idle();
+    }
+    expect(h.commit).not.toHaveBeenCalled();
+    expect(listed()).toBe(false);
+    expect(button(S.clearSelection)).toBeUndefined();
+    expect(button(S.more)).toBeUndefined();
+    expect(knownEntry().canReadOfficial).toBe(false);
+    h.discover.mockResolvedValueOnce({
+      ...supported,
+      sessions: [{ ...row, title: "New account title" }],
+    });
+    click(S.again);
+    await idle();
+    expect(h.discover).toHaveBeenLastCalledWith(agent.id, undefined, row.cwd);
+    expect(button(S.add)?.props.disabled).toBe(true);
+    captured();
+    await idle();
+    expect(h.preview).not.toHaveBeenCalled();
+    expect(h.commit).not.toHaveBeenCalled();
+    selectForAdd();
+    click(S.add);
+    await idle();
+    expect(h.commit).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({
+        nativeSessionId: row.nativeSessionId,
+        previewToken: "new-account",
+      }),
+      "New account title",
+    );
+  },
+);
+
+it("retires the old preview before login returns and disallows a stale lookup while it is pending", async () => {
+  const finish = await beginPendingRead();
+  let complete!: () => void;
+  h.invoke.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        complete = () => resolve({ kind: "agent", ptyId: null });
+      }),
+  );
+  const activity = startAccountAction("login");
+  await vi.waitFor(() => expect(h.invoke).toHaveBeenCalledOnce());
+  try {
+    finish(readReceipt("old-account"));
+    await idle();
+    expect(showsBody()).toBe(false);
+    expect(listed()).toBe(false);
+    expect(h.closePreview).toHaveBeenCalledExactlyOnceWith(
+      expect.objectContaining({ previewToken: "old-account" }),
+    );
+    click(S.again);
+    await idle();
+    expect(h.discover).toHaveBeenCalledOnce();
+    expect(render().some((node) => node.props.children === A.busyOther)).toBe(
+      true,
+    );
+  } finally {
+    complete();
+    await vi.waitFor(() => expect(activity.getSnapshot()?.checked).toBe(true));
+  }
+  click(S.again);
+  await idle();
+  expect(h.discover).toHaveBeenCalledTimes(2);
+  expect(listed()).toBe(true);
+});
+
+it("ignores a late discovery page even after login has completed", async () => {
+  let resolve!: (page: unknown) => void;
+  h.discover.mockReturnValueOnce(new Promise((done) => (resolve = done)));
+  click(S.search);
+  await vi.waitFor(() => expect(h.discover).toHaveBeenCalledOnce());
+  const activity = startAccountAction("login");
+  await vi.waitFor(() => expect(activity.getSnapshot()?.checked).toBe(true));
+  resolve(supported);
+  await idle();
+  expect(listed()).toBe(false);
+  expect(button(S.more)).toBeUndefined();
+  expect(knownEntry().canReadOfficial).toBe(false);
+});
+
+it("keeps a selection during ordinary observations, rejected actions and another Agent's login", async () => {
+  click(S.search);
+  await idle();
+  selectForAdd();
+  observeAuthentication(agent.id, row.cwd, "AUTH_REQUIRED");
+  observeAuthentication(agent.id, row.cwd);
+  expect(() =>
+    beginAuthentication({
+      target: { agentId: agent.id, cwd: row.cwd },
+      method: { id: "logout", kind: "agent" },
+      logout: true,
+      onChanged: vi.fn(),
+    }),
+  ).toThrow(A.reviewAccount);
+  const activity = startAccountAction("login", "other");
+  await vi.waitFor(() => expect(activity.getSnapshot()?.checked).toBe(true));
+  expect(listed()).toBe(true);
+  expect(button(S.add)?.props.disabled).toBe(false);
+  expect(button(S.clearSelection)).toBeDefined();
 });

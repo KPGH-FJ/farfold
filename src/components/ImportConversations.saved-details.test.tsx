@@ -227,6 +227,7 @@ beforeEach(() => {
   h.preview.mockReset().mockImplementation(async (agentId, row) => ({
     agentId,
     cwd: row.cwd,
+    requestedCwd: row.cwd,
     nativeSessionId: row.nativeSessionId,
     purpose: "importPreview",
     previewToken: `preview-${row.nativeSessionId}`,
@@ -414,7 +415,7 @@ it.each(["Agent", "native conversation"])(
       ...local,
       ...(owner === "Agent"
         ? { agentId: "b" }
-        : { nativeSessionId: "different-native-owner" }),
+        : { nativeSessionId: "other-owner" }),
     });
     const row = official(
       local.nativeSessionId!,
@@ -580,7 +581,7 @@ it.each(["Agent", "native conversation"])(
       ...local,
       ...(owner === "Agent"
         ? { agentId: "b" }
-        : { nativeSessionId: "foreign-opening-native" }),
+        : { nativeSessionId: "foreign-id" }),
     });
     const row = official(
       local.nativeSessionId!,
@@ -644,7 +645,7 @@ it.each(["Agent", "native conversation"])(
       cwd: "/owned/replacement-owner",
       ...(owner === "Agent"
         ? { agentId: "b" }
-        : { nativeSessionId: "replacement-native-owner" }),
+        : { nativeSessionId: "new-owner" }),
     };
     h.index.splice(0, h.index.length, replacement);
     // Invoke the already-rendered action; no intervening render may make it safe.

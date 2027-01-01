@@ -221,3 +221,41 @@ it.each([false, true])(
       expect(action).not.toHaveBeenCalled();
   },
 );
+
+it("does not offer another load for a protected old target until the user changes it", () => {
+  h.cursor = 0;
+  h.slots = ["typed", "/requested"];
+  h.cleanup = [];
+  const run = vi.fn();
+  const reader = {
+    state: { saved: null, error: S.textOnlyHistory },
+    preview: null,
+    retire: vi.fn(),
+    reset: vi.fn(),
+  };
+  const tree = KnownHistoryImport({
+    reader: reader as any,
+    busy: false,
+    idDraft: { value: "typed" },
+    canReadOfficial: true,
+    findSaved: vi.fn(),
+    initialCwd: "/requested",
+    current: () => true,
+    run,
+    release: vi.fn(),
+    read: vi.fn(),
+    openExisting: vi.fn(),
+    add: vi.fn(),
+  });
+  const button = nodes(tree).find(
+    (n) => n.type === "button" && n.props.children === S.knownRead,
+  );
+  expect(button.props.disabled).toBe(true);
+  button.props.onClick();
+  expect(run).not.toHaveBeenCalled();
+  expect(
+    nodes(tree).some(
+      (n) => n.props.role === "alert" && n.props.children === S.textOnlyHistory,
+    ),
+  ).toBe(true);
+});

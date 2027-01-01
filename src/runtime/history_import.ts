@@ -2,6 +2,7 @@ import {
   receiveToolMedia,
   rememberToolMediaSource,
 } from "./session_tool_media";
+import { applySessionEvent } from "./session_event_projection";
 import { SessionDeliveryObserver } from "./session_delivery_observer";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import {
@@ -60,6 +61,8 @@ export type HistoryPreviewInterest = Pick<
 >;
 export interface HistoryPreview {
   readonly purpose: HistoryPreviewPurpose | null;
+  /** The selected path can be an alias of the canonical opened folder. */
+  readonly requestedCwd: string;
   agentId: string;
   cwd: string;
   nativeSessionId: string;
@@ -99,6 +102,7 @@ async function loadHistoryPreview(
   purpose: HistoryPreviewPurpose,
   interest?: HistoryPreviewInterest,
 ): Promise<HistoryPreview> {
+  const { cwd: requestedCwd, nativeSessionId: requestedId } = row;
   let interested = true;
   const current = () => {
     if (!interested) return false;
@@ -112,20 +116,15 @@ async function loadHistoryPreview(
     return interested;
   };
   if (!current()) throw new Error(S.loadFailed);
-  const state = freshThreadState(
-    "preview",
-    agentId,
-    row.cwd,
-    row.nativeSessionId,
-  );
+  const state = freshThreadState("preview", agentId, requestedCwd, requestedId);
   const openToken = crypto.randomUUID();
   const readKey = `preview:${openToken}`;
   const admission = historyReads.begin(
     readKey,
     {
       agentId,
-      cwd: row.cwd,
-      nativeSessionId: row.nativeSessionId,
+      cwd: requestedCwd,
+      nativeSessionId: requestedId,
       inquiryCurrent: current,
       inquirySignal: interest?.inquirySignal,
     },
@@ -200,6 +199,21 @@ async function loadHistoryPreview(
               mediaOpening?.connectionId,
             );
         }
+      } else if (
+        "kind" in event &&
+        event.kind === "toolResultUnconfirmed" &&
+        Object.keys(event).length === 4 &&
+        mediaCurrent()
+      ) {
+        // The opening header owns only this private prefix. The shared
+        // reducer checks the exact session, connection and command.
+        applySessionEvent(
+          target,
+          event,
+          false,
+          undefined,
+          mediaOpening?.connectionId,
+        );
       } else if ("kind" in event && event.kind === "toolMedia") {
         // A rejected supplement stays inspectable, without adding an attachment.
         pushRaw(target, event);
@@ -209,7 +223,7 @@ async function loadHistoryPreview(
   );
   const inquiry = openingInquiries.begin(readKey, {
     agentId,
-    cwd: row.cwd,
+    cwd: requestedCwd,
     inquiryCurrent: () => receiving && current(),
     inquirySignal: interest?.inquirySignal,
     inquiryPermissions: "cancel",
@@ -242,7 +256,7 @@ async function loadHistoryPreview(
           "openToken" in event &&
           event.openToken === openToken &&
           "sessionId" in event &&
-          event.sessionId === row.nativeSessionId &&
+          event.sessionId === requestedId &&
           "connectionId" in event &&
           typeof event.connectionId === "string" &&
           !!event.connectionId &&
@@ -312,8 +326,8 @@ async function loadHistoryPreview(
         : "session_import_preview",
       {
         agentId,
-        cwd: row.cwd,
-        sessionId: row.nativeSessionId,
+        cwd: requestedCwd,
+        sessionId: requestedId,
         openToken,
         admissionChannel: admission?.channel,
         channel,
@@ -323,6 +337,7 @@ async function loadHistoryPreview(
     // even if either synchronous renderer conversion below fails locally.
     const owned: HistoryPreview = {
       ...result,
+      requestedCwd,
       purpose: result.purpose === purpose ? result.purpose : null,
       agentId,
       state,
@@ -344,6 +359,9 @@ async function loadHistoryPreview(
     resultOwner = result;
     if (
       owned.purpose !== purpose ||
+      !requestedCwd ||
+      !result.cwd ||
+      result.nativeSessionId !== requestedId ||
       !current() ||
       mediaOwnerConflict ||
       !sameMediaOwner(result)
@@ -455,12 +473,20 @@ export function commitHistoryPreview(
   preview: HistoryPreview,
   title: string | null,
 ): Promise<IndexRow> {
-  if (preview.purpose !== "importPreview")
+  if (
+    preview.purpose !== "importPreview" ||
+    !preview.requestedCwd ||
+    !preview.previewToken ||
+    preview.agentId !== preview.state.agentId ||
+    preview.nativeSessionId !== preview.state.nativeSessionId ||
+    preview.cwd !== preview.state.cwd
+  )
     return Promise.reject(new Error(S.loadFailed));
   if (!preview.replayComplete) return Promise.reject(new Error(S.loadFailed));
   if (!hasPreviewContent(preview))
     return Promise.reject(new Error(S.noContent));
   return invoke("session_import_commit", {
+    requestedCwd: preview.requestedCwd,
     agentId: preview.agentId,
     cwd: preview.cwd,
     sessionId: preview.nativeSessionId,

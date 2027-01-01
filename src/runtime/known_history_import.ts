@@ -7,7 +7,7 @@ import {
   type HistoryPreviewInterest,
   type HistoryPreviewTarget,
 } from "./history_import";
-import { IMPORT_STRINGS as S } from "./import_strings";
+import { IMPORT_STRINGS as S, isTextOnlyHistoryError } from "./import_strings";
 import type { IndexRow } from "./sessions";
 
 interface Actions {
@@ -46,8 +46,25 @@ export class KnownHistoryReader {
     this.changed();
   }
 
+  get needsClose() {
+    return this.owned !== null;
+  }
+
   get preview(): HistoryPreview | null {
-    return this.owner?.inquiryCurrent?.() ? this.state.preview : null;
+    const shown = this.state.preview;
+    const owned = this.owned;
+    return shown &&
+      owned &&
+      this.owner?.inquiryCurrent?.() &&
+      shown.agentId === owned.agentId &&
+      shown.nativeSessionId === owned.nativeSessionId &&
+      shown.requestedCwd === owned.requestedCwd &&
+      shown.cwd === owned.cwd &&
+      shown.previewToken === owned.previewToken &&
+      shown.purpose === owned.purpose &&
+      shown.replayComplete
+      ? shown
+      : null;
   }
 
   retire() {
@@ -88,6 +105,7 @@ export class KnownHistoryReader {
       this.publish({ preview: null, saved: null, error: S.knownInvalid });
       return;
     }
+    const { cwd, nativeSessionId } = target;
     this.activeJob = true;
     let owner: typeof this.owner = null;
     try {
@@ -111,15 +129,23 @@ export class KnownHistoryReader {
       this.generation++;
       this.committed = false;
       this.publish({ preview: null, saved: null, error: null });
-      const loaded = await this.actions.load(agentId, target, owner);
-      this.owned = loaded;
+      const loaded = await this.actions.load(
+        agentId,
+        { cwd, nativeSessionId },
+        owner,
+      );
+      // Hold the exact cleanup fields independently of the displayed result.
+      this.owned = { ...loaded };
       if (!owner.inquiryCurrent?.()) {
         await this.release();
         return;
       }
       if (
         loaded.agentId !== agentId ||
-        loaded.nativeSessionId !== target.nativeSessionId ||
+        loaded.nativeSessionId !== nativeSessionId ||
+        loaded.requestedCwd !== cwd ||
+        !loaded.cwd ||
+        !loaded.previewToken ||
         loaded.purpose !== "importPreview" ||
         !loaded.replayComplete
       )
@@ -133,13 +159,15 @@ export class KnownHistoryReader {
         this.publish({
           preview: null,
           saved: null,
-          error: authenticationRequired
-            ? S.authRequired
-            : message === S.noContent
-              ? S.noContent
-              : message === S.cleanupFailed
-                ? S.cleanupFailed
-                : S.loadFailed,
+          error: isTextOnlyHistoryError(reason)
+            ? S.textOnlyHistory
+            : authenticationRequired
+              ? S.authRequired
+              : message === S.noContent
+                ? S.noContent
+                : message === S.cleanupFailed
+                  ? S.cleanupFailed
+                  : S.loadFailed,
         });
         if (authenticationRequired) onAuthenticationRequired?.();
       }

@@ -301,6 +301,7 @@ describe("existing conversation import", () => {
     ).toEqual(["Original question", "Original answer"]);
     await commitHistoryPreview(preview, "Notes");
     expect(invoke).toHaveBeenLastCalledWith("session_import_commit", {
+      requestedCwd: row.cwd,
       agentId: "example",
       cwd: "/canonical/notes",
       sessionId: "native",
@@ -373,6 +374,7 @@ describe("existing conversation import", () => {
     ).toEqual(["Original question", "Original answer"]);
     await commitHistoryPreview(preview, row.title);
     expect(invoke).toHaveBeenLastCalledWith("session_import_commit", {
+      requestedCwd: row.cwd,
       agentId: "example",
       cwd: "/canonical/notes",
       sessionId: "native",

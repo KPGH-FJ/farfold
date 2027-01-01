@@ -83,6 +83,9 @@ export const IMPORT_STRINGS = {
   noLoad: "不支持读取正文",
   locationHint: "原资料位置不可用，无法读取正文；请恢复原位置后重试。",
   previewHint: "选择一段对话查看正文。列表存在不代表能够继续发送。",
+  sourceChanged: "账号、服务凭据或程序已变化，请重新查找对话。",
+  textOnlyHistory:
+    "无法确认旧对话中的后台工作已结束。记录已保留，当前只能新建文字对话。",
   loadFailed: "正文未能读取，请重试。",
   noContent: "Agent 没有返回可展示的正文，本次未加入。",
   listFailed: "查找未完成，请检查 Agent 的准备状态后重试。",
@@ -140,4 +143,12 @@ export function historyEmptyMessage(
   return filtered
     ? { title: s.noMatches, hint: s.queryHint }
     : { title: s.empty, hint: s.emptyHint };
+}
+
+/** Match only the exact local safety refusal. Never echo other backend errors. */
+export function isTextOnlyHistoryError(reason: unknown): boolean {
+  return (
+    (reason instanceof Error ? reason.message : reason) ===
+    "无法确认旧对话中的后台工作已结束。记录已保留，请新建文字对话。"
+  );
 }

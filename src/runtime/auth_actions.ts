@@ -1,6 +1,9 @@
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { AuthActivitySnapshot, AuthTarget } from "./auth_activity";
-import { authenticationActivity } from "./authentication";
+import {
+  authenticationActivity,
+  invalidateAuthentication,
+} from "./authentication";
 import {
   authRun,
   agentLogout,
@@ -97,6 +100,8 @@ export function beginAuthentication(input: {
   const beforeRun = async () => {
     if (cleanup) await cleanup;
     if (!activity.canStart(attemptId)) throw new Error("AUTH_CANCELLED");
+    // The account can change before the login or logout result arrives.
+    invalidateAuthentication(target.agentId);
   };
   // Always return to the initiating directory without replacing other sources.
   const reconnect = () => recheckAuthentication(target, input.onChanged);
@@ -243,6 +248,8 @@ export function beginPreparationAction(input: {
     start: async (output) => {
       if (cleanup) await cleanup;
       if (!activity.canStart(attemptId)) throw new Error("AUTH_CANCELLED");
+      if (action.purpose !== "service_configuration")
+        invalidateAuthentication(target.agentId);
       const onOutput = new Channel<PtyChunk>();
       onOutput.onmessage = (chunk) => {
         if (typeof chunk.data === "string") output(chunk.data);
