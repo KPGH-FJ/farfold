@@ -21,10 +21,10 @@ pub(crate) fn known_blocker(
     if id != "registry:minimax-code" {
         return None;
     }
-    let version = super::session_config::minimax::REVIEWED;
+    let version = &entry.version;
     let expected = format!("@minimax-ai/code-acp@{version}");
     let supported = entry.id == "minimax-code"
-        && entry.version == version
+        && super::session_config::minimax::reviewed(version).is_some()
         && matches!(launch,AgentLaunch::Npx{package,args} if package==&expected && args==&["acp"]);
     (!supported).then_some("此版本尚无法确认已关闭工具，暂不能安装。已选程序和对话保持不变。")
 }
@@ -114,7 +114,9 @@ mod tests {
     #[test]
     fn minimax_install_rejects_unverified_text_only_releases_before_preparation() {
         for (version, package, args, ok) in [
-            ("0.9.4", "@minimax-ai/code-acp@0.9.4", vec!["acp"], false),
+            ("0.9.4", "@minimax-ai/code-acp@0.9.4", vec!["acp"], true),
+            ("0.9.5", "@minimax-ai/code-acp@0.9.5", vec!["acp"], false),
+            ("0.9.4", "@minimax-ai/code-acp@0.8.1", vec!["acp"], false),
             ("0.8.1", "@minimax-ai/code-acp@0.8.1", vec!["acp"], true),
             ("0.8.1", "@minimax-ai/code-acp@0.9.4", vec!["acp"], false),
             (

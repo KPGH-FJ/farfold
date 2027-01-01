@@ -1003,7 +1003,7 @@ impl AcpManager {
                         .map(move |value| {
                             let decoded = Handshake::decode(value)
                                 .map(|handshake| handshake.with_vibe_public_auth(vibe_public_auth)
-                                    .with_reviewed_image_transport(cline_image_package, minimax));
+                                    .with_reviewed_image_transport(cline_image_package, minimax.is_some()));
                             if decoded.is_ok() { decode_diagnostics.accepted(); }
                             decoded
                         }).block_task().await {
@@ -1024,8 +1024,8 @@ impl AcpManager {
                         super::session_config::Dialect::OpenCodeService
                     } else if cline {
                         super::session_config::Dialect::Cline
-                    } else if minimax {
-                        if !super::session_config::Dialect::is_minimax_handshake(&init_response) {
+                    } else if let Some(version) = minimax {
+                        if !super::session_config::Dialect::is_minimax_handshake(&init_response, version) {
                             let _ = init_tx.send(Err(InitializeFailure::ServiceRuntimeUnverified));
                             return Err(agent_client_protocol::Error::internal_error());
                         }

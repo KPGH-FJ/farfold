@@ -8,7 +8,16 @@ const OFFICIAL_DESCRIPTION: &str =
     "Controls how MiniMax Code handles tool permission requests in this process.";
 const ASK_DESCRIPTION: &str =
     "当前只支持文字对话。即使更改权限，也无法运行命令、读写文件或使用外部工具。";
-pub(in crate::acp_client) const REVIEWED: &str = "0.8.1";
+const LEGACY: &str = "0.8.1";
+const WITH_PTC: &str = "0.9.4";
+
+pub(in crate::acp_client) fn reviewed(version: &str) -> Option<&'static str> {
+    match version {
+        LEGACY => Some(LEGACY),
+        WITH_PTC => Some(WITH_PTC),
+        _ => None,
+    }
+}
 pub(in crate::acp_client) const TEXT_ONLY: &str = "_farfoldTextOnly";
 pub(in crate::acp_client) const UNAVAILABLE: &str =
     "无法确认此程序已关闭工具。请检查 MiniMax Code 的程序和版本。";
@@ -16,7 +25,10 @@ pub(in crate::acp_client) const UNAVAILABLE: &str =
 /// The official launcher inherits the process environment. Its ACP greeting
 /// alone is identical with and without tools. Check the actual command after
 /// all normal launch settings have been applied, before creating the child.
-pub(in crate::acp_client) fn protect(command: &mut Command) -> Result<(), &'static str> {
+pub(in crate::acp_client) fn protect(
+    command: &mut Command,
+    expected: &str,
+) -> Result<(), &'static str> {
     let program = Path::new(command.get_program());
     let mut args = command.get_args();
     let loader = Path::new(args.next().ok_or(UNAVAILABLE)?);
@@ -52,7 +64,8 @@ pub(in crate::acp_client) fn protect(command: &mut Command) -> Result<(), &'stat
             .and_then(|text| serde_json::from_str(&text).ok())
             .ok_or(UNAVAILABLE)?;
     if manifest["name"] != "@minimax-ai/code-acp"
-        || manifest["version"] != REVIEWED
+        || reviewed(expected).is_none()
+        || manifest["version"] != expected
         || manifest["bin"]["code-acp"] != "acp.js"
     {
         return Err(UNAVAILABLE);
@@ -77,6 +90,11 @@ pub(in crate::acp_client) fn protect(command: &mut Command) -> Result<(), &'stat
             return Err(UNAVAILABLE);
         }
     }
+    // 0.9.4 still executes run_code with just the local tools disabled.
+    // Use the official process-only ACP option, never edit the user's profile.
+    if expected == WITH_PTC {
+        command.arg("--no-ptc");
+    }
     command.env("MAVIS_LOCAL_RUNTIME_DISABLE_TOOLS", "1");
     Ok(())
 }
@@ -84,22 +102,28 @@ pub(in crate::acp_client) fn protect(command: &mut Command) -> Result<(), &'stat
 impl Dialect {
     pub(in crate::acp_client) fn minimax_launch(
         agent: &crate::meta_store::AgentRow,
-    ) -> Result<bool, String> {
+    ) -> Result<Option<&'static str>, String> {
         if agent.id != "registry:minimax-code" {
-            return Ok(false);
+            return Ok(None);
         }
-        if agent.source != "registry" || agent.version.as_deref().is_some_and(|v| v != REVIEWED) {
+        if agent.source != "registry" {
             return Err(UNAVAILABLE.into());
         }
-        Ok(true)
+        // Versionless rows previously had access only to the legacy loader.
+        reviewed(agent.version.as_deref().unwrap_or(LEGACY))
+            .map(Some)
+            .ok_or_else(|| UNAVAILABLE.into())
     }
 
-    pub(crate) fn is_minimax_handshake(handshake: &Handshake) -> bool {
+    pub(in crate::acp_client) fn is_minimax_handshake(
+        handshake: &Handshake,
+        expected: &str,
+    ) -> bool {
         handshake
             .typed
             .agent_info
             .as_ref()
-            .is_some_and(|info| info.name == "minimax-code" && info.version == REVIEWED)
+            .is_some_and(|info| info.name == "minimax-code" && info.version == expected)
     }
 
     pub(in crate::acp_client) fn accepts_history(self, record: Option<&Value>) -> bool {
@@ -173,8 +197,8 @@ mod tests {
             }))
             .unwrap()
         };
-        assert!(Dialect::is_minimax_handshake(&handshake("0.8.1")));
-        assert!(!Dialect::is_minimax_handshake(&handshake("0.8.2")));
+        assert!(Dialect::is_minimax_handshake(&handshake("0.8.1"), LEGACY));
+        assert!(!Dialect::is_minimax_handshake(&handshake("0.8.2"), LEGACY));
         let options =
             json!([{"category":"model","type":"select","id":"model","currentValue":"fixture"}]);
         let original = ModelGuard::new(&options, None, false).record();

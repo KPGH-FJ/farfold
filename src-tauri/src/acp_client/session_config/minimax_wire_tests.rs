@@ -9,6 +9,9 @@ use tokio::{sync::mpsc, time::timeout};
 
 const PEER: &str = r#"
 const fs = require("node:fs");
+const release = require("./package.json").version;
+const expected = release === "0.9.4" ? ["acp","--no-ptc"] : ["acp"];
+if (JSON.stringify(process.argv.slice(2)) !== JSON.stringify(expected)) process.exit(13);
 const input = require("node:readline").createInterface({ input: process.stdin });
 const send = x => console.log(JSON.stringify({jsonrpc:"2.0", ...x}));
 const model = {id:"model", name:"Model", type:"select",category:"model",
@@ -40,15 +43,20 @@ input.on("line", line => {
 "#;
 
 fn fixture(root: &Path) -> AgentRow {
+    release_fixture(root, "0.8.1", "0.8.1")
+}
+
+fn release_fixture(root: &Path, version: &str, actual: &str) -> AgentRow {
     let package = root.join("node_modules/@minimax-ai/code-acp");
     fs::create_dir_all(&package).unwrap();
     fs::write(
         package.join("package.json"),
-        r#"{"name":"@minimax-ai/code-acp","version":"0.8.1","bin":{"code-acp":"acp.js"}}"#,
+        json!({"name":"@minimax-ai/code-acp","version":version,"bin":{"code-acp":"acp.js"}})
+            .to_string(),
     )
     .unwrap();
     let script = package.join("acp.js");
-    fs::write(&script, PEER).unwrap();
+    fs::write(&script, PEER.replace("0.8.1", actual)).unwrap();
     #[cfg(windows)]
     let script = Path::new(crate::node_runtime::script_argument(&script, None).unwrap());
     let node = std::env::split_paths(&std::env::var_os("PATH").unwrap())
@@ -64,7 +72,7 @@ fn fixture(root: &Path) -> AgentRow {
         command: node.to_string_lossy().into_owned(),
         args: vec![script.to_string_lossy().into_owned(), "acp".into()],
         env: vec![("MAVIS_LOCAL_RUNTIME_DISABLE_TOOLS".into(), "0".into())],
-        version: Some("0.8.1".into()),
+        version: Some(version.into()),
         handshake: None,
         created_at: 0,
         updated_at: 0,
@@ -83,29 +91,69 @@ fn minimax_protection_checks_the_launch_and_preserves_other_processes() {
         command.args(&row.args);
         command
     };
-    assert!(Dialect::minimax_launch(&row).unwrap());
-    assert!(protect(command().env("MCODE_ACP_TARGET_VERSION", "other")).is_err());
-    assert!(protect(command().arg("other")).is_err());
-    assert!(protect(&mut command()).is_ok());
+    assert_eq!(Dialect::minimax_launch(&row).unwrap(), Some("0.8.1"));
+    assert!(protect(command().env("MCODE_ACP_TARGET_VERSION", "other"), "0.8.1").is_err());
+    assert!(protect(command().arg("other"), "0.8.1").is_err());
+    assert!(protect(&mut command(), "0.8.1").is_ok());
     fs::write(
         root.join("node_modules/@minimax-ai/code-acp/package.json"),
         "{}",
     )
     .unwrap();
-    assert!(protect(&mut command()).is_err());
+    assert!(protect(&mut command(), "0.8.1").is_err());
     row.version = None;
     row.source = "custom".into();
     assert!(Dialect::minimax_launch(&row).is_err());
     row.id = "other".into();
-    assert!(!Dialect::minimax_launch(&row).unwrap());
+    assert_eq!(Dialect::minimax_launch(&row).unwrap(), None);
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn minimax_guarded_process_supports_cold_text_and_never_loads_old_work() {
+    guarded_roundtrip("0.8.1").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn minimax_ptc_release_disables_both_tools_and_inline_programs_after_restart() {
+    guarded_roundtrip("0.9.4").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn minimax_mixed_reviewed_versions_never_open_a_session() {
+    for (selection, manifest, actual, starts) in [
+        ("0.8.1", "0.9.4", "0.9.4", false),
+        ("0.9.4", "0.8.1", "0.8.1", false),
+        ("0.8.1", "0.8.1", "0.9.4", true),
+        ("0.9.4", "0.9.4", "0.8.1", true),
+    ] {
+        let folder = tempfile::tempdir().unwrap();
+        let cwd = folder.path().canonicalize().unwrap();
+        let store = MetaStore::open(&cwd.join("index.db")).unwrap();
+        let mut row = release_fixture(&cwd, manifest, actual);
+        row.version = Some(selection.into());
+        store.insert_agent(&row).unwrap();
+        let manager = AcpManager::new(cwd.join("logs"), cwd.clone());
+        assert!(
+            manager
+                .open_session(&row, &cwd, None, vec![], Arc::new(|_| {}), &store)
+                .await
+                .is_err()
+        );
+        let ops = fs::read_to_string(cwd.join("operations")).unwrap_or_default();
+        assert_eq!(
+            ops,
+            if starts { "initialize\n" } else { "" },
+            "{selection} / {manifest} / {actual}"
+        );
+        manager.stop_for_shutdown();
+    }
+}
+
+async fn guarded_roundtrip(version: &str) {
     let folder = tempfile::tempdir().unwrap();
     let cwd = folder.path().canonicalize().unwrap();
     let store = MetaStore::open(&cwd.join("index.db")).unwrap();
-    let row = fixture(&cwd);
+    let row = release_fixture(&cwd, version, version);
     store.insert_agent(&row).unwrap();
     let manager = AcpManager::new(cwd.join("logs"), cwd.clone());
     let (tx, mut rx) = mpsc::unbounded_channel();
