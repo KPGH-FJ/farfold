@@ -639,6 +639,24 @@ fn count(s: &str, units: &[&str]) -> Result<Option<u32>, Action> {
     Ok(found)
 }
 
+// An unqualified "用 Bash 工具" names an operation. A registered executor
+// with that name still takes precedence in the binding check.
+pub(super) fn requests_bash_tool(sentence: &str) -> bool {
+    let s = limits::directive(sentence);
+    s.strip_prefix('用')
+        .or_else(|| s.strip_prefix("使用"))
+        .and_then(|s| s.trim_start().strip_prefix("bash"))
+        .and_then(|s| s.trim_start().strip_prefix("工具"))
+        .is_some_and(|s| {
+            let tail = s.trim_start();
+            tail.is_empty()
+                || tail.starts_with('在')
+                || tail.starts_with("运行")
+                || tail.starts_with("执行")
+                || tail.starts_with("前台")
+        })
+}
+
 fn goals(
     task: &mut Task,
     s: &str,
@@ -841,6 +859,7 @@ fn goals(
             "run the command",
         ],
     );
+    let tools = tools || requests_bash_tool(s);
     let html = any(
         s,
         &[

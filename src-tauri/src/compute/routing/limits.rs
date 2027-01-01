@@ -304,6 +304,9 @@ fn identify(
         if !directive {
             return Ok(false);
         }
+        if interpret::requests_bash_tool(s) {
+            return Ok(false);
+        }
         // A disclosed but absent executor is never replaced. Ordinary input
         // nouns such as "用公开样表" and "不用做幻灯片" are not selectors.
         let object = rest.strip_prefix("我的").unwrap_or(rest);

@@ -79,3 +79,40 @@ fn decimal_budgets_and_descriptive_subjects_keep_their_meaning() {
         assert_scope(text, |_| true);
     }
 }
+
+#[test]
+fn bash_tool_does_not_name_an_executor_or_relax_binding_limits() {
+    let mut s = snapshot();
+    let mut p = s.paths[0].clone();
+    p.external = Some(true);
+    p.cost_bound = None;
+    let command = "请用 Bash 工具在当前工作文件夹前台运行一次检查";
+    assert!(allows(&s, command, &[], &p));
+    assert!(allows(&s, "使用 Bash 工具", &[], &p));
+    let task = interpret(&intent(), &input(command, &[]), &s);
+    assert!(task.required().iter().any(|(c, _)| *c == Tools));
+    for restriction in [
+        "不得外发",
+        "零新增费用",
+        "交给 B 执行",
+        "只用项目 Y",
+        "不调用工具",
+    ] {
+        let q = format!("{command}，{restriction}");
+        assert!(!allows(&s, &q, &[], &p), "{q}");
+    }
+    for q in [
+        "用 Bash 执行",
+        "指定 Bash 工具",
+        "请用 Bash-Agent 工具",
+        "使用模型 Bash 工具",
+        "不用 Bash 工具",
+    ] {
+        assert!(!allows(&s, q, &[], &p), "{q}");
+    }
+    assert!(matches!(run(&s, command, &[]), Hold(_)));
+    s.paths[0].methods[0].capabilities.push(Tools);
+    assert_eq!(run(&s, command, &[]), plan(&s, "AX"));
+    s.aliases.push(Alias::Agent("Bash".into(), "B".into()));
+    assert!(!allows(&s, command, &[], &p));
+}

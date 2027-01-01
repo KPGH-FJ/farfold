@@ -2,7 +2,7 @@
 
 ## 当前结论
 
-**邀请内测 G1–G4 已进入[候选收尾](../plans/active/alpha-integration.md#首版收尾清单)，两个平台均未放行。** 2026-12-30 核实主线 [#255](https://github.com/KPGH-FJ/farfold/pull/255) `d73548302`，按[现行验收](development-delivery.md#首版阻断条件)和[活动计划](../plans/agent-access.md#当前接续)分工。沿用 [#254](https://github.com/KPGH-FJ/farfold/pull/254) 的[接口](architecture.md#任务与执行接口)及[集成顺序](../plans/active/alpha-integration.md#当前执行位置)。[原型](specs/infra-journeys.md#ac-workbench-01)仅为模拟。本轮[逐家复核及受控结果](evidence/2026-12-31-alpha/README.md)尚无新增正式通过项，正式应用、真实请求和[历史限制](../AGENTS.md#当前有效的授权与限制)另核。
+**邀请内测 G1–G4 已进入[候选收尾](../plans/active/alpha-integration.md#首版收尾清单)，两个平台均未放行。** 2026-12-30 核实主线 [#255](https://github.com/KPGH-FJ/farfold/pull/255) `d73548302`，按[现行验收](development-delivery.md#首版阻断条件)和[活动计划](../plans/agent-access.md#当前接续)分工。沿用 [#254](https://github.com/KPGH-FJ/farfold/pull/254) 的[接口](architecture.md#任务与执行接口)及[集成顺序](../plans/active/alpha-integration.md#当前执行位置)。[原型](specs/infra-journeys.md#ac-workbench-01)仅为模拟。[双端候选与实测](evidence/2026-12-31-alpha/README.md)已核 Mac 一条完整手选路径，仍有停止反例。安装、真实请求及[历史限制](../AGENTS.md#当前有效的授权与限制)逐项核准。
 
 - [#209](https://github.com/KPGH-FJ/farfold/pull/209) `df8ffb0b0` 和 [#200](https://github.com/KPGH-FJ/farfold/pull/200) `02cf726bb` 均已合入。Mac 停止、恢复和服务选择与 Windows 目录、归档、提醒、服务列表等只覆盖各自样本。展示了服务不代表切换后续答生效，旧未知请求不补发。原任务和安装额度不重开。
 - [#250](https://github.com/KPGH-FJ/farfold/pull/250) `ae13dea6c`、[#251](https://github.com/KPGH-FJ/farfold/pull/251) `05f9958cb`、[#252](https://github.com/KPGH-FJ/farfold/pull/252) `e8a5ebd43`、[#253](https://github.com/KPGH-FJ/farfold/pull/253) `7fa66bcca` 已合入。沿用程序版本检查和现有 CI，工程通过和产品实测分别记录。
@@ -11,28 +11,28 @@
 
 ### NEW-30
 
-G1 [逐家原证与补核动作](evidence/2026-12-31-alpha/README.md)已按平台分开。Mac 有 19 家真实工作原件，Windows 有 2 家，含失败或未知。尚无拟发包可确认抵扣，两端分别缺 21 家受影响的目标与提交观察，完整通过均为 0/21。[逐家入口](#接入路径)关联旧样本及缺口。先核平台、接法和[累计变化](development-delivery.md#变更影响与证据复用)，再分开报[真实原证、可沿用、需实测与完整通过](development-delivery.md#邀请内测的交付判断)。优先核旧停止反例。Gemini 与 Antigravity 登录授权暂缓，Codex 仅恢复 [NEW-24 已批范围](#arch-08)，Claude 需分清服务来源。[Codex 官方工作对话接法](architecture.md#接入认证和服务配置)已有 Mac 接法与 Windows x64 只读实现，后者仅经交叉检查。缺授权不试发，历史后置不豁免整家。
+G1 [逐家原证与补核动作](evidence/2026-12-31-alpha/README.md)已按平台分开。Mac 有 19 家真实工作原件，Windows 有 2 家，含失败或未知。候选 `02d7fe7aa` 的 Mac 已有 5 家真实交付，另核 Codex 离线权限。OpenCode 后台命令在停止回复后仍写入。Windows 只有本轮工程和安装生命周期结果。Mac 完整通过 1/21（Claude 已有设置），其余 20 家仍需补验。Windows 完整通过 0/21。[逐家入口](#接入路径)关联旧样本及缺口。先核平台、接法和[累计变化](development-delivery.md#变更影响与证据复用)，再分开报[真实原证、可沿用、需实测与完整通过](development-delivery.md#邀请内测的交付判断)。优先核旧停止反例。Gemini 与 Antigravity 登录授权暂缓，Codex 仅恢复 [NEW-24 已批范围](#arch-08)，Claude 需分清服务来源。[Codex 官方工作对话接法](architecture.md#接入认证和服务配置)已有 Mac 接法与 Windows x64 只读实现，后者仅经交叉检查。缺授权不试发，历史后置不豁免整家。
 <!-- /task-current -->
 
 <!-- task-current: NEW-31 -->
 
 ### NEW-31
 
-G2 [十个场景](#共用基础设施)有分项证据（含原正式首发、同家双工作和单侧停止），[Mac 旧版双任务](evidence/2026-11-15-cycle8-observation/README.md)有 OpenCode 与 Goose 的实际命令重叠。当前候选仍缺独立安装、同家及跨家并行和完整成果续做验证。先沿原要求核差异和反例，再列未覆盖观察。[两端首次使用说明](../INTERNAL-USE.md#邀请内测首次使用)需随包核实，旧开发者实装不能替独立安装。[同目标独立草稿](../src/runtime/sessions.draft-intent.test.ts)和[单次交接](../src/runtime/task_intent.test.ts)已在本地受控环境覆盖。另核 Mac 隔离版双稿冷读、取消及设置返回。仍需安装版验证。
+G2 [十个场景](#共用基础设施)有分项证据（含原正式首发、同家双工作和单侧停止），[Mac 旧版双任务](evidence/2026-11-15-cycle8-observation/README.md)有 OpenCode 与 Goose 的实际命令重叠。当前 Mac 候选已核同家双任务、单侧前台停止、等待撤回、跨家重叠、网页操作与原对话冷续。空闲后已有部分准备连接释放。跨家满额后的撤回和两端独立首次安装未证。Windows 还缺正式桌面任务。先沿原要求核差异和反例，再列未覆盖观察。[两端首次使用说明](../INTERNAL-USE.md#邀请内测首次使用)需随包核实，旧开发者实装不能替独立安装。[同目标独立草稿](../src/runtime/sessions.draft-intent.test.ts)和[单次交接](../src/runtime/task_intent.test.ts)已在本地受控环境覆盖。Mac 正式版同目标两份草稿在重启后可分别恢复，附件保留。
 <!-- /task-current -->
 
 <!-- task-current: NEW-32 -->
 
 ### NEW-32
 
-G3 [资源、聚合和分发](specs/compute-resources.md)已在本地接回[兼容路径](../src-tauri/src/compute/paths.rs)、[权限与额度](../src-tauri/src/compute/resources/tests.rs)以及[原服务绑定](../src-tauri/src/acp_client/compute_dispatch/tests.rs)。[OpenCode 与 Goose 的三组合成进程](../src-tauri/src/acp_client/compute_dispatch/preparation/tests/peer/distribution.rs)已核复用、撤权与原对话续做。[全局费用与材料限制](../src-tauri/src/compute/resources/tests.rs)与文件夹、服务和本次要求共同生效。本地核提交前撤回、[两个执行者共用同一来源](../src-tauri/src/acp_client/compute_dispatch/preparation/tests/peer/distribution/team.rs)。[普通 Codex 指定 API](specs/compute-resources.md#ac-compute-04)已拦住长期密钥交付，不影响官方工作对话。真实来源与三组交付仍缺。历史 [OpenCode 使用 MiMo、Goose 使用 OpenRouter](evidence/2026-11-17-cycle12-stop-delivery-approval/README.md)及 [Goose 使用 MiMo](evidence/2026-11-22-cycle12-sdk-and-goose-isolation/README.md)可供查证。后者在原登记 1.59.1 可首答和冷续答，未独立核实外部账单。相同服务名不能证明同一份权益、配置一次、授权复用或费用归属。先核[三组配置身份](development-delivery.md#合并取证)和可观察条件，不指定必须使用的厂家。
+G3 [资源、聚合和分发](specs/compute-resources.md)已在本地接回[兼容路径](../src-tauri/src/compute/paths.rs)、[权限与额度](../src-tauri/src/compute/resources/tests.rs)以及[原服务绑定](../src-tauri/src/acp_client/compute_dispatch/tests.rs)。[OpenCode 与 Goose 的三组合成进程](../src-tauri/src/acp_client/compute_dispatch/preparation/tests/peer/distribution.rs)已核复用、撤权与原对话续做。[全局费用与材料限制](../src-tauri/src/compute/resources/tests.rs)与文件夹、服务和本次要求共同生效。本地核提交前撤回、[两个执行者共用同一来源](../src-tauri/src/acp_client/compute_dispatch/preparation/tests/peer/distribution/team.rs)。[普通 Codex 指定 API](specs/compute-resources.md#ac-compute-04)已拦住长期密钥交付，不影响官方工作对话。首个 Mac 候选已有两家共用同一配置完成实答，缺实际付款项目、第二份独立权益与三组真实交付。历史 [OpenCode 使用 MiMo、Goose 使用 OpenRouter](evidence/2026-11-17-cycle12-stop-delivery-approval/README.md)及 [Goose 使用 MiMo](evidence/2026-11-22-cycle12-sdk-and-goose-isolation/README.md)可供查证。后者在原登记 1.59.1 可首答和冷续答，未独立核实外部账单。相同服务名不能证明同一份权益、配置一次、授权复用或费用归属。先核[三组配置身份](development-delivery.md#合并取证)和可观察条件，不指定必须使用的厂家。
 <!-- /task-current -->
 
 <!-- task-current: NEW-33 -->
 
 ### NEW-33
 
-G4 [智能路由规格](specs/compute-routing.md)已完成首批固定输入的本地纯决策对照和自动新稿受控交接。原生提交与执行反馈已受控联验，核零、一、多项、等待中换权和未知时不重发。已区分[组合默认与等效来源顺序](../src-tauri/src/acp_client/compute_dispatch/preparation/tests.rs)，旧来源顺序不决定跨组合选择。[来源顺序的受控对照](../src-tauri/src/acp_client/compute_dispatch/preparation/tests/origins.rs)限 Apple 芯片 Mac 上同一托管 Copilot SDK 的 Responses 纯文字路径，分别核 OpenRouter 付款项目和交付条件。尚无两个真实项目的等效交付证据。实际自动路径只纳入在原工作位置有文字回答依据的接法。缺能力或费用依据仍须停发。真实交付依赖 G3 的有效组合与实测授权。手选旧样本不能代证自动派发。
+G4 [智能路由规格](specs/compute-routing.md)已完成首批固定输入的本地纯决策对照和自动新稿受控交接。原生提交与执行反馈已受控联验，核零、一、多项、等待中换权和未知时不重发。已区分[组合默认与等效来源顺序](../src-tauri/src/acp_client/compute_dispatch/preparation/tests.rs)，旧来源顺序不决定跨组合选择。[来源顺序的受控对照](../src-tauri/src/acp_client/compute_dispatch/preparation/tests/origins.rs)限 Apple 芯片 Mac 上同一托管 Copilot SDK 的 Responses 纯文字路径，分别核 OpenRouter 付款项目和交付条件。尚无两个真实项目的等效交付证据。实际自动路径只纳入在原工作位置有文字回答依据的接法。缺能力或费用依据仍须停发。真实交付依赖 G3 的有效组合与实测授权。手选实答不能代证自动派发。手选稿里“请用 Bash 工具”曾触发本机拦截，保留[工具、执行者和费用条件对照](../src-tauri/src/compute/routing/tests/limit_tokens.rs)，原安装版未发。
 <!-- /task-current -->
 
 ## 之前的版本与实测
