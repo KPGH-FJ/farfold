@@ -655,7 +655,7 @@ pub struct CatalogEntry {
     pub install_launch: Option<AgentLaunch>,
     /// Local binary probe result, when found.
     pub discovered: Option<DiscoveredBinary>,
-    /// Only direct launchers can use a local program in place of a download.
+    /// Require a complete scan when the program can be chosen before installation.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub local_scan_complete: Option<bool>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -693,7 +693,7 @@ fn catalog_entries(
                 .unwrap_or_default()
                 .iter()
                 .filter(|found| found.agent_id == def.id);
-            let direct = def.binary_args.is_some();
+            let selectable = def.binary_args.is_some() || def.bundled_program;
             CatalogEntry {
                 agent_id: def.id.into(),
                 display_name: def.display_name.into(),
@@ -714,10 +714,10 @@ fn catalog_entries(
                     .filter(|url| url.starts_with("https://")),
                 registry_version: entry.map(|entry| entry.version.clone()),
                 discovered: matches.next().cloned(),
-                local_scan_complete: (direct
+                local_scan_complete: (selectable
                     || crate::acp_client::companion::first_program_declaration(def.id).is_some())
                 .then_some(!discovered.locating && discovered.programs.is_some()),
-                discovered_alternatives: if direct {
+                discovered_alternatives: if selectable {
                     matches.cloned().collect()
                 } else {
                     vec![]

@@ -128,7 +128,7 @@ fn local_scan_marks_stale_paths_before_dispatch_and_rejects_overlapping_refreshe
 }
 
 #[test]
-fn local_scan_exposes_only_direct_alternatives_and_keeps_existing_choice() {
+fn local_scan_offers_direct_and_bundled_alternatives_and_keeps_existing_choice() {
     let paths = DiscoverySnapshot {
         programs: Some(vec![
             candidate("opencode", "/fixture/first/opencode"),
@@ -173,7 +173,17 @@ fn local_scan_exposes_only_direct_alternatives_and_keeps_existing_choice() {
         .filter(|entry| entry.agent_id != "opencode")
     {
         let companion = entry.agent_id == "pi";
+        let bundled = entry.agent_id == "codex";
         let card = serde_json::to_value(entry).unwrap();
+        if bundled {
+            assert_eq!(card["localScanComplete"], true);
+            assert_eq!(card["discovered"]["path"], "/fixture/first/codex");
+            assert_eq!(
+                card["discoveredAlternatives"][0]["path"],
+                "/fixture/second/codex"
+            );
+            continue;
+        }
         if companion {
             assert_eq!(card["localScanComplete"], true);
         } else {

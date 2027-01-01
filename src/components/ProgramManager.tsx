@@ -31,6 +31,7 @@ export interface Installation {
   selected: boolean;
   inUse: boolean;
   canUninstall: boolean;
+  canReattach?: boolean;
   sdkConversationScope?: "existingSettings" | "savedApi";
   sdkConversations?: boolean;
   sdkProgramCheck?: boolean;
@@ -234,13 +235,23 @@ export function ProgramManager({
         : R.preparationRequired;
   // A separately installed program needs an explicit choice. Surface it
   // without promoting a component or a discovered path to the active program.
+  const registered = card.status === "installed" || card.status === "connected";
+  const canReattach = (item: Installation) =>
+    !registered &&
+    !!item.managedRoot &&
+    !item.programOnly &&
+    item.canReattach === true;
   const choices =
-    unconfigured &&
-    (card.status === "installed" || card.status === "connected") &&
-    !inventory.loading &&
-    !inventory.error
-      ? items.filter((item) => item.programOnly && item.managedRoot)
-      : [];
+    inventory.loading || inventory.error
+      ? []
+      : items.filter(
+          (item) =>
+            canReattach(item) ||
+            (unconfigured &&
+              registered &&
+              item.programOnly &&
+              item.managedRoot),
+        );
   const otherItems = items.filter(
     (item) => item.id !== current?.id && !choices.includes(item),
   );
@@ -277,7 +288,7 @@ export function ProgramManager({
   const reviewChange = (
     candidate: string,
     apply: ProgramChange["apply"],
-    action: "select" | "component" | "update" = "select",
+    action: "select" | "component" | "update" | "reattach" = "select",
   ) => {
     const update = action === "update";
     if (locked || (update && installDisabled)) return;
@@ -286,6 +297,7 @@ export function ProgramManager({
     const next: ProgramChange = {
       scope: scopeFor(update),
       component: changingComponent,
+      reattach: action === "reattach",
       current: selected
         ? `${selected.version ?? S.unknownVersion} · ${selected.path}`
         : changingComponent
@@ -303,7 +315,6 @@ export function ProgramManager({
     setChange(next);
   };
 
-  const registered = card.status === "installed" || card.status === "connected";
   const canSelectProgram = registered && !!card.programEnv;
   const externalSetup = !registered && !card.installable && !card.registerable;
   const officialUrl =
@@ -451,12 +462,18 @@ export function ProgramManager({
           {!item.selected && appliesToLaunch && (
             <button
               className="btn btn-primary"
-              disabled={locked || !registered}
+              disabled={locked || (!registered && !canReattach(item))}
               onClick={() =>
                 reviewChange(
                   `${item.version ?? S.unknownVersion} · ${item.path}`,
-                  () => agents.selectInstallation(card.id, item.id),
-                  item.programOnly ? "select" : "component",
+                  canReattach(item)
+                    ? () => agents.selectInstallation(card.id, item.id, true)
+                    : () => agents.selectInstallation(card.id, item.id),
+                  canReattach(item)
+                    ? "reattach"
+                    : item.programOnly
+                      ? "select"
+                      : "component",
                 )
               }
             >
@@ -632,7 +649,11 @@ export function ProgramManager({
       {choices.length > 0 && (
         <div className="program-installations">
           <p className="auth-note">
-            {prerequisitesReady ? U.keepOrChooseInstalled : U.chooseInstalled}
+            {!registered
+              ? U.retainedProgram
+              : prerequisitesReady
+                ? U.keepOrChooseInstalled
+                : U.chooseInstalled}
           </p>
           {choices.map((item) => renderInstallation(item))}
         </div>
@@ -649,7 +670,7 @@ export function ProgramManager({
           {installOptions}
           <div className="ac-actions program-actions">
             {compact && refreshButton}
-            {card.installable && (
+            {card.installable && (registered || card.registerable) && (
               <button
                 className="btn btn-ghost"
                 disabled={locked || installDisabled || !onInstall}

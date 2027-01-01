@@ -1203,6 +1203,54 @@ it.each(["none", "discovered"] as const)(
   },
 );
 
+it("requires explicit review to recheck a retained managed installation after removal", async () => {
+  card = {
+    ...card,
+    status: "none",
+    source: null,
+    programEnv: null,
+    programPath: null,
+    installable: true,
+  };
+  inventory.items = [
+    {
+      ...record("retained", "1.0", true),
+      selected: false,
+      programOnly: false,
+      canReattach: true,
+    },
+  ];
+  const choice = button(S.select);
+  expect(choice.props.disabled).toBe(false);
+  (choice.props.onClick as () => void)();
+  expect(select).not.toHaveBeenCalled();
+  expect(review().props.change).toMatchObject({ reattach: true });
+  confirmChange();
+  await settled();
+  expect(select).toHaveBeenCalledExactlyOnceWith(card.id, "retained", true);
+});
+
+it("drops a retained program review after the registration or receipt changes", () => {
+  card = {
+    ...card,
+    status: "none",
+    source: null,
+    programEnv: null,
+    programPath: null,
+    installable: true,
+  };
+  inventory.items = [
+    { ...record("retained", "1", true), programOnly: false, canReattach: true },
+  ];
+  (button(S.select).props.onClick as () => void)();
+  const stale = review().props.onConfirm as () => void;
+  inventory.items[0] = { ...inventory.items[0], canReattach: false };
+  expect(review().props.valid).toBe(false);
+  stale();
+  expect(select).not.toHaveBeenCalled();
+  expect(button(S.select).props.disabled).toBe(true);
+});
+
 it("shows the guide beside an unregistered companion without calling its inventory empty", () => {
   card = {
     ...card,

@@ -543,6 +543,45 @@ it("offers each detected path for an explicit first connection without selecting
   );
 });
 
+it("shows each program before adding only its connection component", async () => {
+  const other = "/other/codex";
+  props.card = {
+    ...props.card,
+    id: "codex",
+    status: "discovered",
+    custom: false,
+    installable: true,
+    registerable: false,
+    localScanComplete: true,
+    programEnv: "CODEX_PATH",
+    bundledProgram: true,
+    discoveredPath: "/first/codex",
+    discoveredAlternatives: [{ agentId: "codex", path: other, version: "2.0" }],
+  };
+  let view = await settled();
+  const checks = view.setup.find(
+    (node) => node.type === AgentPrerequisites,
+  )!.props;
+  (checks.onInstallReadyChange as (ready: boolean) => void)(true);
+  (checks.onInfoChange as (info: unknown) => void)({ dependencies: [] });
+  view = await settled();
+  const choices = view.setup.filter(
+    (node) => node.type === "button" && node.props.children === A.install,
+  );
+  expect(choices).toHaveLength(2);
+  expect(choices[1].props["aria-label"]).toContain(other);
+  expect(choices[1].props.disabled).toBe(false);
+  expect(props.agents.connect).not.toHaveBeenCalled();
+  await click(choices[1]);
+  await settled();
+  expect(props.agents.connect).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({ discoveredPath: other }),
+    "/work",
+    undefined,
+    expect.anything(),
+  );
+});
+
 it("allows a failed local scan to be retried without downloading from a cached directory", async () => {
   props.card = {
     ...props.card,

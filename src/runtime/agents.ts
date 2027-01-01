@@ -764,7 +764,11 @@ export interface AgentsState {
   ) => Promise<boolean>;
   cancelInstall: (id: string) => Promise<void>;
   selectProgram: (id: string, path: string | null) => Promise<boolean>;
-  selectInstallation: (id: string, installationId: string) => Promise<boolean>;
+  selectInstallation: (
+    id: string,
+    installationId: string,
+    reattach?: boolean,
+  ) => Promise<boolean>;
   errors: Record<string, string | null>;
   failedWorkDirectories?: Record<string, string | null>;
   refresh: () => Promise<void>;
@@ -1088,9 +1092,12 @@ export function useAgents(): AgentsState {
               entry.registryVersion !== card.registryVersion))
         )
           return false;
-        if (!card.registerable)
-          return (entry.discovered?.path ?? null) === card.discoveredPath;
-        if (entry.installLaunch?.kind !== "binary") return false;
+        if (!card.registerable) {
+          if (!card.bundledProgram || !card.programEnv || !card.discoveredPath)
+            return (entry.discovered?.path ?? null) === card.discoveredPath;
+          if (!entry.bundledProgram || entry.programEnv !== card.programEnv)
+            return false;
+        } else if (entry.installLaunch?.kind !== "binary") return false;
         return (
           !!card.discoveredPath &&
           (entry.discovered?.path === card.discoveredPath ||
@@ -1374,8 +1381,15 @@ export function useAgents(): AgentsState {
   };
   const selectProgram = (id: string, path: string | null) =>
     changeProgram(id, "agent_select_program", { path });
-  const selectInstallation = (id: string, installationId: string) =>
-    changeProgram(id, "agent_installation_select", { installationId });
+  const selectInstallation = (
+    id: string,
+    installationId: string,
+    reattach = false,
+  ) =>
+    changeProgram(id, "agent_installation_select", {
+      installationId,
+      ...(reattach ? { reattach: true } : {}),
+    });
   const extensionTracker = useRef<AgentExtensionOwners | null>(null);
   if (!extensionTracker.current)
     extensionTracker.current = new AgentExtensionOwners();

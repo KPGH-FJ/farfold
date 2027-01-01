@@ -378,3 +378,64 @@ fn redirected_program_cannot_receive_a_late_handshake() {
     assert_eq!(saved.handshake, Some(original));
     assert!(!cwd.join("replacement-ran").try_exists().unwrap());
 }
+
+#[tokio::test]
+async fn retained_installation_must_pass_initialize_after_remove_and_does_not_restore_authorization()
+ {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().canonicalize().unwrap();
+    let catalog = AgentCatalog::new(data.clone());
+    let store = MetaStore::open(&data.join("store.db")).unwrap();
+    let parent = crate::managed_paths::prepare_agent_parent(&data, "opencode").unwrap();
+    let root = parent.join("install-retained");
+    fs::create_dir(&root).unwrap();
+    let program = crate::platform_tests::python_peer(&root, "opencode", PEER);
+    let mut old = prepare_discovered("opencode", program.to_str().unwrap()).unwrap();
+    old.source = "registry".into();
+    old.env.push(("REMOVED_OPTION".into(), "old".into()));
+    old.handshake = Some(json!({"stale":true}));
+    store.insert_agent(&old).unwrap();
+    crate::installations::record(&store, &old, &root).unwrap();
+    crate::installations::remember_before_remove(&store, &catalog, "opencode").unwrap();
+    crate::credentials::revoke_agent(&store, "opencode").unwrap();
+    store.remove_agent("opencode").unwrap();
+    let probe = Connections(AcpManager::new(data.join("logs"), data.clone()));
+    let lease =
+        crate::install_job::begin("test-retained-peer", tauri::ipc::Channel::new(|_| Ok(())))
+            .unwrap();
+    let item = crate::installations::inventory(&store, &catalog, "opencode")
+        .unwrap()
+        .pop()
+        .unwrap();
+    for usable in [false, true] {
+        crate::platform_tests::python_peer(
+            &root,
+            "opencode",
+            if usable { PEER } else { "raise SystemExit(1)" },
+        );
+        let (row, proof) =
+            crate::installations::Retained::review(item.clone(), data.clone(), &catalog).unwrap();
+        let result = check_candidate(
+            (&probe.0, &store, &catalog),
+            row,
+            None,
+            None,
+            lease.job.clone(),
+            None,
+            Some(super::FirstChoice::Retained(Box::new(proof))),
+        )
+        .await;
+        assert_eq!(result.is_ok(), usable, "{result:?}");
+        assert_eq!(store.get_agent("opencode").unwrap().is_some(), usable);
+        assert!(!probe.0.candidate_pending("opencode").unwrap());
+    }
+    let restored = store.get_agent("opencode").unwrap().unwrap();
+    assert!(restored.env.is_empty() && restored.handshake.is_none());
+    assert_eq!(restored.command, old.command);
+    assert_eq!(
+        crate::installations::inventory(&store, &catalog, "opencode")
+            .unwrap()
+            .len(),
+        1
+    );
+}

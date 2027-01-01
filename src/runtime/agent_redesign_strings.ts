@@ -53,6 +53,12 @@ export const AGENT_REDESIGN = {
   programWorking:
     "进行中或结果未确认的工作会阻止变更。空闲程序会在变更时自动结束。",
   programChanged: "程序状态已变化，请返回后重新选择。",
+  retainedProgram:
+    "找到之前保留的安装。核对版本和位置后，可以直接选用，无需再次下载。",
+  reattachTitle: "重新接入这份安装",
+  reattachScope:
+    "Farfold 将启动这份安装进行检查，通过后重新接入。对话历史保留，已撤销的密钥授权需重新确认。",
+  confirmReattach: "检查并重新接入",
   confirmChange: "确认更换",
   confirmUpdate: "确认更新",
   cancel: "取消",

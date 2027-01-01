@@ -101,6 +101,27 @@ it("passes the same reviewed input to first install and explicit update", async 
   );
 });
 
+it("rechecks the exact retained receipt only when explicitly reattaching, without installing", async () => {
+  const agents = render();
+  expect(await agents.selectInstallation(card.id, "keep", true)).toBe(true);
+  expect(await agents.selectInstallation(card.id, "other")).toBe(true);
+  const choices = h.invoke.mock.calls.filter(
+    ([name]) => name === "agent_installation_select",
+  );
+  expect(choices).toHaveLength(2);
+  expect(choices[0][1]).toMatchObject({
+    agentId: card.id,
+    installationId: "keep",
+    reattach: true,
+  });
+  expect(choices[1][1]).not.toHaveProperty("reattach");
+  expect(
+    h.invoke.mock.calls.some(([name]) =>
+      ["agent_install", "agent_connect"].includes(name),
+    ),
+  ).toBe(false);
+});
+
 it("keeps installation input across failure and retry without connecting a failed candidate", async () => {
   h.invoke.mockImplementationOnce(async () => {
     throw new Error("check failed");
@@ -585,6 +606,44 @@ it("accepts a second detected program only when the user selects it and the late
     path: second.path,
   });
   expect(actions()).toEqual(["agent_register", "agent_connect"]);
+});
+
+it("requires the chosen bundled alternative to survive the scan and sends only its path", async () => {
+  const { entry, program, actions } = localProgram();
+  Object.assign(entry, {
+    agentId: "codex",
+    registryId: "codex-acp",
+    programEnv: "CODEX_PATH",
+    bundledProgram: true,
+    installLaunch: {
+      kind: "npx",
+      package: "@agentclientprotocol/codex-acp",
+      args: [],
+    },
+  });
+  entry.discovered = { ...program, agentId: "codex", path: "/first/codex" };
+  const alternate = { ...entry.discovered, path: "/explicit/codex" };
+  entry.discoveredAlternatives = [alternate];
+  const agents = render();
+  await agents.refresh();
+  const chosen = { ...render().cards[0], discoveredPath: alternate.path };
+  expect(chosen.registerable).toBe(false);
+  entry.discoveredAlternatives = [];
+  expect(await agents.connect(chosen, "/work")).toBe(false);
+  expect(actions()).toEqual([]);
+  entry.discoveredAlternatives = [alternate];
+  expect(await agents.connect(chosen, "/work")).toBe(true);
+  expect(actions()).toEqual(["agent_install", "agent_connect"]);
+  expect(h.invoke).toHaveBeenCalledWith(
+    "agent_install",
+    expect.objectContaining({
+      agentId: "codex",
+      firstInstall: {
+        localPath: alternate.path,
+        registryVersion: entry.registryVersion,
+      },
+    }),
+  );
 });
 
 it("waits for the catalog listener before making the startup scan eligible", async () => {

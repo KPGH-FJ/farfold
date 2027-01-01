@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 
 use serde::Serialize;
 
-use crate::agent_catalog::{AgentDef, builtin_defs};
+use crate::agent_catalog::builtin_defs;
 use crate::shell_env;
 
 #[cfg(target_os = "macos")]
@@ -374,15 +374,6 @@ pub(crate) fn probe_versions(found: &mut [DiscoveredBinary], started: Instant) {
             entry.version = probe_version_for(&path, VERSION_TIMEOUT.min(remaining));
         }
     }
-}
-
-pub fn discover_def(def: &AgentDef, dirs: &[PathBuf]) -> Option<DiscoveredBinary> {
-    let path = find_binary(def.discovery_binary, dirs)?;
-    Some(DiscoveredBinary {
-        agent_id: def.id.to_string(),
-        path: path.to_str()?.to_owned(),
-        version: probe_version(&path),
-    })
 }
 
 pub(crate) const LOCAL_PROGRAM_CHANGED: &str = "AGENT_LOCAL_PROGRAM_CHANGED";

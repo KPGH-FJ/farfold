@@ -106,7 +106,10 @@ export function agentSetupProgram({
     );
   }
   const localPrograms =
-    !registered && card.registerable && card.discoveredPath
+    !registered &&
+    (card.registerable ||
+      (card.installable && card.bundledProgram && card.programEnv)) &&
+    card.discoveredPath
       ? [
           { path: card.discoveredPath, version: card.localVersion },
           ...(card.discoveredAlternatives ?? []),
@@ -174,13 +177,14 @@ export function agentSetupProgram({
       {(card.installable || !registered || progress) && (
         <div className="agent-program">
           {companion && <p className="auth-note">{S.companionHint}</p>}
-          {localPrograms.length === 0 ? (
-            installOptions
-          ) : (
+          {(!card.registerable || !localPrograms.length) && installOptions}
+          {localPrograms.length > 0 && (
             <>
-              <p className="auth-note">
-                {multiple ? S.chooseLocal : S.useLocal}
-              </p>
+              {(multiple || !companion) && (
+                <p className="auth-note">
+                  {multiple ? S.chooseLocal : S.useLocal}
+                </p>
+              )}
               {localPrograms.map(({ path, version }) => (
                 <div key={path} className="agent-program-path">
                   {version && <strong>{version}</strong>}
@@ -245,7 +249,11 @@ export function agentSetupProgram({
             card={card}
             agents={agents}
             inventory={managedInventory}
-            installOptions={localPrograms.length ? installOptions : undefined}
+            installOptions={
+              card.registerable && localPrograms.length
+                ? installOptions
+                : undefined
+            }
             showHeading={localPrograms.length ? false : undefined}
             sharedProgressVisible={!!progress}
             prerequisitesReady={prerequisitesReady}
