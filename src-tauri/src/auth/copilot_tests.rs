@@ -132,6 +132,19 @@ for line in sys.stdin:
     }
 }
 
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+pub(crate) fn text_installation() -> (MetaStore, tempfile::TempDir, PathBuf) {
+    let f = Fixture::with_layout(true, "1.0.112");
+    let receipt = f.store.get_setting("installations.v1").unwrap().unwrap();
+    let id = receipt[0]["id"].as_str().unwrap();
+    let key = format!("conversation.sdkInstallation.v1:{}", f.row.id);
+    f.store.set_setting(&key, &json!(id)).unwrap();
+    assert!(crate::acp_client::copilot_sdk::can_check_installation(
+        &f.row, &f.store, &f.data, id
+    ));
+    (f.store, f._temp, f.data)
+}
+
 #[test]
 fn copilot_selected_flat_package_offers_the_registered_loader_login() {
     let f = Fixture::new();
@@ -579,6 +592,101 @@ fn copilot_updated_macos_package_offers_login_only_for_the_matching_native_versi
     let mut native: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     native["version"] = json!("1.0.89");
     std::fs::write(path, native.to_string()).unwrap();
+    f.denied();
+}
+
+#[test]
+fn copilot_129_without_runtime_identity_only_supports_selected_apple_silicon_text() {
+    use crate::acp_client::copilot_sdk::can_check_installation;
+    let f = Fixture::with_layout(true, "1.0.129");
+    f.denied();
+    let receipts = f.store.get_setting("installations.v1").unwrap().unwrap();
+    let id = receipts[0]["id"].as_str().unwrap();
+    let available = |selected| can_check_installation(&f.row, &f.store, &f.data, selected);
+    assert!(!available("other-installation"));
+    assert_eq!(
+        available(id),
+        cfg!(all(target_os = "macos", target_arch = "aarch64"))
+    );
+
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    {
+        use crate::acp_client::service_connection::copilot_service_capability;
+        let key = format!("conversation.sdkInstallation.v1:{}", f.row.id);
+        f.store.set_setting(&key, &json!(id)).unwrap();
+        let mut row = f.row.clone();
+        row.handshake = Some(json!({"agentInfo":{"name":"Copilot","version":"1.0.129"}}));
+        let formats = |new| {
+            copilot_service_capability(&row, &f.store, &f.data, new)
+                .unwrap()
+                .api_types
+        };
+        assert!(formats(false).is_empty());
+        assert_eq!(formats(true), ["chat-completions", "responses"]);
+
+        let path = f.target.with_file_name("package.json");
+        let mut native: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        native["version"] = json!("1.0.112");
+        std::fs::write(path, native.to_string()).unwrap();
+        assert!(!available(id));
+        assert!(formats(true).is_empty());
+        let newer = Fixture::with_layout(true, "1.0.130");
+        let items = newer
+            .store
+            .get_setting("installations.v1")
+            .unwrap()
+            .unwrap();
+        assert!(!can_check_installation(
+            &newer.row,
+            &newer.store,
+            &newer.data,
+            items[0]["id"].as_str().unwrap()
+        ));
+    }
+}
+
+#[cfg(all(windows, target_arch = "x86_64"))]
+#[test]
+fn copilot_129_windows_login_uses_only_the_selected_node_script_and_matching_export() {
+    let mut f = Fixture::with_layout(true, "1.0.129");
+    // The installer retains the canonical root but passes Node a plain drive path.
+    let script = crate::node_runtime::script_argument(&f.loader, None)
+        .unwrap()
+        .to_owned();
+    assert_ne!(script, f.row.args[0]);
+    f.row.args[0] = script.clone();
+    f.receipts(|items| items[0]["args"] = json!(f.row.args));
+    let handshake = f.row.handshake.as_mut().unwrap();
+    handshake["agentInfo"] = json!({"name":"Copilot", "version":"1.0.129"});
+    handshake["authMethods"][0]["_meta"]["terminal-auth"]["command"] =
+        json!(f.target.to_str().unwrap().strip_prefix(r"\\?\").unwrap());
+
+    let info = f.info(&f.row);
+    let expected = vec![f.row.command.clone(), script, "login".into()];
+    assert_eq!(info.methods[0].terminal_command.as_ref(), Some(&expected));
+    let proof = crate::acp_client::auth_route::managed_terminal_proof(&f.row, &f.store, &f.data);
+    let invoke = |row| runnable_auth_method(row, "copilot-login", &proof);
+    assert_eq!(
+        derive_terminal_invocation(&f.row, &invoke(&f.row).unwrap())
+            .unwrap()
+            .argv,
+        expected
+    );
+
+    let mut changed = f.row.clone();
+    changed.handshake.as_mut().unwrap()["agentInfo"]["version"] = json!("1.0.130");
+    assert!(invoke(&changed).is_err());
+    let other = Fixture::with_layout(true, "1.0.129");
+    let mut changed = f.row.clone();
+    changed.handshake.as_mut().unwrap()["authMethods"][0]["_meta"]["terminal-auth"]["command"] =
+        json!(other.target);
+    assert!(invoke(&changed).is_err());
+    let mut changed = f.row.clone();
+    changed.handshake.as_mut().unwrap()["authMethods"][0]["_meta"]["terminal-auth"]["args"] =
+        json!(["login", "--other"]);
+    assert!(invoke(&changed).is_err());
+    f.row.args[0] = f.row.args[0].replace(r"\npm-loader.js", r"\.\npm-loader.js");
+    f.receipts(|items| items[0]["args"] = json!(f.row.args));
     f.denied();
 }
 

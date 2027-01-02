@@ -394,6 +394,20 @@ async fn failed_preview_rollback_retains_the_cleanup_token() {
     );
     assert!(f.store.list_sessions().unwrap().is_empty());
     reservation.lock().unwrap().take();
+    assert!(
+        super::session_discovery::commit_preview(
+            &f.manager,
+            &f.store,
+            f.agent.id.clone(),
+            f.cwd.clone(),
+            "history".into(),
+            incomplete.preview_token.clone(),
+            None,
+        )
+        .await
+        .is_err(),
+        "a cleanup-only token cannot commit"
+    );
     f.manager
         .close_session_owned(
             &f.agent.id,

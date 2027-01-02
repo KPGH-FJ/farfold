@@ -37,7 +37,9 @@ pub(crate) use directory::entries as directory_entries;
 pub(crate) use directory::entries_with_work as directory_entries_with_work;
 mod ea;
 pub(crate) use ea::observation as ea_observation;
+mod ownership;
 mod security;
+pub(crate) use ownership::{private_owner, protected_program};
 pub(crate) use security::observation as security_observation;
 mod security_full;
 pub(crate) use security_full::{
@@ -50,7 +52,7 @@ mod streams;
 pub(crate) use streams::{RetiredBackup, observation as streams_observation};
 mod metadata;
 pub(crate) use metadata::{
-    EntryMetadata, MetadataFailure, MetadataKind, metadata_child, metadata_file,
+    EntryMetadata, MetadataFailure, MetadataKind, metadata_child, metadata_file, private_metadata,
 };
 mod pinned;
 pub(crate) use pinned::PinnedPath;
@@ -152,6 +154,11 @@ fn info<T: Default>(file: &File, class: FILE_INFO_BY_HANDLE_CLASS) -> io::Result
     }
     Ok(result)
 }
+pub(crate) fn allocated_bytes(file: &File) -> io::Result<u64> {
+    let standard: FILE_STANDARD_INFO = info(file, FileStandardInfo)?;
+    u64::try_from(standard.AllocationSize).map_err(|_| denied())
+}
+
 pub(crate) fn stamp(file: &File) -> io::Result<Stamp> {
     if unsafe { GetFileType(handle(file)) } != FILE_TYPE_DISK {
         return Err(denied());

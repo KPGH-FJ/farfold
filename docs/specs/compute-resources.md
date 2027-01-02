@@ -1,6 +1,6 @@
 # 算力管理、聚合与分发
 
-[内测 G3](../../PRODUCT.md#当前内测交付条件)要求用户可以把自己的资源真正用于不同工作。**关闭智能路由也能完成本规格。** 手选和[自动选择](compute-routing.md)共用一套资源与执行规则。下文是目标设计，现有代码是复用位置。[当前进度](../status.md#new-32)和[实测限制](../../AGENTS.md#当前有效的授权与限制)单查。产品开发暂停。
+[内测 G3](../../PRODUCT.md#当前内测交付条件)要求用户可以把自己的资源真正用于不同工作。**关闭智能路由也能完成本规格。** 手选和[自动选择](compute-routing.md)共用一套资源与执行规则。下文是目标设计，现有代码是复用位置。[当前进度](../status.md#new-32)和[实测限制](../../AGENTS.md#当前有效的授权与限制)单查。
 
 ## AC-COMPUTE-01
 
@@ -111,7 +111,11 @@ Qquota(p) ⇔ 对每个适用且受限的窗口 g ∈ G(p)，B(p,g) ≤ A_g
 | 指定服务     | 界面对已有服务只交 `ServiceSelection(id, model, revision)`。Rust 核修订、从系统凭据库取钥，在本连接临时构造 `ServiceSnapshot`。[`ServiceIdentity`](../../src-tauri/src/credentials.rs) 的指纹覆盖端点和协议，连接修订还核模型清单和凭据引用。换钥可保持同一指纹，故仍须复核费用主体。保留 HTTPS 及重定向限制。 |
 | 既有本机服务 | 核服务归属、监听范围、实际模型、协议、设备及工具。所需接法若现有安全入口不支持，就标待适配。不得放宽通用 API 地址校验、默认信任回环地址或擅自启动推理进程。                                                                                                                                                    |
 
-沿[接法装配](../../src-tauri/src/acp_client/service_config.rs)及[配置交付](../../src-tauri/src/acp_client/service_delivery.rs)保留已有差异。OpenCode 在选中进程合并 `OPENCODE_CONFIG_CONTENT`，按真实接法用 Chat Completions、Responses 或 Messages。Codex 普通指定 API 通过 `CODEX_CONFIG`、`MODEL_PROVIDER` 和 `env_key` 选择 Responses，原厂 App Server 另核目录、权限与订阅。Goose 已有的受限中继只供其对应连接。Copilot 的指定服务限已核平台、程序与版本。禁止把现有专用接法推广为订阅反代、全局模型代理或无条件协议转换。
+沿[接法装配](../../src-tauri/src/acp_client/service_config.rs)及[配置交付](../../src-tauri/src/acp_client/service_delivery.rs)保留已有差异。OpenCode 在选中进程合并 `OPENCODE_CONFIG_CONTENT`。指定服务仅提供给可核的原生 OpenCode。原对话改选同一服务的模型后，仅允许本轮获准的模型。停止或结果不明时关停该连接的后续授权，按原来源重连，不补发。保存的 Chat Completions 和 Responses 仅复用[既有单连接保护](../../src-tauri/src/acp_client/service_config/goose_relay.rs)，原密钥留在 Farfold。Responses 限已支持的纯文字格式。含工具或不支持的历史时不删内容、不换协议。Messages 原有配置和历史保留，缺少相同保护期间停止此接法的新开与续做。Codex 普通接法不能隔离所配置的长期密钥，指定 API 暂停新开与续做。已存服务及原对话保留，不改用其他来源。原厂 App Server 另核目录、权限与订阅。Goose 与 OpenCode 各自独占本次连接，密钥及任务许可不互通。Copilot 的指定服务限已核平台、程序与版本。禁止把现有专用接法推广为订阅反代、全局模型代理或无条件协议转换。
+
+OpenCode 选用上述服务时，临时凭据只标识本次连接。握手后固定实际程序。仅认可当次直接启动的旧式 ACP 进程或新版专属服务进程。对每个请求核对端进程、当前任务许可、所选模型、用户授权和费用边界。停止后不得继续借用。本机无法确定归属、混入原密钥或已换进程时停在当前选择。保留已有拒绝规则，并在此连接关闭自动标题、摘要、预热和自动压缩。
+
+OpenCode 指定服务还要核[工具执行前保护](../../src-tauri/src/acp_client/service_config/opencode/foreground.mjs)。只在本次私有进程加载随应用提供的检查，不写用户配置。在工具执行前拒绝显式后台命令。前台超时也可能转入后台且不能可靠停止时，拦住受影响的工具调用，不代改命令、超时或审批。无法确认本次检查已加载时不向所选服务提交。普通前台、取消、无保护和不同程序的观察分别核实，不能以模型回复结束代证外部工作结束。
 
 普通 ACP 按需创建或沿原会话恢复，支持时通过 `session/set_config_option` 设置模型。以当前生效的提供方、账号或项目、原始模型 ID、推理与工具回读核实，别名只接受已核映射。只有明确的接法约束和实际回执能证明目标时才标确认。若任务所需身份不明、回读冲突、目标可能回退或外发范围不明，停止提交。不得给其他程序、插件、诊断或日志交付密钥和材料，核子进程继承范围。安装、握手和模型列表均不足以放行实际工作。
 

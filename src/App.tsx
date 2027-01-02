@@ -74,7 +74,11 @@ import { ACCESS_STRINGS } from "./runtime/access_strings";
 import { traceAfterPaint } from "./runtime/performance-trace";
 import { threads, type Attachment, type ThreadState } from "./runtime/sessions";
 import { STRINGS } from "./runtime/strings";
-import { WORKSPACE_STRINGS as W } from "./runtime/workspace_strings";
+import {
+  NewDraftReview,
+  type PreparedSelection,
+  type PendingDraft,
+} from "./components/NewDraftReview";
 import {
   historicalSelectionNeedsReview,
   storedConversationSelection,
@@ -98,11 +102,6 @@ import {
   type AgentRepairRequest,
 } from "./runtime/agent_repair";
 
-type PreparedSelection = {
-  requiresReview?: boolean;
-  service: ServiceChoice | null;
-  config: Record<string, unknown>;
-};
 export default function App() {
   const [themeMode, setThemeMode, themeStatus] = useThemePreference();
   const agents = useAgents();
@@ -283,17 +282,11 @@ export default function App() {
   const [cwdError, setCwdError] = useState(false);
   const [newAgent, setNewAgent] = useState<string | null>(null);
   const [agentRequest, setAgentRequest] = useState(0);
+  const [editorRevision, newEditor] = useState(0);
   const [preparedSelection, setPreparedSelection] = useState<
     PreparedSelection | undefined
   >();
-  const [pendingAgent, setPendingAgent] = useState<{
-    id: string;
-    selection?: PreparedSelection;
-    cwd?: string;
-    /** W3-6：从某条消息开新对话时，待回填为新草稿的文字与附件。 */
-    seed?: { text: string; attachments: DraftAttachment[] };
-    history?: boolean;
-  } | null>(null);
+  const [pendingAgent, setPendingAgent] = useState<PendingDraft | null>(null);
   const [preservingDraft, setPreservingDraft] = useState(false);
   const [draftActionError, setDraftActionError] = useState<string | null>(null);
   const [importOpen, setImportOpen] = useState(false);
@@ -785,6 +778,41 @@ export default function App() {
       stop?.();
     };
   }, []);
+  const applyNewChoice = (agentId: string, selection?: PreparedSelection) => {
+    allowAutomaticConnection(agentId);
+    setNewAgent(agentId);
+    setPreparedSelection(selection);
+    setAgentRequest((n) => n + 1);
+    routeHistory.current = [];
+    setView({ kind: "start" });
+  };
+  const fromNewDraft = () =>
+    currentView.current.kind === "settings" &&
+    routeHistory.current.at(-1)?.kind === "start" &&
+    !routeHistory.current.at(-1)?.historyImport;
+  const chooseService = afterBrowserClose(
+    (id: string, service: ServiceChoice, current: () => boolean) => {
+      const draft = composerDrafts.read("new");
+      if (
+        !fromNewDraft() ||
+        !current() ||
+        unreadyCandidate(id) ||
+        draft.sendPending ||
+        draft.pendingConversation
+      )
+        return;
+      const keep =
+        newConversationChoice.agentId === id &&
+        !replacesDraftChoice(newConversationChoice, id, {
+          service,
+          config: newConversationChoice.config,
+        });
+      applyNewChoice(id, {
+        service,
+        config: keep ? { ...newConversationChoice.config } : {},
+      });
+    },
+  );
   const useAgent = afterBrowserClose(
     (
       agentId: string,
@@ -809,11 +837,7 @@ export default function App() {
         setPendingAgent({ id: agentId, selection });
         return;
       }
-      allowAutomaticConnection(agentId);
-      setNewAgent(agentId);
-      setPreparedSelection(selection);
-      setAgentRequest((n) => n + 1);
-      goNew();
+      applyNewChoice(agentId, selection);
     },
   );
   /** W3-9：从索引读取已保存的服务与配置，再走现有的新草稿流程。 */
@@ -1061,6 +1085,12 @@ export default function App() {
             />
           ) : (
             <EmptyState
+              key={editorRevision}
+              onNewDraft={() => {
+                setNewAgent(null);
+                setPreparedSelection(undefined);
+                newEditor((v) => v + 1);
+              }}
               agents={agents.cards}
               discovery={agents}
               initialAgentId={newAgent}
@@ -1271,6 +1301,8 @@ export default function App() {
             onGeneralRequestHandled={() => setGeneralRequest(null)}
             onTabChange={setSettingsTab}
             onReturn={returnToOrigin}
+            readyForConversation={readyForConversation}
+            onUseService={fromNewDraft() ? chooseService : undefined}
             onManageAgent={(agentId) => openAgents(agentId, "manage")}
             onOpenAgents={() => openAgents(undefined, "manage")}
             onResumeDraft={goNew}
@@ -1381,54 +1413,16 @@ export default function App() {
             }
           }}
         >
-          <div className="workspace-dialog-body new-draft-review">
-            <p>{R.newWithSettingsHint}</p>
-            <section>
-              <h3>{R.nextDraft}</h3>
-              <strong>
-                {agents.cards.find((card) => card.id === pendingAgent.id)
-                  ?.name ?? pendingAgent.id}
-              </strong>
-              <dl>
-                <dt>{R.source}</dt>
-                <dd>
-                  {pendingAgent.selection?.requiresReview
-                    ? R.unknownSource
-                    : pendingAgent.selection?.service
-                      ? `${W.savedSource} · ${pendingAgent.selection.service.model}`
-                      : R.existing}
-                </dd>
-                <dt>{R.folder}</dt>
-                <dd>
-                  {pendingAgent.cwd ?? newConversationChoice.cwd ?? R.noFolder}
-                </dd>
-              </dl>
-              <p>{R.savedConfig}</p>
-            </section>
-            {(composerDrafts.read("new").text ||
-              composerDrafts.read("new").attachments.length > 0) && (
-              <section>
-                <h3>{R.currentDraft}</h3>
-                <p className="new-draft-preview">
-                  {composerDrafts.read("new").text}
-                </p>
-                <p>
-                  {R.attachmentCount(
-                    composerDrafts.read("new").attachments.length,
-                  )}
-                </p>
-                <p>{R.preserveHint}</p>
-              </section>
-            )}
-            {pendingAgent.seed && (
-              <section>
-                <h3>{R.includedMessage}</h3>
-                <p className="new-draft-preview">{pendingAgent.seed.text}</p>
-                <p>{R.attachmentCount(pendingAgent.seed.attachments.length)}</p>
-              </section>
-            )}
-            {draftActionError && <p role="alert">{draftActionError}</p>}
-          </div>
+          <NewDraftReview
+            pendingAgent={pendingAgent}
+            draft={composerDrafts.read("new")}
+            agentName={
+              agents.cards.find((card) => card.id === pendingAgent.id)?.name ??
+              pendingAgent.id
+            }
+            folder={newConversationChoice.cwd}
+            error={draftActionError}
+          />
           <footer>
             <button
               type="button"

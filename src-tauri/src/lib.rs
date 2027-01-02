@@ -11,6 +11,7 @@ mod audio_preview;
 mod auth;
 mod browser_sharing;
 mod browser_workspace;
+pub mod compute;
 mod conversation_directory;
 mod credentials;
 mod data_reset;
@@ -76,6 +77,7 @@ pub fn run_process_helper_if_requested() -> Option<i32> {
     #[cfg(windows)]
     {
         windows_process::run_if_requested()
+            .or_else(acp_client::official_preflight::helper_if_requested)
     }
     #[cfg(not(windows))]
     {
@@ -110,11 +112,22 @@ fn dispatch_storage_command<R: tauri::Runtime>(
         invoke.resolver.reject("本机资料尚未就绪，请先完成资料恢复");
         return true;
     }
-    if invoke.message.command() == "settings_set"
-        && matches!(invoke.message.payload(), tauri::ipc::InvokeBody::Json(payload)
-            if payload.get("key").and_then(serde_json::Value::as_str).is_some_and(auth::settings_write_awaited_on_exit))
-    {
-        return auth::dispatch_exit_settings(invoke);
+    let command = invoke.message.command();
+    if matches!(command, "settings_get" | "settings_set") {
+        let key = match invoke.message.payload() {
+            tauri::ipc::InvokeBody::Json(payload) => {
+                payload.get("key").and_then(serde_json::Value::as_str)
+            }
+            _ => None,
+        };
+        let Some(key) = key.filter(|key| meta_store::MetaStore::public_preference(key).is_ok())
+        else {
+            invoke.resolver.reject("请在账号与服务中查看或修改此设置");
+            return true;
+        };
+        if command == "settings_set" && auth::settings_write_awaited_on_exit(key) {
+            return auth::dispatch_exit_settings(invoke);
+        }
     }
     dispatch(invoke)
 }
@@ -275,6 +288,7 @@ pub fn run() {
                 agent_install::agent_remove,
                 data_reset::farfold_data_clear,
                 installations::agent_installations,
+                installations::space::agent_installation_space,
                 acp_client::pi_sdk::agent_sdk_conversation_select,
                 acp_client::copilot_sdk::agent_sdk_program_check,
                 installations::agent_installation_select,
@@ -339,6 +353,16 @@ pub fn run() {
                 manual_auth::auth_manual_get,
                 manual_auth::auth_manual_set,
                 manual_auth::auth_manual_run,
+                compute::source::compute_verify_source,
+                acp_client::compute_dispatch::preparation::compute_prepare,
+                acp_client::compute_dispatch::preparation::compute_confirm_preparation,
+                acp_client::compute_dispatch::preparation::compute_cancel_preparation,
+                compute::commands::compute_resources,
+                compute::commands::compute_set_access,
+                compute::commands::compute_set_automatic,
+                compute::commands::compute_set_paused,
+                compute::commands::compute_set_scope,
+                compute::commands::compute_set_global_limits,
                 credentials::credential_list,
                 api_test::api_models,
                 api_test::api_test,

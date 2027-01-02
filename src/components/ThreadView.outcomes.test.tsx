@@ -8,6 +8,8 @@ import {
   freshThreadState,
 } from "../runtime/session_projection";
 import { threads, type ThreadState } from "../runtime/sessions";
+import { finishHistoryPrefix } from "../runtime/history_replay";
+import { applySessionEvent } from "../runtime/session_event_projection";
 import { STRINGS } from "../runtime/strings";
 import { ThreadView } from "./ThreadView";
 import { ApprovalCard } from "./thread-items";
@@ -143,4 +145,43 @@ it("does not claim approval while its remember decision is still undoable", () =
   ).toBe(false);
   threads.undoPermissionDecision(s.key, "remember");
   expect(s.pendingPermissions[0].decision).toBeNull();
+});
+
+it("keeps an unverified replayed command unknown in both the group and the step", () => {
+  const thread = freshThreadState("a:/p:tools", "a", "/p", "tools");
+  const owner = { connectionId: "owner", sessionId: "tools" };
+  thread.connectionId = owner.connectionId;
+  const toolCallId = "replay-0-1";
+  applySessionEvent(
+    thread,
+    {
+      sessionId: owner.sessionId,
+      update: {
+        sessionUpdate: "tool_call",
+        toolCallId,
+        kind: "execute",
+        title: "Example",
+        status: "completed",
+      },
+    },
+    false,
+  );
+  applySessionEvent(
+    thread,
+    { kind: "toolResultUnconfirmed", ...owner, toolCallId },
+    false,
+  );
+  finishHistoryPrefix(thread);
+  const html = render(thread);
+  const group = html.split('class="workspace-steps"')[1]!;
+  expect(group.split("</summary>")[0]).toContain("步骤结果未知");
+  expect(group).toContain('<span class="tail">步骤结果未知</span>');
+  expect(html).not.toContain('class="g ok"');
+  expect(html).not.toContain("执行 · 步骤已结束");
+  expect(html).not.toContain("执行 · 已拒绝");
+  expect(thread.items).toMatchObject([
+    { kind: "tool", call: { toolCallId, status: "completed" } },
+  ]);
+  expect(thread.activeToolCallIds).toEqual([]);
+  expect(thread.queued).toEqual([]);
 });

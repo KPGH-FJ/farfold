@@ -42,11 +42,16 @@ impl Identity {
         Self::capture(self.pid).as_ref() == Some(self)
     }
 
-    /// An authenticated Farfold helper must be the direct child of this exact
-    /// still-live Agent process. Code identity is checked by the Mach primitive.
+    /// The Mach primitive checks the helper's code identity separately.
     #[cfg(target_os = "macos")]
     pub(crate) fn helper(&self, pid: u32, uid: u32) -> bool {
-        if pid == 0 || uid != self.uid || Self::capture(self.pid).as_ref() != Some(self) {
+        uid == self.uid && self.direct_child(pid)
+    }
+
+    /// Process relationship only. Callers must also verify the selected image.
+    #[cfg(target_os = "macos")]
+    pub(crate) fn direct_child(&self, pid: u32) -> bool {
+        if pid == 0 || !self.alive() {
             return false;
         }
         let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
@@ -60,7 +65,7 @@ impl Identity {
                 size,
             )
         };
-        count == size && info.pbi_uid == uid && info.pbi_ppid == self.pid
+        count == size && info.pbi_uid == self.uid && info.pbi_ppid == self.pid
     }
 
     #[cfg(not(target_os = "macos"))]

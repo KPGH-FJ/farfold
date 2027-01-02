@@ -154,6 +154,139 @@ async fn same_agent_directory_and_source_isolate_processes_stop_and_preparation(
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn independent_profile_cannot_be_tested_through_a_preparation_peer() {
+    use crate::acp_client::session::SessionOpenIntent;
+    for (before_read, intent) in [
+        (true, SessionOpenIntent::Preparation),
+        (false, SessionOpenIntent::Preparation),
+        (false, SessionOpenIntent::Regular),
+    ] {
+        let mut f = Fixture::new();
+        f.row.id = "registry:codex-acp".into();
+        f.row.source = "registry".into();
+        f.store.insert_agent(&f.row).unwrap();
+        let profile = f.cwd.join("codex-app-server");
+        if before_read {
+            std::fs::create_dir(&profile).unwrap();
+        }
+        let opened = f
+            .manager
+            .open_session_admitted_with_mcp(
+                &f.row,
+                &f.cwd,
+                None,
+                vec![],
+                Arc::new(|_| {}),
+                &f.store,
+                None,
+                None,
+                None,
+                None,
+                None,
+                None,
+                intent,
+            )
+            .await
+            .expect("the original connection can still read model options");
+        if !before_read {
+            std::fs::create_dir(&profile).unwrap();
+        }
+        let result = f
+            .manager
+            .session_prompt(
+                &f.row.id,
+                &f.cwd,
+                &opened.session_id,
+                serde_json::from_value(json!([{"type":"text","text":"test"}])).unwrap(),
+            )
+            .await;
+        assert_eq!(
+            result.unwrap_err(),
+            "FAILED: 请在新对话中核对独立登录和权限后再发送"
+        );
+        assert!(f.store.list_sessions().unwrap().is_empty());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_existing_conversation_keeps_its_peer_after_independent_profile_setup() {
+    let mut f = Fixture::new();
+    f.row.id = "registry:codex-acp".into();
+    f.row.source = "registry".into();
+    f.store.insert_agent(&f.row).unwrap();
+    std::fs::write(
+        f.cwd.join("peer.py"),
+        PEER.replace(
+            "  prompt=m",
+            "  reply(m,{'stopReason':'end_turn'})\n  continue",
+        ),
+    )
+    .unwrap();
+    let (id, events) = open(&f).await;
+    for turn in 1..=2 {
+        if turn == 2 {
+            std::fs::create_dir(f.cwd.join("codex-app-server")).unwrap();
+        }
+        f.manager
+            .session_prompt(
+                &f.row.id,
+                &f.cwd,
+                &id,
+                serde_json::from_value(json!([{"type":"text","text":"follow up"}])).unwrap(),
+            )
+            .await
+            .unwrap();
+        until(|| {
+            events
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|event| event["kind"] == "turnEnd" && event["stopReason"] == "end_turn")
+                .count()
+                == turn
+        })
+        .await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn profile_change_reserves_both_registrations_and_keeps_the_original_idle_peer() {
+    let mut f = Fixture::new();
+    f.row.id = "registry:codex-acp".into();
+    f.row.source = "registry".into();
+    f.store.insert_agent(&f.row).unwrap();
+    let (id, _) = open(&f).await;
+    let peer = f
+        .manager
+        .session_connection(&f.row.id, &f.cwd, &id)
+        .unwrap();
+    let mut other = f.row.clone();
+    other.id = "codex".into();
+    other.command = f.cwd.join("other").to_string_lossy().into_owned();
+    other.args.clear();
+    let reserve = || {
+        f.manager
+            .reserve_preparation_action(&other, &other.command, &["logout".into()])
+    };
+    let active = peer.life.work().unwrap();
+    assert!(reserve().is_err());
+    drop(active);
+    let scope = reserve().unwrap();
+    assert!(peer.life.work().is_err());
+    assert!(f.manager.reserve_account_change(&f.row.id).is_err());
+    scope.retire_profile_copies().await.unwrap();
+    drop(scope);
+    assert!(peer.life.work().is_ok());
+    assert_eq!(
+        f.manager
+            .session_connection(&f.row.id, &f.cwd, &id)
+            .unwrap()
+            .connection_id,
+        peer.connection_id
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn rejected_existing_settings_preparation_reaps_only_its_new_process() {
     use crate::acp_client::session::SessionOpenIntent;
 

@@ -9,6 +9,7 @@ use std::{io::Read as _, path::Path, sync::atomic::Ordering};
 use serde::Serialize;
 use tauri::{AppHandle, Manager as _, ipc::Channel};
 
+use super::codex_daily::transport::login as profile_login;
 use super::manager::{AcpManager, validate_cwd_async};
 use super::recipes::{TerminalActionDeclaration, TerminalActionLaunch};
 use crate::{
@@ -77,6 +78,54 @@ fn recorded_installations(store: &MetaStore) -> Result<Vec<Installation>, String
         .transpose()
         .map_err(|_| "无法核对配置程序来源，请重新查看")?
         .unwrap_or_default())
+}
+
+/// A binary supplement needs the one reviewed executable under its receipt,
+/// excluding aliases, reparse points and files linked from another package.
+pub(super) fn managed_binary(
+    row: &AgentRow,
+    store: &MetaStore,
+    data: &Path,
+    relative: &Path,
+) -> Option<()> {
+    use crate::{
+        file_access::{open_directory, open_relative, stamp},
+        managed_paths::{Layout, recorded_root},
+    };
+    if row.source != "registry" || !relative.is_relative() {
+        return None;
+    }
+    let entries = recorded_installations(store).ok()?;
+    let mut exact = entries.iter().filter(|entry| {
+        entry.agent_id == row.id && entry.command == row.command && entry.args == row.args
+    });
+    let entry = exact.next()?;
+    if exact.next().is_some()
+        || entry.source != "managed"
+        || entry.program_only
+        || entry.version != row.version
+        || entry.node_launch.is_some()
+        || entry.release.is_some()
+    {
+        return None;
+    }
+    let root = recorded_root(
+        data,
+        &row.id,
+        Path::new(entry.managed_root.as_deref()?),
+        Layout::Agent,
+        false,
+    )?;
+    let command = root.join(relative);
+    if command.as_os_str() != Path::new(&row.command).as_os_str()
+        || command.canonicalize().ok()?.as_os_str() != command.as_os_str()
+    {
+        return None;
+    }
+    let directory = open_directory(&root).ok()?;
+    let file = open_relative(&directory, relative).ok()?;
+    let info = stamp(&file).ok()?;
+    (info.regular && info.links == 1).then_some(())
 }
 
 pub(super) fn has_registry_installation(
@@ -193,6 +242,9 @@ pub(crate) fn actions_for(
     row: &AgentRow,
     data: &Path,
 ) -> Result<Vec<PreparationAction>, String> {
+    if super::extension_inventory::launch::codex_registration(&row.id) {
+        return Ok(profile_login::action(row, data).into_iter().collect());
+    }
     if row.id == amp_login::AGENT {
         return amp_login::action(store, row, data).map(|action| action.into_iter().collect());
     }
@@ -281,6 +333,18 @@ fn run_terminal(
     if action.id == amp_login::ACTION {
         amp_login::check_environment(&env)?;
     }
+    let check = if profile_login::applies(action) {
+        // This preparation runs on the blocking owner. Keep the family claim
+        // until every idle independent process has retired and the PTY exits.
+        // Original ACP and configured API sessions keep their own credentials.
+        super::manager::runtime().block_on(scope.retire_profile_copies())?;
+        if !operation.interested() || manager.shutting_down.load(Ordering::SeqCst) {
+            return Err("AUTH_CANCELLED".into());
+        }
+        Some(profile_login::check(row, manager.data_directory(), action))
+    } else {
+        None
+    };
     let env: Vec<_> = env.into_iter().collect();
     let sink = auth::terminal_output(
         ownership.output,
@@ -288,7 +352,7 @@ fn run_terminal(
         scope,
         Some(ownership.attempt),
     );
-    pty.spawn_controlled(
+    pty.spawn_prepared(
         &action.command,
         &action.args,
         &env,
@@ -301,6 +365,7 @@ fn run_terminal(
         },
         sink,
         operation.abandoned,
+        check,
     )
     .map_err(|error| {
         if error == "AUTH_CANCELLED" {

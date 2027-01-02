@@ -18,7 +18,12 @@ import {
   canContinueAfterCompletion,
   type CompletionEvent,
 } from "./completion";
-import { hasAgentReply, roundResult, type RoundResult } from "./round_result";
+import {
+  currentRoundItems,
+  hasAgentReply,
+  roundResult,
+  type RoundResult,
+} from "./round_result";
 import { pauseQueue } from "./queue";
 import { retirePromptSubmission } from "./prompt_admission";
 import { forgetConfigurationPause } from "./configuration_pause";
@@ -302,17 +307,18 @@ export function pushNotification(s: ThreadState, update: unknown): void {
   );
 }
 
-/** Original history displays a stopped reply without settling any live work. */
-export function applyHistoricalReplyStopped(
+/** An official history outcome never settles any live work. */
+export function applyHistoricalReplyOutcome(
   s: ThreadState,
   event: unknown,
-  precedingStopId?: string,
+  preceding?: { id: string; kind: string },
 ): boolean {
   if (!event || typeof event !== "object" || Array.isArray(event)) return false;
   const marker = event as Record<string, unknown>;
   if (
     Object.keys(marker).length !== 4 ||
-    marker.kind !== "historicalReplyStopped" ||
+    (marker.kind !== "historicalReplyStopped" &&
+      marker.kind !== "historicalReplyFailed") ||
     !s.nativeSessionId ||
     !s.connectionId ||
     marker.nativeSessionId !== s.nativeSessionId ||
@@ -327,27 +333,31 @@ export function applyHistoricalReplyStopped(
   if (user?.kind !== "user" || user.messageId !== marker.userMessageId)
     return false;
   const source = lastItem(s);
+  const paired =
+    preceding?.id === marker.userMessageId && preceding.kind === marker.kind;
+  const failed = marker.kind === "historicalReplyFailed";
+  if (failed && !paired) return false;
+  const message = failed
+    ? STRINGS.thread.historyReplyFailure
+    : STRINGS.thread.stopped;
   if (
-    precedingStopId === marker.userMessageId &&
+    paired &&
     source?.kind === "raw" &&
     source.streamNeutral &&
     source.label === "notification"
   )
-    source.label = "historicalReplyStopped";
+    source.label = marker.kind;
   if (
     s.items
       .slice(userIndex + 1)
-      .some(
-        (item) =>
-          item.kind === "notice" && item.message === STRINGS.thread.stopped,
-      )
+      .some((item) => item.kind === "notice" && item.message === message)
   )
     return true;
   sealStreams(s);
   s.items.push({
     kind: "notice",
     id: nextItemId(),
-    message: STRINGS.thread.stopped,
+    message,
     time: Date.now(),
   });
   return true;
@@ -633,6 +643,7 @@ function upsertToolCall(
           toolCallId,
           title: permTitle ?? "",
           kind: "other",
+          kindOmitted: true,
           status: "pending",
           locations: [],
           content: [],
@@ -648,7 +659,13 @@ function upsertToolCall(
   const replacesOutput =
     newCall || (update.rawOutput !== undefined && update.rawOutput !== null);
   if (replacesOutput) clearToolMedia(call);
-  if (replacesOutput || statusChanged) delete call.resultUnconfirmed;
+  // A later ordinary tool update cannot prove a background process exited.
+  if (
+    newCall ||
+    (call.resultUnconfirmed !== "background" &&
+      (replacesOutput || statusChanged))
+  )
+    delete call.resultUnconfirmed;
   if (update.title !== undefined && update.title !== null) {
     call.title = String(update.title);
   }
@@ -657,6 +674,7 @@ function upsertToolCall(
   }
   if (update.kind !== undefined && update.kind !== null) {
     call.kind = String(update.kind);
+    delete call.kindOmitted;
   }
   if (typeof status === "string") call.status = status;
   // ACP v1 nullable optional fields treat null like omission. Explicit []
@@ -1188,7 +1206,7 @@ export function applyTurnEnd(
   clearPendingRequests(s);
   sealStreams(s);
   const { status, error } = completion(event);
-  const round = s.items.slice(s.roundItemBase);
+  const round = currentRoundItems(s);
   const replyReceived = !event.resultUnconfirmed && hasAgentReply(round);
   const compactions = round.flatMap((item) =>
     item.kind === "compaction" ? [item] : [],
@@ -1212,7 +1230,9 @@ export function applyTurnEnd(
         : status === "done"
           ? maintenance === "maintenance_failed"
             ? "failed"
-            : result === "pending" || maintenance
+            : result === "pending" ||
+                result === "background_unknown" ||
+                maintenance
               ? "stopped"
               : "no_result"
           : status,
@@ -1224,9 +1244,7 @@ export function applyTurnEnd(
     stopReason: event.stopReason,
     error,
     ...(event.failedWorkCloseAvailable && { failedWorkCloseAvailable: true }),
-    diffCount: diffCountInItems(s.items.slice(s.roundItemBase)),
-    artifactCount: roundArtifactCount(s),
-    artifactToolItemIds: roundToolItemIds(s),
+    ...roundArtifacts(s, round),
     compactionItemIds: round.flatMap((item) =>
       item.kind === "compaction" ? [item.id] : [],
     ),
@@ -1269,9 +1287,7 @@ export function applyConnectionLost(s: ThreadState, reason?: unknown): void {
       kind: "settled",
       id: nextItemId(),
       status: "unknown",
-      diffCount: diffCountInItems(s.items.slice(s.roundItemBase)),
-      artifactCount: roundArtifactCount(s),
-      artifactToolItemIds: roundToolItemIds(s),
+      ...roundArtifacts(s, currentRoundItems(s)),
       time: Date.now(),
     });
   }
@@ -1290,11 +1306,14 @@ function appendSettledRound(
   thread.items.push(item);
 }
 
-function roundToolItemIds(s: ThreadState): string[] {
-  return s.items
-    .slice(s.roundItemBase)
-    .filter((item) => item.kind === "tool")
-    .map((item) => item.id);
+function roundArtifacts(s: ThreadState, round: ThreadItem[]) {
+  return {
+    diffCount: diffCountInItems(round),
+    artifactCount: roundArtifactCount(s, round),
+    artifactToolItemIds: round
+      .filter((item) => item.kind === "tool")
+      .map((item) => item.id),
+  };
 }
 
 function readTerminalCommand(value: unknown): TerminalCommandPermission | null {

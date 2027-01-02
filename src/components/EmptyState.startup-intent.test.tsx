@@ -577,6 +577,8 @@ function checkedConversation() {
             id: "official-check",
             modelOptionId: "model",
             reasoningOptionId: "reasoning",
+            zeroSend: true,
+            workspaceWrite: true,
           },
         }
       : null,
@@ -629,6 +631,9 @@ it("moves unsent text and attachments to the declared conversation without sendi
     configOptions: { model: "saved-model", reasoning: "high" },
     fresh: true,
     openPurpose: "codex-official-check",
+    draftIntent: { id: expect.any(String), attempt: 1 },
+    inquirySignal: expect.any(AbortSignal),
+    inquiryCurrent: expect.any(Function),
   });
   expect(props.onStarted).toHaveBeenCalledExactlyOnceWith(
     state.key,

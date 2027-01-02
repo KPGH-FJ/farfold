@@ -20,6 +20,7 @@ pub(super) async fn resolve(
     store: &MetaStore,
     prepared: Option<PreparedService>,
     pi_sdk: bool,
+    existing: Option<crate::compute::resources::Existing>,
 ) -> Result<Environment, String> {
     let mut environment_agent = agent.clone();
     if !pi_sdk {
@@ -37,7 +38,7 @@ pub(super) async fn resolve(
         .collect();
     let (mut environment, service_delivery, service_relay) = match prepared {
         Some(prepared) => (prepared.environment, prepared.delivery, prepared.relay),
-        None if pi_sdk => {
+        None if pi_sdk || existing.is_none() => {
             let mut environment = crate::shell_env::command_env();
             crate::shell_env::EnvNames::current().extend(
                 &mut environment,
@@ -48,7 +49,11 @@ pub(super) async fn resolve(
         None => {
             let environment = store
                 .run(move |store| {
-                    crate::credentials::environment_for_launch(store, &environment_agent)
+                    crate::credentials::environment_for_launch(
+                        store,
+                        &environment_agent,
+                        existing.as_ref().ok_or("缺少原连接权限")?,
+                    )
                 })
                 .await?;
             (environment, None, None)

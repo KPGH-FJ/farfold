@@ -6,7 +6,10 @@ vi.mock("react", async (original) => {
   return { ...react, useState: vi.fn(react.useState) };
 });
 const h = vi.hoisted(() => ({ invoke: vi.fn() }));
-vi.mock("@tauri-apps/api/core", () => ({ invoke: h.invoke }));
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: h.invoke,
+  Channel: class {},
+}));
 
 it("recovers an opinion-only prepared conversation from its saved owner", async () => {
   const formerOwner = "example:/work:old-preparation";

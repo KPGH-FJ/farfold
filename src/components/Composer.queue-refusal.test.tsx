@@ -1318,3 +1318,64 @@ it("keeps the revised meeting and the other same-name invitation across a late u
     invoke.mock.calls.filter(([cmd]) => cmd === "session_prompt"),
   ).toHaveLength(1);
 });
+
+it.each(["withdraw", "replace", "retry"] as const)(
+  "keeps the unsent limit warning only on the rejected queue entry after %s",
+  async (action) => {
+    const { Composer } = await import("./Composer");
+    const { threads } = await import("../runtime/sessions");
+    const { draftPersistence } = await import("../runtime/drafts");
+    const { SENDING_STRINGS } = await import("../runtime/sending_strings");
+    const warning = SENDING_STRINGS.computeHold.limits;
+    const thread = threads.markOpenFailed(
+      "a:/p:limits",
+      "a",
+      "/p",
+      "limits",
+      "fixture",
+    );
+    thread.openError = null;
+    thread.connectionId = "owned";
+    const input: PromptBlock[] = [{ type: "text", text: "Handout" }];
+    let calls = 0;
+    invoke.mockImplementation(async (command) => {
+      if (command === "session_prompt") {
+        if (++calls === 1)
+          return { status: "rejected", reason: "compute_limits" };
+        return { status: "accepted" };
+      }
+      return command === "session_index_list" ? [] : null;
+    });
+    await draftPersistence.load();
+    await expect(threads.send(thread.key, input)).resolves.toMatchObject({
+      status: "rejected",
+      reason: "compute_limits",
+    });
+    const warnsInThread = () =>
+      thread.items.some(
+        (item) => item.kind === "notice" && item.message === warning,
+      );
+    const warningVisible = () =>
+      warnsInThread() || editor(Composer, thread).html.includes(warning);
+    expect(warningVisible()).toBe(true);
+    expect(thread.queued[0]).toBe(input);
+    if (action !== "retry") {
+      const other = structuredClone(input);
+      if (action === "replace") threads.replaceQueued(thread.key, input, other);
+      else {
+        await threads.send(thread.key, other);
+        expect(warningVisible()).toBe(true);
+        threads.dequeue(thread.key, 0, input);
+      }
+      expect(thread.queued).toEqual([other]);
+      expect(warningVisible()).toBe(false);
+    }
+    expect(calls).toBe(1);
+    await threads.continueQueue(thread.key);
+    expect(calls).toBe(2);
+    expect(thread.queued).toHaveLength(0);
+    expect(warningVisible()).toBe(false);
+    expect(thread.items.filter((item) => item.kind === "user")).toHaveLength(1);
+    await draftPersistence.flush();
+  },
+);

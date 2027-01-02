@@ -16,6 +16,18 @@ export const ERROR_STRINGS = {
   agentStartFailed: "程序未能启动，请检查程序文件和资料文件夹后重试",
   installStableVersionMismatch: (candidate: string, stable: string) =>
     `目录提供的版本是 ${candidate}，官方稳定版是 ${stable}。原设置已保留，请等目录同步后再更新。`,
+  accountIsolationUnavailable:
+    "这台电脑无法隔离原账号进行离线核对。请检查系统是否支持所需的进程隔离。原内容已保留。",
+  accountOriginalUnavailable:
+    "无法核对原账号。请先检查原来的官方登录和目录权限。原内容已保留。",
+  accountProgramRequired:
+    "无法确认官方程序。请在「程序管理」核对所选安装，或手动选择随附程序。原内容已保留。",
+  accountProfileRequired:
+    "请在「准备与连接」完成独立登录，使用原账号和同一工作区。原内容已保留。",
+  accountProfileChanged:
+    "无法确认独立登录目录的权限或配置。请检查目录归属和额外配置。原内容已保留。",
+  accountUnconfirmed:
+    "无法确认两次登录使用同一账号和工作区。请在「准备与连接」核对原登录和独立登录。原内容已保留。",
   agentOpenTimeout:
     "打开对话尚未确认完成，等待已超时。原内容已保留，请先查看是否有待处理的提示。",
   agentOpenClosed:

@@ -1,7 +1,7 @@
 import type { AgentBusy, InstallProgress } from "./agents";
 import { STRINGS } from "./strings";
 
-function byteSize(bytes: number): string {
+export function byteSize(bytes: number): string {
   const units = ["B", "KiB", "MiB", "GiB", "TiB", "PiB"];
   let unit = 0;
   while (bytes >= 1024 && unit < units.length - 1) {

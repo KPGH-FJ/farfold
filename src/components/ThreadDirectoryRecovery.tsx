@@ -14,7 +14,10 @@ export function threadReconnectCopy(thread: ThreadState, busy: boolean) {
   const outcomeNeedsAttention =
     thread.connectionOutcomeUnknown || thread.sourceError;
   if (busy) return { title: STRINGS.thread.reconnecting };
-  if (thread.openError)
+  if (
+    thread.openError &&
+    !(thread.sourceError && thread.openError === STRINGS.service.reconnect)
+  )
     return { title: STRINGS.thread.openFailed, message: thread.openError };
   if (outcomeNeedsAttention) return { title: STRINGS.thread.needYou };
   return {

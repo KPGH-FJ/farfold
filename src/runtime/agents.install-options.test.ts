@@ -3,6 +3,7 @@ import type { AgentCardModel, AgentRow, CatalogEntry } from "./agents";
 import {
   captureProgramAuthentication,
   currentAuthenticationRequired,
+  subscribeAuthenticationChanges,
   pendingProgramAuthenticationChange,
 } from "./authentication";
 
@@ -101,6 +102,43 @@ it("passes the same reviewed input to first install and explicit update", async 
   );
 });
 
+it("rechecks the exact retained receipt only when explicitly reattaching, without installing", async () => {
+  const agents = render();
+  expect(await agents.selectInstallation(card.id, "keep", true)).toBe(true);
+  expect(await agents.selectInstallation(card.id, "other")).toBe(true);
+  const choices = h.invoke.mock.calls.filter(
+    ([name]) => name === "agent_installation_select",
+  );
+  expect(choices).toHaveLength(2);
+  expect(choices[0][1]).toMatchObject({
+    agentId: card.id,
+    installationId: "keep",
+    reattach: true,
+  });
+  expect(choices[1][1]).not.toHaveProperty("reattach");
+  expect(
+    h.invoke.mock.calls.some(([name]) =>
+      ["agent_install", "agent_connect"].includes(name),
+    ),
+  ).toBe(false);
+});
+
+it("confirms the reviewed distribution version for a managed update, without first-use claims", async () => {
+  expect(
+    await render().install({
+      ...card,
+      status: "installed",
+      source: "discovered",
+      registryVersion: "2.0",
+    }),
+  ).toBe(true);
+  const call = h.invoke.mock.calls.find(
+    ([name]) => name === "agent_install",
+  )![1];
+  expect(call.reviewedVersion).toBe("2.0");
+  expect(call).not.toHaveProperty("firstInstall");
+});
+
 it("keeps installation input across failure and retry without connecting a failed candidate", async () => {
   h.invoke.mockImplementationOnce(async () => {
     throw new Error("check failed");
@@ -182,6 +220,82 @@ it("checks existing settings again after selecting a different program and prese
   expect(currentAuthenticationRequired(id, "/project")).toBe(false);
   before.observe("/project", "AUTH_REQUIRED");
   expect(currentAuthenticationRequired(id, "/project")).toBe(false);
+});
+
+it("invalidates previous history on a real account change, never a fresh connection or late snapshot", async () => {
+  const id = "local-status";
+  const status = (connectionId: string, displayName: string) => ({
+    connectionId,
+    agentId: id,
+    purpose: "preparation",
+    cwd: "/fixture",
+    state: "ready",
+    account: { kind: "account", displayName },
+    authMethods: [],
+  });
+  const row = {
+    id,
+    command: "/fixture/app",
+    args: [],
+    env: [],
+    source: "custom",
+    name: "Fixture",
+    version: "1",
+    handshake: null,
+  };
+  let snapshot:
+    ReturnType<typeof status>[] | Promise<ReturnType<typeof status>[]> = [
+    status("one", "A"),
+  ];
+  h.invoke.mockImplementation(async (command: string) => {
+    if (command === "app_initial_snapshot") return { agents: [row] };
+    if (command === "agent_status") return snapshot;
+    if (command === "catalog_list") return [];
+  });
+  const changed = vi.fn();
+  const off = subscribeAuthenticationChanges(changed);
+  const agents = render();
+  const cleanup = h.effects[0]();
+  try {
+    await vi.waitFor(() =>
+      expect(render().statuses?.[id]?.[0]?.account?.displayName).toBe("A"),
+    );
+    const notify = h.listen.mock.calls.find(
+      ([name]) => name === "agent:status",
+    )![1];
+    const send = (value: unknown) => notify({ payload: value });
+    send(status("one", "A"));
+    send(status("parallel", "C"));
+    expect(changed).not.toHaveBeenCalled();
+    let release!: (value: ReturnType<typeof status>[]) => void;
+    snapshot = new Promise((resolve) => {
+      release = resolve;
+    });
+    const pending = agents.refresh();
+    await vi.waitFor(() =>
+      expect(
+        h.invoke.mock.calls.filter(([action]) => action === "agent_status")
+          .length,
+      ).toBe(2),
+    );
+    send(status("one", "B"));
+    expect(changed).toHaveBeenCalledExactlyOnceWith(id);
+    release([status("one", "A")]);
+    await pending;
+    expect(changed).toHaveBeenCalledTimes(1);
+    snapshot = [status("one", "D")];
+    await agents.refresh();
+    expect(changed).toHaveBeenCalledTimes(2);
+    await agents.refresh();
+    send({ ...status("one", "D"), state: "closed" });
+    send(status("new", "E"));
+    expect(changed).toHaveBeenCalledTimes(2);
+    send({ ...status("new", "E"), account: { kind: "none" } });
+    expect(changed).toHaveBeenCalledTimes(3);
+  } finally {
+    off();
+    cleanup?.();
+  }
 });
 
 it.each([
@@ -585,6 +699,44 @@ it("accepts a second detected program only when the user selects it and the late
     path: second.path,
   });
   expect(actions()).toEqual(["agent_register", "agent_connect"]);
+});
+
+it("requires the chosen bundled alternative to survive the scan and sends only its path", async () => {
+  const { entry, program, actions } = localProgram();
+  Object.assign(entry, {
+    agentId: "codex",
+    registryId: "codex-acp",
+    programEnv: "CODEX_PATH",
+    bundledProgram: true,
+    installLaunch: {
+      kind: "npx",
+      package: "@agentclientprotocol/codex-acp",
+      args: [],
+    },
+  });
+  entry.discovered = { ...program, agentId: "codex", path: "/first/codex" };
+  const alternate = { ...entry.discovered, path: "/explicit/codex" };
+  entry.discoveredAlternatives = [alternate];
+  const agents = render();
+  await agents.refresh();
+  const chosen = { ...render().cards[0], discoveredPath: alternate.path };
+  expect(chosen.registerable).toBe(false);
+  entry.discoveredAlternatives = [];
+  expect(await agents.connect(chosen, "/work")).toBe(false);
+  expect(actions()).toEqual([]);
+  entry.discoveredAlternatives = [alternate];
+  expect(await agents.connect(chosen, "/work")).toBe(true);
+  expect(actions()).toEqual(["agent_install", "agent_connect"]);
+  expect(h.invoke).toHaveBeenCalledWith(
+    "agent_install",
+    expect.objectContaining({
+      agentId: "codex",
+      firstInstall: {
+        localPath: alternate.path,
+        registryVersion: entry.registryVersion,
+      },
+    }),
+  );
 });
 
 it("waits for the catalog listener before making the startup scan eligible", async () => {

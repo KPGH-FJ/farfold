@@ -18,7 +18,7 @@ import {
 import { IMPORT_STRINGS as S } from "./import_strings";
 
 const row: DiscoveredConversation = {
-  nativeSessionId: "requested-native",
+  nativeSessionId: "issued-id",
   cwd: "/requested-preview",
   title: "Original title",
   updatedAt: null,
@@ -34,7 +34,7 @@ interface Wire {
 function reply() {
   return {
     cwd: "/canonical-preview",
-    nativeSessionId: "actual-acknowledged-native",
+    nativeSessionId: "issued-id",
     connectionId: "actual-preview-connection",
     purpose: "importPreview",
     previewToken: "actual-owned-token",
@@ -210,6 +210,7 @@ it("preserves successful prefix admission and the original explicit commit and c
   await commitHistoryPreview(preview, row.title);
   expect(h.invoke).toHaveBeenLastCalledWith("session_import_commit", {
     ...exactClose(),
+    requestedCwd: row.cwd,
     title: row.title,
   });
   await closeHistoryPreview(preview);
@@ -217,4 +218,47 @@ it("preserves successful prefix admission and the original explicit commit and c
     "session_import_close",
     exactClose(),
   );
+});
+
+it("rejects a different returned identifier but retains the exact native cleanup receipt", async () => {
+  h.invoke.mockImplementation(async (name: string, wire: Wire) => {
+    if (name === "session_import_close") return;
+    readable(wire);
+    marker(wire);
+    return reply();
+  });
+  const preview = await previewHistory("owner-agent", {
+    ...row,
+    nativeSessionId: "other-id",
+  });
+  expect(preview.replayComplete).toBe(false);
+  expect(hasPreviewContent(preview)).toBe(false);
+  await expect(commitHistoryPreview(preview, row.title)).rejects.toThrow(
+    S.loadFailed,
+  );
+  await closeHistoryPreview(preview);
+  expect(h.invoke).toHaveBeenCalledTimes(2);
+  expect(h.invoke).toHaveBeenLastCalledWith(
+    "session_import_close",
+    exactClose(),
+  );
+});
+
+it("submits the originally requested alias alongside the canonical preview location", async () => {
+  const target = { ...row, nativeSessionId: reply().nativeSessionId };
+  h.invoke.mockImplementation(async (name: string, wire: Wire) => {
+    if (name === "session_import_commit") return { id: "saved" };
+    readable(wire);
+    marker(wire);
+    return reply();
+  });
+  const pending = previewHistory("owner-agent", target);
+  target.cwd = "/later-choice";
+  const preview = await pending;
+  await commitHistoryPreview(preview, row.title);
+  expect(h.invoke).toHaveBeenLastCalledWith("session_import_commit", {
+    ...exactClose(),
+    requestedCwd: row.cwd,
+    title: row.title,
+  });
 });

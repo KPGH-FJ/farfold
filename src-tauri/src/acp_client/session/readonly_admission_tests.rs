@@ -118,14 +118,30 @@ async fn saved_codex_work_source_enters_original_account_check_without_starting_
         model: "fixture-model".into(),
         effort: "high".into(),
         account_digest: "synthetic".into(),
-        workspace_write: true,
+        workspace_write: false,
+        read_only_work: true,
         first_text: None,
     };
-    let work_account_error = if cfg!(target_os = "macos") {
-        "未能确认与原设置使用同一账号和工作区"
-    } else {
-        "当前系统还不能打开这个工作对话"
-    };
+    let work_account_error = "AGENT_OPEN_ACCOUNT_UNCONFIRMED";
+    #[cfg(windows)]
+    {
+        let result = crate::acp_client::codex_work::connect(
+            &manager,
+            &agent,
+            &cwd,
+            &store,
+            None,
+            &[],
+            crate::meta_store::codex_app_server::WorkScope::WorkspaceWrite,
+            None,
+        )
+        .await;
+        assert_eq!(
+            result.err().as_deref(),
+            Some("未能确认官方账号、模型和工作文件夹权限，请重新检查")
+        );
+        assert!(manager.lock().unwrap().is_empty());
+    }
     let existing = json!({"_farfoldService":{"kind":"existing"}});
     let configured = json!({"_farfoldService":{
         "kind":"configured",
@@ -186,7 +202,9 @@ async fn saved_codex_work_source_enters_original_account_check_without_starting_
                 None,
                 None,
                 None,
-                SessionOpenIntent::WorkspaceWrite,
+                SessionOpenIntent::OfficialWork(
+                    crate::meta_store::codex_app_server::WorkScope::ReadOnly,
+                ),
             )
             .await;
         assert_eq!(result.err().as_deref(), Some(error), "{native}");

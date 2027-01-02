@@ -28,6 +28,7 @@ pub struct Progress {
     pub phase: Phase,
 }
 pub(super) struct Request {
+    pub resource: Option<super::compute_dispatch::Authorized>,
     pub owner: Owner,
     pub connection_id: String,
     pub expected_current: Value,
@@ -35,6 +36,7 @@ pub(super) struct Request {
     pub deadline: Instant,
 }
 pub(crate) struct Granted {
+    pub(super) resource: Option<super::compute_dispatch::Authorized>,
     pub(super) permit: Permit,
     pub(super) owner: Owner,
     pub(super) connection_id: String,
@@ -238,8 +240,14 @@ impl AcpManager {
             &blocks,
             &request.expected_current,
             [cwd_text, session, &connection],
-            std::mem::size_of::<(Request, Granted, RequestGuard, Waiting, Permit)>()
-                + super::process::PromptEscrow::coordination_bytes(),
+            (std::mem::size_of::<(Request, Granted, RequestGuard, Waiting, Permit)>()
+                + super::process::PromptEscrow::coordination_bytes())
+            .saturating_add(
+                request
+                    .resource
+                    .as_ref()
+                    .map_or(0, |p| p.permit.retained_bytes()),
+            ),
             self.prompt_admission.policy().bytes,
         )
         .map_err(failure)?;
@@ -274,6 +282,7 @@ impl AcpManager {
         // A cancellation in the progress callback must not enter the pump.
         permit.check_reserved(request.deadline).map_err(failure)?;
         let granted = Granted {
+            resource: request.resource,
             permit,
             owner: guard.owner().clone(),
             connection_id: connection,

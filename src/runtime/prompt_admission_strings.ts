@@ -1,5 +1,7 @@
 export const PROMPT_ADMISSION = {
   waiting: "正在等待发送…",
+  backgroundPending:
+    "上一条后台命令尚未确认结束。这条消息未发送，已保留在待发列表中。",
   preparing: "正在准备发送…",
   cancel: "取消等待",
   cancelling: "正在取消等待…",

@@ -9,6 +9,7 @@ const h = vi.hoisted(() => ({
   invoke: vi.fn(),
   open: vi.fn(),
   discard: vi.fn(),
+  current: undefined as unknown,
 }));
 
 vi.mock("react", async (original) => ({
@@ -37,7 +38,15 @@ vi.mock("react", async (original) => ({
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: h.invoke }));
 vi.mock("../runtime/sessions", () => ({
-  threads: { open: h.open, discardDraft: h.discard },
+  threads: {
+    open: async (input: unknown) => {
+      const result = await h.open(input);
+      h.current = result;
+      return result;
+    },
+    thread: () => h.current,
+    discardDraft: h.discard,
+  },
 }));
 vi.mock("../runtime/setup_storage", () => ({
   setupStorage: {
@@ -56,6 +65,7 @@ import { ZERO_SEND_STRINGS as S } from "../runtime/conversation_access";
 import { ERROR_STRINGS } from "../runtime/error_strings";
 
 type Props = Parameters<typeof useNewConversationCheck>[0];
+let draftChoice: Props["draftChoice"];
 const agent = {
   id: "codex-acp",
   programPath: "/installed/codex",
@@ -71,18 +81,39 @@ const checked = {
     id: "official-check",
     modelOptionId: "model",
     reasoningOptionId: "reasoning",
+    zeroSend: true,
+    workspaceWrite: true,
   },
 };
+const connection = {
+  identity: "established",
+  agentId: agent.id,
+  cwd: "/project",
+  resumed: false,
+  connectionId: "current",
+};
 const opened = {
+  ...connection,
   key: "owned-thread",
   conversationAccess: {
-    receipt: { accountVerified: true, model: "saved-model", effort: "high" },
+    kind: "zero-send",
+    receipt: {
+      accountVerified: true,
+      model: "saved-model",
+      effort: "high",
+      provider: "example",
+      fileAccess: "read-only",
+      toolNetwork: false,
+      approval: "on-request",
+    },
   },
 };
 
 function render(overrides: Partial<Props> = {}) {
   h.cursor = 0;
+  draftChoice.agentId = (overrides.agent ?? agent).id;
   const view = useNewConversationCheck({
+    draftChoice,
     agent,
     cwd: "/project",
     eligible: true,
@@ -95,8 +126,7 @@ function render(overrides: Partial<Props> = {}) {
 }
 
 async function settle() {
-  await Promise.resolve();
-  await Promise.resolve();
+  for (let i = 0; i < 5; i++) await Promise.resolve();
 }
 
 function deferred<T>() {
@@ -111,7 +141,14 @@ function action(view: ReturnType<typeof render>) {
 }
 
 beforeEach(() => {
+  draftChoice = {
+    agentId: agent.id,
+    cwd: "/project",
+    service: null,
+    config: {},
+  };
   h.slots = [];
+  h.current = undefined;
   h.invoke.mockReset();
   h.open.mockReset();
   h.discard.mockReset().mockResolvedValue(undefined);
@@ -258,6 +295,9 @@ it("accepts just one explicit open, and ignores a result for a retired click own
     configOptions: { model: "saved-model", reasoning: "high" },
     fresh: true,
     openPurpose: "codex-official-check",
+    draftIntent: { id: expect.any(String), attempt: 1 },
+    inquirySignal: expect.any(AbortSignal),
+    inquiryCurrent: expect.any(Function),
   });
   render({ allowed: false, onOpenIntent });
   render({ onOpenIntent });
@@ -282,6 +322,7 @@ it.each(["check", "work"] as const)(
       kind === "check"
         ? opened
         : {
+            ...connection,
             key: "work-key",
             workspaceWriteVerified: true,
             configCheck: { status: "ready" },
@@ -314,6 +355,7 @@ it.each(["check", "work"] as const)(
       click(render(props));
       expect(h.open).toHaveBeenCalledOnce();
       invalidateAuthentication(agent.id);
+      expect(h.open.mock.calls[0][0].inquirySignal.aborted).toBe(true);
       first.resolve(receipt);
       await settle();
       expect(navigate).not.toHaveBeenCalled();
@@ -450,6 +492,7 @@ it("opens a work conversation only after exact model and write verification", as
   const finish = vi.fn(() => true);
   const props = { onOpenIntent: () => finish };
   const base = {
+    ...connection,
     key: "work-key",
     configCheck: { status: "ready" },
     configOptions: [
@@ -480,6 +523,10 @@ it("opens a work conversation only after exact model and write verification", as
     fresh: true,
     configOptions: { model: "saved-model", reasoning: "high" },
     openPurpose: "codex-official-work",
+    draftIntent: { id: expect.any(String), attempt: 1 },
+    inquirySignal: expect.any(AbortSignal),
+    inquiryCurrent: expect.any(Function),
+    cancelWaitingDraft: true,
   });
 });
 
@@ -490,6 +537,11 @@ it.each([
     "AGENT_OPEN_SERVICE_RUNTIME_UNVERIFIED",
     ERROR_STRINGS.agentOpenServiceRuntimeUnverified,
   ],
+  [
+    "AGENT_OPEN_ACCOUNT_PROFILE_REQUIRED",
+    "请在「准备与连接」完成独立登录，使用原账号和同一工作区。原内容已保留。",
+  ],
+  ["AGENT_OPEN_ACCOUNT_PROFILE_REQUIRED: private detail", S.openWorkFailed],
   ["AGENT_OPEN_TIMEOUT: private detail", S.openWorkFailed],
 ] as const)(
   "explains a failed official work opening (%s)",
@@ -513,3 +565,308 @@ it.each([
     expect(h.open).toHaveBeenCalledOnce();
   },
 );
+
+const readOnly = {
+  ...checked,
+  officialConversationCheck: {
+    ...checked.officialConversationCheck,
+    readOnlyWork: true,
+  },
+};
+const readOnlyReceipt = () => ({
+  ...connection,
+  key: "review-key",
+  readOnlyWorkVerified: true,
+  configCheck: { status: "ready" },
+  configOptions: [
+    { id: "model", currentValue: "saved-model" },
+    { id: "reasoning", currentValue: "high" },
+  ],
+});
+function readOnlyButton(view: ReturnType<typeof render>) {
+  expect(view.readOnlyWorkAction).toBeTruthy();
+  return view.readOnlyWorkAction!.props as {
+    onClick: () => void;
+    disabled: boolean;
+    children: string;
+  };
+}
+it.each([undefined, false, null, "true", 1])(
+  "does not infer read-only work from %j",
+  async (readOnlyWork) => {
+    h.invoke.mockResolvedValue({
+      ...checked,
+      officialConversationCheck: {
+        ...checked.officialConversationCheck,
+        readOnlyWork,
+      },
+    });
+    render();
+    await settle();
+    const current = render();
+    expect(current.readOnlyWorkAction).toBeNull();
+    expect(current.workAction).toBeTruthy();
+    expect(current.action).toBeTruthy();
+    expect(h.open).not.toHaveBeenCalled();
+  },
+);
+it.each([false, undefined, null, "true", 1])(
+  "offers only the read-only task when other operations are not explicitly granted (%j)",
+  async (permission) => {
+    h.invoke.mockResolvedValue({
+      ...readOnly,
+      officialConversationCheck: {
+        ...readOnly.officialConversationCheck,
+        workspaceWrite: permission,
+        zeroSend: permission,
+      },
+    });
+    render();
+    await settle();
+    const ready = render();
+    expect(readOnlyButton(ready).disabled).toBe(false);
+    expect(ready.workAction).toBeNull();
+    expect(ready.action).toBeNull();
+    expect(ready.notice).toContain("文件只读");
+    expect(ready.notice).not.toContain("可写");
+    expect(ready.notice).not.toContain("核对对话");
+    expect(ready.blocksOrdinaryPreparation).toBe(true);
+    expect(h.open).not.toHaveBeenCalled();
+  },
+);
+it("exposes three separate choices and opens only the selected work permissions", async () => {
+  h.invoke.mockResolvedValue(readOnly);
+  const finish = vi.fn(() => true);
+  const options = { onOpenIntent: () => finish };
+  const request = deferred<ReturnType<typeof readOnlyReceipt>>();
+  h.open.mockReturnValueOnce(request.value);
+  render(options);
+  await settle();
+  const choices = render(options);
+  expect(choices.notice).toContain("文件只读");
+  expect(choices.notice).toContain("工具网络关闭");
+  expect(choices.notice).toContain("你批准");
+  expect(choices.notice).toContain("自动拒绝");
+  expect(choices.notice).not.toContain("免费");
+  const button = readOnlyButton(choices);
+  expect(button.children).toBe(S.openReadOnlyWork);
+  expect(button.disabled).toBe(false);
+  expect(h.open).not.toHaveBeenCalled();
+  button.onClick();
+  button.onClick();
+  (choices.workAction!.props.onClick as () => void)();
+  action(choices).onClick();
+  const waiting = render(options);
+  expect(readOnlyButton(waiting)).toMatchObject({
+    children: S.openingReadOnlyWork,
+    disabled: true,
+  });
+  expect(waiting.workAction?.props.disabled).toBe(true);
+  expect(waiting.action?.props.disabled).toBe(true);
+  expect(h.open).toHaveBeenCalledExactlyOnceWith({
+    agentId: agent.id,
+    cwd: "/project",
+    fresh: true,
+    configOptions: { model: "saved-model", reasoning: "high" },
+    openPurpose: "codex-official-readonly-work",
+    draftIntent: { id: expect.any(String), attempt: 1 },
+    inquirySignal: expect.any(AbortSignal),
+    inquiryCurrent: expect.any(Function),
+    cancelWaitingDraft: true,
+  });
+  request.resolve(readOnlyReceipt());
+  await settle();
+  expect(finish).toHaveBeenCalledExactlyOnceWith(
+    "review-key",
+    expect.any(Function),
+  );
+  expect(h.discard).not.toHaveBeenCalled();
+});
+it.each([
+  { readOnlyWorkVerified: undefined },
+  { readOnlyWorkVerified: "true" },
+  { workspaceWriteVerified: true },
+  { service: { id: "unexpected" } },
+  { conversationAccess: opened.conversationAccess },
+  { agentId: "other" },
+  { cwd: "/elsewhere" },
+  { resumed: true },
+  { identity: "draft" },
+  { connectionLost: true },
+  { modelDrift: true },
+  { configCheck: { status: "blocked" } },
+  { configOptions: [{ id: "model", currentValue: "saved-model" }] },
+  {
+    configOptions: [
+      ...readOnlyReceipt().configOptions,
+      { id: "model", currentValue: "other" },
+    ],
+  },
+  {
+    configOptions: [
+      ...readOnlyReceipt().configOptions,
+      { id: "reasoning", currentValue: "low" },
+    ],
+  },
+  {
+    configOptions: [
+      { id: "model", currentValue: "other" },
+      { id: "reasoning", currentValue: "high" },
+    ],
+  },
+  {
+    configOptions: [
+      { id: "model", currentValue: "saved-model" },
+      { id: "reasoning", currentValue: "low" },
+    ],
+  },
+])(
+  "rejects a missing, mixed or stale read-only work report %j",
+  async (change) => {
+    h.invoke.mockResolvedValue(readOnly);
+    h.open.mockResolvedValue({ ...readOnlyReceipt(), ...change });
+    const finish = vi.fn(() => true);
+    const options = { onOpenIntent: () => finish };
+    render(options);
+    await settle();
+    readOnlyButton(render(options)).onClick();
+    await settle();
+    expect(finish).not.toHaveBeenCalled();
+    expect(render(options).notice).toContain(S.openReadOnlyWorkFailed);
+    expect(h.open).toHaveBeenCalledOnce();
+  },
+);
+it.each(["work", "check"] as const)(
+  "refuses a read-only receipt mixed into %s",
+  async (kind) => {
+    h.invoke.mockResolvedValue(readOnly);
+    h.open.mockResolvedValue(
+      kind === "work"
+        ? { ...readOnlyReceipt(), workspaceWriteVerified: true }
+        : { ...opened, readOnlyWorkVerified: true },
+    );
+    const finish = vi.fn(() => true);
+    const options = { onOpenIntent: () => finish };
+    render(options);
+    await settle();
+    const view = render(options);
+    if (kind === "check") action(view).onClick();
+    else (view.workAction!.props.onClick as () => void)();
+    await settle();
+    expect(finish).not.toHaveBeenCalled();
+    expect(render(options).notice).toContain(
+      kind === "check" ? S.openFailed : S.openWorkFailed,
+    );
+  },
+);
+it.each(["account", "folder", "program", "path"] as const)(
+  "ignores a read-only reply after changing %s",
+  async (cause) => {
+    h.invoke.mockResolvedValue(readOnly);
+    const request = deferred<ReturnType<typeof readOnlyReceipt>>();
+    h.open.mockReturnValueOnce(request.value);
+    const finish = vi.fn(() => true);
+    const options = { onOpenIntent: () => finish };
+    render(options);
+    await settle();
+    readOnlyButton(render(options)).onClick();
+    if (cause === "account") invalidateAuthentication(agent.id);
+    if (cause === "folder") render({ ...options, cwd: "/other" });
+    if (cause === "program")
+      render({ ...options, agent: { ...agent, programPath: "/new/agent" } });
+    if (cause === "path") render({ ...options, eligible: false });
+    render(options);
+    request.resolve(readOnlyReceipt());
+    await settle();
+    expect(finish).not.toHaveBeenCalled();
+    expect(h.open).toHaveBeenCalledOnce();
+  },
+);
+it.each(["permissions", "config", "replaced", "connection"] as const)(
+  "rechecks %s when navigation can finally move the draft",
+  async (cause) => {
+    h.invoke.mockResolvedValue(readOnly);
+    const state = readOnlyReceipt();
+    h.open.mockResolvedValue(state);
+    let commit!: () => boolean;
+    const options = {
+      onOpenIntent: () => (_key: string, current: () => boolean) => {
+        commit = current;
+        return true;
+      },
+    };
+    render(options);
+    await settle();
+    readOnlyButton(render(options)).onClick();
+    await settle();
+    expect(commit()).toBe(true);
+    if (cause === "permissions") state.readOnlyWorkVerified = false;
+    if (cause === "config") state.configOptions[1].currentValue = "low";
+    if (cause === "replaced") h.current = { ...state };
+    if (cause === "connection") state.connectionId = "replacement";
+    expect(commit()).toBe(false);
+  },
+);
+
+it("uses the declared capability and locks all buttons before capturing a draft", async () => {
+  h.invoke.mockResolvedValue(readOnly);
+  const reported = { ...readOnlyReceipt(), agentId: otherAgent.id };
+  h.open.mockResolvedValue(reported);
+  const finish = vi.fn(() => true);
+  let nested!: () => void;
+  const capture = vi.fn(() => {
+    if (capture.mock.calls.length === 1) nested();
+    return finish;
+  });
+  const options = { agent: otherAgent, onOpenIntent: capture };
+  render(options);
+  await settle();
+  const view = render(options);
+  nested = action(view).onClick;
+  readOnlyButton(view).onClick();
+  await settle();
+  expect(capture).toHaveBeenCalledOnce();
+  expect(h.open).toHaveBeenCalledExactlyOnceWith(
+    expect.objectContaining({
+      agentId: otherAgent.id,
+      openPurpose: "codex-official-readonly-work",
+    }),
+  );
+  expect(finish).toHaveBeenCalledOnce();
+});
+it("does not open the previous model between selection and the next render", async () => {
+  h.invoke.mockResolvedValue(readOnly);
+  h.open.mockResolvedValueOnce(catalogDraft);
+  render({ readModels: true });
+  await settle();
+  render({ readModels: true });
+  await settle();
+  const view = render({ readModels: true });
+  const old = readOnlyButton(view);
+  expect(view.pickModel("gpt-6.1-sol")).toBe(true);
+  old.onClick();
+  await settle();
+  expect(h.open).toHaveBeenCalledOnce();
+  expect(render().selectedModel).toBe("gpt-6.1-sol");
+});
+it("invalidates an older delayed move even if a later click returns the same object", async () => {
+  h.invoke.mockResolvedValue(readOnly);
+  const state = readOnlyReceipt();
+  h.open.mockResolvedValue(state);
+  const commits: (() => boolean)[] = [];
+  const options = {
+    onOpenIntent: () => (_key: string, current: () => boolean) => {
+      commits.push(current);
+      return true;
+    },
+  };
+  render(options);
+  await settle();
+  readOnlyButton(render(options)).onClick();
+  await settle();
+  expect(commits[0]()).toBe(true);
+  readOnlyButton(render(options)).onClick();
+  await settle();
+  expect(commits[0]()).toBe(false);
+  expect(commits[1]()).toBe(true);
+});

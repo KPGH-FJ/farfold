@@ -78,7 +78,7 @@ pub fn api_test_cancel(request_id: String) -> bool {
         .unwrap_or(false)
 }
 
-fn client() -> Result<reqwest::Client, String> {
+pub(crate) fn client() -> Result<reqwest::Client, String> {
     crate::transport_security::ensure_rustls_crypto_provider();
     reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
@@ -92,17 +92,18 @@ fn client() -> Result<reqwest::Client, String> {
 fn http_error(code: u16) -> String {
     match code {
         300..=399 => "服务返回跳转，请核对基础地址；为保护密钥，本次没有跟随跳转".into(),
-        401 => "API Key 未被接受，请检查密钥".into(),
+        401 => "服务未接受密钥，请在账号与服务中核实后再继续。".into(),
+        402 => "本次可用额度不足，请在账号与服务中核实后再继续。".into(),
         403 => "服务拒绝访问，请检查账号权限或模型权限".into(),
         404 => "服务未找到此接口或模型，请核对地址、接口格式和模型".into(),
         408 | 504 => "服务响应超时，请稍后重试".into(),
-        429 => "服务当前限流或额度不足，请检查账号后重试".into(),
+        429 => "服务当前限流或额度不足，请在账号与服务中核实后再继续。".into(),
         500..=599 => "模型服务暂时不可用，请稍后重试".into(),
         _ => format!("服务未接受请求（HTTP {code}），请核对配置"),
     }
 }
 
-fn network_error(error: reqwest::Error) -> String {
+pub(crate) fn network_error(error: reqwest::Error) -> String {
     if error.is_timeout() {
         "连接或响应超时，请检查网络和服务地址".into()
     } else {
@@ -110,24 +111,32 @@ fn network_error(error: reqwest::Error) -> String {
     }
 }
 
-async fn response_json(mut response: reqwest::Response) -> Result<Value, String> {
+pub(crate) async fn response_json(mut response: reqwest::Response) -> Result<Value, String> {
     if !response.status().is_success() {
         return Err(http_error(response.status().as_u16()));
     }
+    let body = response_bytes(&mut response, BODY_LIMIT).await?;
+    serde_json::from_slice(&body).map_err(|_| "服务没有返回可识别的结果，请检查接口格式".into())
+}
+
+pub(crate) async fn response_bytes(
+    response: &mut reqwest::Response,
+    limit: usize,
+) -> Result<Vec<u8>, String> {
     if response
         .content_length()
-        .is_some_and(|size| size > BODY_LIMIT as u64)
+        .is_some_and(|size| size > limit as u64)
     {
         return Err("服务返回的内容过大，本次检查已停止".into());
     }
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(network_error)? {
-        if body.len().saturating_add(chunk.len()) > BODY_LIMIT {
+        if body.len().saturating_add(chunk.len()) > limit {
             return Err("服务返回的内容过大，本次检查已停止".into());
         }
         body.extend_from_slice(&chunk);
     }
-    serde_json::from_slice(&body).map_err(|_| "服务没有返回可识别的结果，请检查接口格式".into())
+    Ok(body)
 }
 
 fn request(
@@ -159,7 +168,7 @@ fn request(
         request.bearer_auth(&config.secret)
     };
     if let Some(model) = model {
-        if !credentials::valid_model(model) {
+        if !credentials::valid_model(model) || !crate::compute::source::fixed_model(&base, model) {
             return Err("请选择有效的模型".into());
         }
         let body = match config.api_type.as_str() {
@@ -260,6 +269,7 @@ fn parse_text(value: &Value, api: &str, secret: &str) -> Result<String, String> 
 }
 
 async fn perform(
+    store: &MetaStore,
     config: ApiConfiguration,
     model: Option<String>,
 ) -> Result<(Vec<String>, Option<String>), String> {
@@ -268,6 +278,43 @@ async fn perform(
         .send()
         .await
         .map_err(network_error)?;
+    complete(store, &config, model.as_deref(), response).await
+}
+
+// A single server-specified delay is guidance, never proof of a quota reset.
+fn retry_seconds(response: &reqwest::Response, secret: &str) -> Option<u32> {
+    let mut values = response
+        .headers()
+        .get_all(reqwest::header::RETRY_AFTER)
+        .iter();
+    let raw = values.next()?.to_str().ok()?.trim();
+    if values.next().is_some() || raw.contains(secret) || !raw.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    raw.parse().ok().filter(|seconds| *seconds > 0)
+}
+
+async fn complete(
+    store: &MetaStore,
+    config: &ApiConfiguration,
+    model: Option<&str>,
+    mut response: reqwest::Response,
+) -> Result<(Vec<String>, Option<String>), String> {
+    if let Some((id, revision)) = &config.saved
+        && crate::compute::source::service_refused(&mut response).await
+    {
+        crate::compute::resources::suspend(store, id, revision)?;
+        if response.status() == reqwest::StatusCode::FORBIDDEN {
+            return Err("服务额度已用尽，请在账号与服务中核实后再继续。".into());
+        }
+    }
+    if matches!(response.status().as_u16(), 402 | 429)
+        && let Some(seconds) = retry_seconds(&response, &config.secret)
+    {
+        return Err(format!(
+            "服务建议等待 {seconds} 秒，请在账号与服务中核实后再继续。"
+        ));
+    }
     let value = response_json(response).await?;
     match model {
         None => {
@@ -287,6 +334,47 @@ async fn perform(
     }
 }
 
+fn model_test_configuration(
+    store: &MetaStore,
+    source: &ApiSource,
+    model: &str,
+    read: impl FnOnce() -> Result<ApiConfiguration, String>,
+) -> Result<ApiConfiguration, String> {
+    let (service, using_saved_key) = match source {
+        ApiSource::Saved { id, .. } => (Some(id.as_str()), true),
+        ApiSource::Draft { input, .. } => (input.id.as_deref(), input.key.is_empty()),
+    };
+    let review = || {
+        store.with_resource_settings(None, |_, _, values, raw| {
+            let catalog = credentials::resource::Catalog::read(values)?;
+            let id = service.filter(|_| using_saved_key);
+            let saved = catalog.services.iter().find(|s| Some(s.id.as_str()) == id);
+            if saved
+                .is_some_and(|entry| !crate::compute::source::fixed_model(&entry.endpoint, model))
+            {
+                return Err("请选择具体模型，不能让服务另选模型或附加收费功能。".into());
+            }
+            let revision = crate::compute::policy::model_test_revision(
+                raw,
+                service,
+                saved.map(|entry| (entry, model)),
+            )?;
+            let key = id
+                .map(|id| catalog.denial_revision(id).ok_or("此 API 配置已移除"))
+                .transpose()?;
+            Ok(((revision, key.map(str::to_owned)), None))
+        })
+    };
+    // A vault prompt can outlive a change of policy or key. Never hold the
+    // metadata lock across it and never try another key or a second request.
+    let before = review()?;
+    let config = read()?;
+    if before != review()? {
+        return Err("未发送测试。使用范围已更改，请重新核对。".into());
+    }
+    Ok(config)
+}
+
 async fn execute(store: MetaStore, input: ApiInput, test: bool) -> Result<ApiResult, String> {
     let model = if test {
         Some(
@@ -299,15 +387,22 @@ async fn execute(store: MetaStore, input: ApiInput, test: bool) -> Result<ApiRes
         None
     };
     let operation = move |job: Arc<Job>| async move {
+        let target = model.clone();
         let config = store
             .run(move |store| {
                 // Keychain is synchronous. A cancelled caller must not release
                 // the request slot while this worker still owns the operation.
                 let _job = job;
-                input.source.configuration(store)
+                let read = || input.source.configuration(store);
+                if let Some(model) = target {
+                    model_test_configuration(store, &input.source, &model, read)
+                } else {
+                    // Listing models does not submit a prompt.
+                    read()
+                }
             })
             .await?;
-        perform(config, model).await
+        perform(&store, config, model).await
     };
     run_operation(input.request_id, test, operation).await
 }

@@ -12,6 +12,8 @@ function rawLabel(label?: string) {
   if (label === "notification") return STRINGS.thread.rawNotification;
   if (label === "historicalReplyStopped")
     return STRINGS.thread.historicalReplyStopped;
+  if (label === "historicalReplyFailed")
+    return STRINGS.thread.historicalReplyFailed;
   if (label === "asyncTaskUpdate") return ASYNC_TASKS.update;
 }
 

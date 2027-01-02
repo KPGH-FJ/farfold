@@ -153,8 +153,8 @@ pub(crate) struct ProcessControl {
     diagnostics: Arc<Diagnostics>,
     pub(crate) mcp_spawn_facts: Arc<OnceLock<McpSpawnFacts>>,
     capture_mcp_facts: Option<super::browser_capability::LaunchKind>,
-    #[cfg(target_os = "macos")]
     restrict_inherited_connections: bool,
+    minimax_version: Option<&'static str>,
 }
 impl ProcessControl {
     pub fn new(diagnostics: Arc<Diagnostics>) -> Self {
@@ -162,8 +162,8 @@ impl ProcessControl {
             diagnostics,
             mcp_spawn_facts: Arc::new(OnceLock::new()),
             capture_mcp_facts: None,
-            #[cfg(target_os = "macos")]
             restrict_inherited_connections: false,
+            minimax_version: None,
             pid: Arc::new(AtomicU32::new(0)),
             identity: Arc::new(OnceLock::new()),
             started: Arc::new(AtomicBool::new(false)),
@@ -200,7 +200,10 @@ impl ProcessControl {
     pub(super) fn prompt_escrow(&self) -> PromptEscrow {
         self.prompt_escrow.clone()
     }
-    #[cfg(target_os = "macos")]
+    pub(super) fn with_minimax_protection(mut self, version: Option<&'static str>) -> Self {
+        self.minimax_version = version;
+        self
+    }
     pub(super) fn restrict_inherited_connections(mut self, restrict: bool) -> Self {
         self.restrict_inherited_connections = restrict;
         self
@@ -388,7 +391,6 @@ fn spawn_process_in(
     if has_private_startup {
         super::copilot_sdk::launch::strip_inherited_environment(&mut command);
     }
-    #[cfg(target_os = "macos")]
     if control.restrict_inherited_connections {
         super::official_preflight::offline::prevent_inherited_connections(&mut command)
             .map_err(|_| agent_client_protocol::Error::internal_error())?;
@@ -397,6 +399,10 @@ fn spawn_process_in(
         .args(config.arguments())
         .envs(config.environment())
         .current_dir(cwd);
+    if let Some(version) = control.minimax_version {
+        super::session_config::minimax::protect(&mut command, version)
+            .map_err(agent_client_protocol::util::internal_error)?;
+    }
     use super::browser_capability::LaunchKind;
     let mcp_spawn_facts = match control.capture_mcp_facts {
         Some(LaunchKind::Node) => Some(capture_mcp_spawn_facts(&mut command, |name| {

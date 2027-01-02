@@ -97,6 +97,10 @@ import { COMPOSER_CONTROLS } from "../runtime/composer_strings";
 import { SENDING_STRINGS } from "../runtime/sending_strings";
 import { STRINGS } from "../runtime/strings";
 import { Composer } from "./Composer";
+import { ErrorNotice } from "./ErrorNotice";
+import { prepareBoundService } from "./Composer.consent.test-support";
+import { threads } from "../runtime/sessions";
+import { dispatchInput } from "../runtime/intent_input";
 
 const mounts: { unmount: () => void }[] = [];
 const keys = new Set<string>();
@@ -1363,5 +1367,125 @@ it.each(["edited", "rejected", "undo", "attachment", "late"])(
       await vi.advanceTimersByTimeAsync(0);
       vi.useRealTimers();
     }
+  },
+);
+
+it.each(["retry", "replace", "reconnect"])(
+  "keeps a declined queue review on just its paused head (%s)",
+  async (route) => {
+    const thread = conversation("queued");
+    prepareBoundService(thread, "existing");
+    const draftKey = "session:" + thread.key;
+    const head = [{ type: "text" as const, text: "held message" }];
+    const following = [{ type: "text" as const, text: "another message" }];
+    thread.queued.push(head, following);
+    thread.queuePaused = "stopped";
+    const resume = vi
+      .spyOn(threads, "continueQueue")
+      .mockImplementation(async (_key, target) => {
+        expect(target!.head).toBe(head);
+        expect(dispatchInput(head)).toEqual({ preparedIntent: "once" });
+        thread.queued.shift();
+        thread.queuePaused = null;
+      });
+    const edit = (text: string) =>
+      composerDrafts.update(draftKey, () => ({ text, attachments: [] }));
+    edit("unrelated input");
+    const ui = mount({
+      thread,
+      draftKey,
+      imageEnabled: false,
+      onGoSettings: () => {},
+      consentAgents: [
+        {
+          id: thread.agentId,
+          name: "Agent A",
+          status: "connected",
+        } as import("../runtime/agents").AgentCardModel,
+      ],
+    });
+    const review = async (choice: "allow" | "decline") => {
+      const button = (label: string) =>
+        ui.render().find(({ props }) => props.children === label);
+      const next = button(STRINGS.repair.continueQueue)!;
+      expect(next.props.disabled).toBe(false);
+      (next.props.onClick as () => void)();
+      const action = () => button(STRINGS.compute.once[choice]);
+      await vi.waitFor(() => expect(action()).toBeDefined());
+      (action()!.props.onClick as () => void)();
+    };
+    const notice = () =>
+      ui
+        .render()
+        .some(
+          ({ type, props }) =>
+            type === ErrorNotice &&
+            props.title === SENDING_STRINGS.queuedPosition(1) &&
+            props.message === SENDING_STRINGS.reviewQueue,
+        );
+    await review("decline");
+    await vi.waitFor(() => expect(notice()).toBe(true));
+    expect(resume).not.toHaveBeenCalled();
+    edit("edited independently");
+    expect(notice()).toBe(true);
+    if (route === "retry") {
+      await review("allow");
+      await vi.waitFor(() => expect(resume).toHaveBeenCalledTimes(1));
+    } else if (route === "replace") thread.queued[0] = head.slice();
+    else thread.connectionId = "new-connection";
+    expect(notice()).toBe(false);
+    expect(thread.queued.at(-1)).toBe(following);
+    expect(composerDrafts.read(draftKey).text).toBe("edited independently");
+    expect(h.notices).toHaveLength(0);
+  },
+);
+
+it.each(["new", "existing", "cancel", "changed-policy"])(
+  "asks for only the reviewed material before the %s manual send",
+  async (route) => {
+    const thread = conversation("bound");
+    const fresh = route === "new";
+    const draftKey = fresh ? "new" : "session:" + thread.key;
+    keys.add(draftKey);
+    prepareBoundService(thread, route);
+    composerDrafts.update(draftKey, () => ({
+      text: "approved message",
+      attachments: [],
+    }));
+    const send = vi.fn(async (blocks: Parameters<typeof dispatchInput>[0]) => {
+      expect(dispatchInput(blocks)).toEqual({ preparedIntent: "once" });
+    });
+    const props: ComponentProps<typeof Composer> = {
+      thread,
+      draftKey,
+      onSend: send,
+      onGoSettings: () => {},
+      imageEnabled: false,
+      consentAgents: [
+        {
+          id: thread.agentId,
+          name: "Agent A",
+          status: "connected",
+        } as import("../runtime/agents").AgentCardModel,
+      ],
+    };
+    const ui = mount(props);
+    ui.send();
+    const choice =
+      STRINGS.compute.once[route === "cancel" ? "decline" : "allow"];
+    const action = () =>
+      ui.render().find(({ props }) => props.children === choice);
+    await vi.waitFor(() => expect(action()).toBeDefined());
+    expect(send).not.toHaveBeenCalled();
+    (action()!.props.onClick as () => void)();
+    await vi.waitFor(() =>
+      expect(composerDrafts.read(draftKey).sendPending).toBeFalsy(),
+    );
+    expect(send).toHaveBeenCalledTimes(route === "cancel" ? 0 : 1);
+    expect(composerDrafts.hasContent(draftKey)).toBe(route === "cancel");
+    const calls = vi.mocked(invoke).mock.calls.map(([cmd]) => cmd);
+    expect(
+      calls.filter((cmd) => cmd === "compute_confirm_preparation"),
+    ).toHaveLength(route === "cancel" ? 0 : 1);
   },
 );

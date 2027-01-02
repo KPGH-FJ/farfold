@@ -78,7 +78,10 @@ import {
 import { useAgentSetupSavedCheck } from "./AgentSetupSavedCheck";
 import { AgentOfficialReadOnlyCheck } from "./AgentOfficialReadOnlyCheck";
 import { WORKSPACE_STRINGS } from "../runtime/workspace_strings";
-import { PREPARATION_ACTION_STRINGS as C } from "../runtime/preparation_action_strings";
+import {
+  PREPARATION_ACTION_STRINGS as C,
+  profilePurpose,
+} from "../runtime/preparation_action_strings";
 import {
   setupStorage,
   type AgentSetupProgress,
@@ -267,6 +270,7 @@ export function AgentSetup({
   const prepConnection = preparationConnection(statuses, targetCwd);
   const prepConnected = !!prepConnection;
   const program = preparationProgram(card);
+  const installKey = JSON.stringify([program, card.registryVersion]);
   const testing = testInProgress(test.phase);
   const model = testThread ? modelConfigOption(testThread.configOptions) : null;
   useEffect(
@@ -372,8 +376,13 @@ export function AgentSetup({
       choice === "existing" &&
       !selection.service,
   });
+  const independentProfile =
+    !selection.service && !!installation.officialConversationCheck;
   const passed =
-    sameSource && prerequisitesReady && controller.verified(program);
+    !independentProfile &&
+    sameSource &&
+    prerequisitesReady &&
+    controller.verified(program);
   const source =
     conversation?.sourceContext ??
     (selection.service
@@ -418,6 +427,7 @@ export function AgentSetup({
       authJob.operation.methodId === setupProgress.authMethodId) ||
       (choice === "existing" &&
         authJob.operation.kind === "preparation" &&
+        authJob.operation.purpose !== "separate_profile_logout" &&
         authJob.operation.actionId === setupProgress.preparationActionId));
   const canContinueModel =
     (choice === "api" &&
@@ -575,7 +585,6 @@ export function AgentSetup({
     if (sameSource && choice === "api" && capability !== null && !modelValid)
       controller.invalidate();
   }, [sameSource, choice, capability, modelValid, controller]);
-
   const close = () => {
     if (savedCheck.open) {
       savedCheck.back();
@@ -770,8 +779,7 @@ export function AgentSetup({
     }
   };
   const readingModels = sameSource && test.phase === "opening";
-  // A fresh session can resolve a session-open failure. A prior prompt failure
-  // still needs an explicit successful request; model options alone are weaker.
+  // Re-reading model options cannot confirm a failed prompt.
   const canReadModels =
     !busy &&
     !authBusy &&
@@ -908,7 +916,11 @@ export function AgentSetup({
             agentId={card.id}
             selectedProgram={card.programPath}
             inventory={inventory}
-            refreshKey={program}
+            refreshKey={
+              authJob && profilePurpose(authJob.operation)
+                ? JSON.stringify([installKey, authJob.attemptId, authBusy])
+                : installKey
+            }
             onChange={setPrerequisitesReady}
             onInstallReadyChange={setInstallPrerequisitesReady}
             onInfoChange={installation.onInfoChange}
@@ -1116,7 +1128,11 @@ export function AgentSetup({
           })}
         {step === 2 && !conversation && (
           <section className="agent-setup-selection">
-            {agentSetupModelHeading(draftReview, choice === "api")}
+            {agentSetupModelHeading(
+              draftReview,
+              choice === "api",
+              independentProfile,
+            )}
             {!draftReview && choice === "api" && (
               <ServiceModelPicker
                 value={selection.service}
@@ -1256,6 +1272,7 @@ export function AgentSetup({
               </p>
             )}
             {!draftReview &&
+              (!independentProfile || testing) &&
               agentSetupTestNote({
                 open:
                   sameSource &&

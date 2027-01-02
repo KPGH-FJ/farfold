@@ -202,7 +202,7 @@ fn devin_interruption_requires_the_exact_failed_exec_and_reviewed_scope() {
     }});
     let event = |source: ToolOutcomeSource, trusted_scope, params: &Value| {
         reported_tool_outcome(
-            source.for_update(trusted_scope),
+            source.for_update(trusted_scope, false),
             params,
             "owned",
             "connection",
@@ -309,36 +309,32 @@ fn tool_outcome_source_requires_the_reviewed_opencode_launch_and_initialize() {
     let kilo = handshake("Kilo", "7.8.1");
     let devin = handshake("affogato", "3000.16.11");
     assert!(matches!(
-        ToolOutcomeSource::from_initialize(false, reviewed_opencode_launch(&row), false, &opencode),
+        ToolOutcomeSource::from_initialize(ToolLaunch::DiscoveredOpenCode, &opencode),
         ToolOutcomeSource::OpenCode
     ));
     for other in [
-        ToolOutcomeSource::from_initialize(false, false, false, &opencode),
-        ToolOutcomeSource::from_initialize(false, true, false, &handshake("OpenCode", "2.4.4")),
-        ToolOutcomeSource::from_initialize(true, false, false, &opencode),
-        ToolOutcomeSource::from_initialize(false, true, false, &kilo),
-        ToolOutcomeSource::from_initialize(false, false, false, &devin),
+        ToolOutcomeSource::from_initialize(ToolLaunch::Unavailable, &opencode),
         ToolOutcomeSource::from_initialize(
-            false,
-            false,
-            true,
-            &handshake("affogato", "3000.15.14"),
+            ToolLaunch::DiscoveredOpenCode,
+            &handshake("OpenCode", "2.4.4"),
         ),
+        ToolOutcomeSource::from_initialize(ToolLaunch::Kilo, &opencode),
+        ToolOutcomeSource::from_initialize(ToolLaunch::DiscoveredOpenCode, &kilo),
+        ToolOutcomeSource::from_initialize(ToolLaunch::Unavailable, &devin),
+        ToolOutcomeSource::from_initialize(ToolLaunch::Devin, &handshake("affogato", "3000.15.14")),
         ToolOutcomeSource::from_initialize(
-            false,
-            false,
-            true,
+            ToolLaunch::Devin,
             &handshake("Devin Agent", "3000.16.11"),
         ),
     ] {
         assert!(matches!(other, ToolOutcomeSource::Unavailable));
     }
     assert!(matches!(
-        ToolOutcomeSource::from_initialize(true, false, false, &kilo),
+        ToolOutcomeSource::from_initialize(ToolLaunch::Kilo, &kilo),
         ToolOutcomeSource::Kilo
     ));
     assert!(matches!(
-        ToolOutcomeSource::from_initialize(false, false, true, &devin),
+        ToolOutcomeSource::from_initialize(ToolLaunch::Devin, &devin),
         ToolOutcomeSource::Devin
     ));
 }
@@ -353,4 +349,67 @@ fn agent_notifications_cannot_supply_local_tool_outcome_events() {
             json!({"kind":"notification","method":"session/update","params":raw})
         );
     }
+}
+
+#[test]
+fn background_command_receipt_does_not_claim_a_command_exit_or_reach_other_programs() {
+    use crate::acp_client::handshake::Handshake;
+    let raw = json!({"sessionId":"owned","update":{
+        "sessionUpdate":"tool_call_update", "toolCallId":"command", "status":"completed",
+        "rawOutput":{"metadata":{"shellID":"example-shell","status":"running","truncated":false}}
+    }});
+    let outcome = |version: &str, reviewed: bool, params: &Value| {
+        let handshake = Handshake::decode(json!({
+            "protocolVersion":1, "agentInfo":{"name":"OpenCode","version":version}
+        }))
+        .unwrap();
+        let source = ToolOutcomeSource::from_initialize(
+            if reviewed {
+                ToolLaunch::DiscoveredOpenCode
+            } else {
+                ToolLaunch::Unavailable
+            },
+            &handshake,
+        );
+        reported_tool_outcome(source, params, "owned", "connection")
+    };
+    let expected = json!({"kind":"toolResultUnconfirmed","background":true,"connectionId":"connection",
+        "sessionId":"owned","toolCallId":"command"});
+    for version in ["2.2.7", "2.4.3", "2.5.1", "2.7.0"] {
+        assert_eq!(outcome(version, true, &raw).as_ref(), Some(&expected));
+        let mut explicit = raw.clone();
+        explicit["update"]["kind"] = json!("execute");
+        assert_eq!(outcome(version, true, &explicit).as_ref(), Some(&expected));
+        explicit["update"]["kind"] = Value::Null;
+        assert_eq!(outcome(version, true, &explicit).as_ref(), Some(&expected));
+        assert!(outcome(version, false, &raw).is_none());
+    }
+    assert!(outcome("2.4.4", true, &raw).is_none());
+    for source in [ToolOutcomeSource::Kilo, ToolOutcomeSource::Devin] {
+        assert!(reported_tool_outcome(source, &raw, "owned", "connection").is_none());
+    }
+    for (path, value) in [
+        ("/sessionId", json!("other")),
+        ("/update/toolCallId", json!("")),
+        ("/update/sessionUpdate", json!("tool_call")),
+        ("/update/status", json!("failed")),
+        ("/update/rawOutput/metadata/status", json!("completed")),
+        ("/update/rawOutput/metadata/shellID", json!(false)),
+        ("/update/rawOutput/metadata/shellID", json!(" ")),
+        (
+            "/update/rawOutput/metadata/shellID",
+            json!("invalid\nshell"),
+        ),
+        (
+            "/update/rawOutput",
+            json!({"text":"running", "shellID":"shell"}),
+        ),
+    ] {
+        let mut other = raw.clone();
+        *other.pointer_mut(path).unwrap() = value;
+        assert!(outcome("2.4.3", true, &other).is_none(), "{path}");
+    }
+    let mut unrelated = raw.clone();
+    unrelated["update"]["kind"] = json!("edit");
+    assert!(outcome("2.4.3", true, &unrelated).is_none());
 }

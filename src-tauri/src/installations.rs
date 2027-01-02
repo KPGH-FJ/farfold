@@ -9,6 +9,9 @@ use std::path::{Path, PathBuf};
 use tauri::{AppHandle, Manager};
 static MUTATION: std::sync::Mutex<()> = std::sync::Mutex::new(());
 const KEY: &str = "installations.v1";
+mod reattach;
+pub(crate) mod space;
+pub(crate) use reattach::Retained;
 #[cfg(test)]
 mod secure_environment_tests;
 #[cfg(test)]
@@ -47,6 +50,7 @@ pub struct InstallationView {
     selected: bool,
     in_use: bool,
     can_uninstall: bool,
+    can_reattach: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     sdk_public_import: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -162,7 +166,7 @@ pub(crate) fn commit_candidate(
     expected: Option<&AgentRow>,
     root: Option<&Path>,
 ) -> Result<(), String> {
-    commit_candidate_with_program(store, candidate, expected, root, None, || Ok(()))
+    commit_candidate_with_program(store, candidate, expected, root, None, |_| Ok(()))
 }
 
 /// The caller has checked the candidate and still owns its configuration lock.
@@ -174,7 +178,7 @@ pub(crate) fn commit_candidate_with_program(
     expected: Option<&AgentRow>,
     root: Option<&Path>,
     program: Option<&ProgramReceipt>,
-    recheck: impl FnOnce() -> Result<(), String>,
+    recheck: impl FnOnce(&[Installation]) -> Result<(), String>,
 ) -> Result<(), String> {
     let _lock = MUTATION.lock().map_err(|_| "程序清单暂时不可用")?;
     let mut items = read(store)?;
@@ -210,8 +214,8 @@ pub(crate) fn commit_candidate_with_program(
         candidate,
         expected,
         &previous,
-        &serde_json::to_value(items).map_err(|_| "无法保存程序清单")?,
-        recheck,
+        &serde_json::to_value(&items).map_err(|_| "无法保存程序清单")?,
+        || recheck(&items),
     )
 }
 fn program_path(row: &AgentRow) -> Option<&str> {
@@ -593,6 +597,7 @@ pub async fn agent_installations(
                     None
                 };
                 InstallationView {
+                    can_reattach: row.is_none() && reattach::available(&item, &data),
                     item,
                     selected,
                     in_use: selected && connected,
@@ -632,49 +637,11 @@ pub async fn agent_installation_select(
     app: AppHandle,
     agent_id: String,
     installation_id: String,
+    reattach: Option<bool>,
     webview: tauri::Webview,
     progress: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<(), String> {
-    let lease = crate::install_job::begin(
-        &agent_id,
-        progress
-            .map(|id| id.channel_on(webview))
-            .unwrap_or_else(|| tauri::ipc::Channel::new(|_| Ok(()))),
-    )?;
-    tauri::async_runtime::spawn(async move {
-        let _guard = lease.job.configuration(&agent_id).await?;
-        let prepare_app = app.clone();
-        let (item, expected, data) = tauri::async_runtime::spawn_blocking(move || {
-            let store = prepare_app.state::<MetaStore>();
-            let item = inventory(&store, &prepare_app.state::<AgentCatalog>(), &agent_id)?
-                .into_iter()
-                .find(|i| i.id == installation_id)
-                .ok_or("程序已不存在，请刷新")?;
-            let expected = store.get_agent(&agent_id)?.ok_or("请先添加此 Agent")?;
-            let data = prepare_app
-                .path()
-                .app_data_dir()
-                .map_err(|_| "无法读取安装目录")?;
-            validate_selection_paths(&item, &expected)?;
-            Ok::<_, String>((item, expected, data))
-        })
-        .await
-        .map_err(|_| "无法读取程序选择")??;
-        lease.job.check()?;
-        crate::agent_install::release_connections(&app, &expected.id).await?;
-        let prepare_job = lease.job.clone();
-        let (row, expected) = tauri::async_runtime::spawn_blocking(move || {
-            let row = selection_candidate(&item, &expected, &data, || prepare_job.check())?;
-            Ok::<_, String>((row, expected))
-        })
-        .await
-        .map_err(|_| "无法读取程序选择")??;
-        crate::agent_install::check_and_select(&app, row, Some(expected), None, lease.job.clone())
-            .await
-            .map(|_| ())
-    })
-    .await
-    .map_err(|_| "程序选择未保存".to_string())?
+    reattach::select(app, agent_id, installation_id, reattach, webview, progress).await
 }
 
 fn validate_selection_paths(item: &Installation, expected: &AgentRow) -> Result<(), String> {
@@ -1170,7 +1137,7 @@ mod tests {
             Some(&old),
             Some(&root),
             Some(&receipt),
-            || Ok(()),
+            |_| Ok(()),
         )
         .unwrap();
         let selected_row = store.get_agent(&old.id).unwrap().unwrap();
@@ -1236,7 +1203,7 @@ mod tests {
                 Some(&old),
                 Some(&root),
                 Some(&receipt),
-                || Ok(())
+                |_| Ok(())
             )
             .is_err()
         );
@@ -1363,6 +1330,7 @@ mod tests {
             selected: !can_uninstall,
             in_use: false,
             can_uninstall,
+            can_reattach: false,
             sdk_public_import: None,
             sdk_conversation_scope: None,
             sdk_conversations: false,

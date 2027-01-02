@@ -201,16 +201,30 @@ export function historyUpdates(threadId, turns, cwd = null) {
   if (!id(threadId) || !Array.isArray(turns))
     throw new Error("未能核对对话历史");
   const updates = [];
+  const turnIds = new Set();
   for (const turn of turns) {
-    if (!id(turn?.id) || !Array.isArray(turn.items))
+    if (
+      !id(turn?.id) ||
+      turnIds.has(turn.id) ||
+      !["completed", "failed", "interrupted"].includes(turn.status) ||
+      // v2 defaults a missing itemsView to full.
+      (turn.itemsView !== undefined && turn.itemsView !== "full") ||
+      !Array.isArray(turn.items)
+    )
       throw new Error("未能核对对话历史");
+    turnIds.add(turn.id);
+    const itemIds = new Set();
+    let userMessageId;
     for (const item of turn.items) {
-      if (!id(item?.id)) throw new Error("未能核对对话历史");
+      if (!id(item?.id) || itemIds.has(item.id))
+        throw new Error("未能核对对话历史");
+      itemIds.add(item.id);
       const key = `${turn.id}:${item.id}`;
       switch (item.type) {
         case "userMessage":
           if (!Array.isArray(item.content))
             throw new Error("未能完整读取对话中的消息内容");
+          if (item.content.length) userMessageId = key;
           for (const block of item.content) {
             updates.push(
               message("user_message_chunk", key, recordedInput(block)),
@@ -248,6 +262,21 @@ export function historyUpdates(threadId, turns, cwd = null) {
             sessionUpdate: "codex_native_event",
             history: { threadId, turnId: turn.id, item },
           });
+      }
+    }
+    if (turn.status !== "completed") {
+      if (userMessageId) {
+        updates.push({
+          sessionUpdate: "history_outcome",
+          userMessageId,
+          stopReason: turn.status === "interrupted" ? "aborted" : "failed",
+        });
+      } else {
+        // No attributable user question. Do not mark a different reply.
+        updates.push({
+          sessionUpdate: "codex_native_event",
+          history: { threadId, turnId: turn.id, status: turn.status },
+        });
       }
     }
   }

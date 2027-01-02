@@ -51,7 +51,7 @@ it("keeps a checked ID as an established read-only conversation across open and 
     opens.push({ purpose: io.openPurpose, nativeId: io.nativeSessionId });
     const result = {
       cwd: input.cwd,
-      nativeSessionId: "receipt-native-id",
+      nativeSessionId: "receipt",
       connectionId: `receipt-connection-${opens.length}`,
       resumed: Boolean(io.nativeSessionId),
       historyEmptyConfirmed: true,
@@ -87,7 +87,7 @@ it("keeps a checked ID as an established read-only conversation across open and 
   expect(reopened.conversationAccess?.receipt).toEqual(receipt);
   expect(opens).toEqual([
     { purpose: "codex-official-check", nativeId: null },
-    { purpose: undefined, nativeId: "receipt-native-id" },
+    { purpose: undefined, nativeId: "receipt" },
   ]);
   await threads.continueQueue(reopened.key);
   expect(
@@ -338,7 +338,7 @@ it("rechecks the same checked conversation after a confirmed non-send and keeps 
   const input = {
     agentId: "receipt-test",
     cwd: "/receipt-expired",
-    nativeSessionId: "expired-permit",
+    nativeSessionId: "expired",
   };
   const text = "Keep this draft for a manual send.";
   const blocks = [{ type: "text", text }] as const;
@@ -414,7 +414,7 @@ it("rejects a legacy receipt returned for the checked-conversation action", asyn
     if (command !== "session_open") return localCommand(command, io);
     const result = {
       cwd: io.cwd,
-      nativeSessionId: "legacy-result",
+      nativeSessionId: "legacy",
       connectionId: "legacy",
       resumed: false,
     };
@@ -434,85 +434,118 @@ it("rejects a legacy receipt returned for the checked-conversation action", asyn
   ).toHaveLength(1);
 });
 
-it("opens verified official work without sending, then admits one ordinary prompt and reopens its original history", async () => {
-  const input = { agentId: "work-receipt-test", cwd: "/work-receipt" };
-  let opens = 0;
-  h.invoke.mockImplementation(async (command, io) => {
-    if (command === "session_prompt") {
-      io.admissionChannel.onmessage({ phase: "offered", receiptId: 41 });
-      return { status: "accepted" };
-    }
-    if (command !== "session_open") return localCommand(command, io);
-    opens += 1;
-    const result = {
-      cwd: input.cwd,
-      nativeSessionId: "official-work",
-      connectionId: `work-connection-${opens}`,
-      resumed: Boolean(io.nativeSessionId),
-      workspaceWriteVerified: true,
-      configCheck: {
-        status: "ready",
-        issues: [],
-        protectedIds: [],
-        current: { choices: [] },
-      },
+it.each([
+  ["codex-official-work", "workspaceWriteVerified"],
+  ["codex-official-readonly-work", "readOnlyWorkVerified"],
+] as const)(
+  "opens %s without sending, then admits one ordinary prompt and reopens its original history",
+  async (purpose, flag) => {
+    const input = {
+      agentId: "work-receipt-test",
+      cwd: "/work-receipt/" + purpose,
     };
-    emitOpeningHeader(io, result);
-    if (result.resumed) {
-      for (const [role, content] of [
-        ["user", "One ordinary prompt"],
-        ["agent", "Original file stays available"],
-      ]) {
+    let opens = 0;
+    h.invoke.mockImplementation(async (command, io) => {
+      if (command === "session_prompt") {
+        io.admissionChannel.onmessage({ phase: "offered", receiptId: 41 });
+        return { status: "accepted" };
+      }
+      if (command !== "session_open") return localCommand(command, io);
+      opens += 1;
+      const result = {
+        cwd: input.cwd,
+        nativeSessionId: "work",
+        connectionId: `work-connection-${opens}`,
+        resumed: Boolean(io.nativeSessionId),
+        [flag]: true,
+        configCheck: {
+          status: "ready",
+          issues: [],
+          protectedIds: [],
+          current: { choices: [] },
+        },
+      };
+      emitOpeningHeader(io, result);
+      if (result.resumed) {
+        for (const [role, content] of [
+          ["user", "One ordinary prompt"],
+          ["agent", "Original file stays available"],
+        ]) {
+          io.channel.onmessage({
+            sessionId: result.nativeSessionId,
+            update: {
+              sessionUpdate: `${role}_message_chunk`,
+              content: { type: "text", text: content },
+            },
+          });
+        }
         io.channel.onmessage({
-          sessionId: result.nativeSessionId,
-          update: {
-            sessionUpdate: `${role}_message_chunk`,
-            content: { type: "text", text: content },
-          },
+          kind: "session_history_complete",
+          openToken: io.openToken,
         });
       }
-      io.channel.onmessage({
-        kind: "session_history_complete",
-        openToken: io.openToken,
+      return result;
+    });
+    const prompts = () =>
+      h.invoke.mock.calls.filter(([command]) => command === "session_prompt");
+    const state = await threads.open({
+      ...input,
+      fresh: true,
+      openPurpose: purpose,
+    });
+    expect(state[flag]).toBe(true);
+    expect(state.conversationAccess).toBeUndefined();
+    expect(state.identity).toBe("established");
+    expect(prompts()).toHaveLength(0);
+    const message = [{ type: "text" as const, text: "One ordinary prompt" }];
+    await expect(threads.send(state.key, message)).resolves.toMatchObject({
+      status: "accepted",
+    });
+    expect(prompts()).toHaveLength(1);
+    expect(prompts()[0]?.[1]).toMatchObject({
+      sessionId: state.nativeSessionId,
+      content: message,
+    });
+    state.connectionLost = true;
+    const reopened = await threads.open({
+      ...input,
+      nativeSessionId: state.nativeSessionId,
+    });
+    expect(reopened.key).toBe(state.key);
+    expect(reopened[flag]).toBe(true);
+    expect(reopened.items).toContainEqual(
+      expect.objectContaining({ text: "Original file stays available" }),
+    );
+    expect(prompts()).toHaveLength(1);
+    if (flag === "readOnlyWorkVerified") {
+      reopened.connectionLost = true;
+      h.invoke.mockImplementation(async (command, io) => {
+        if (command !== "session_open") return localCommand(command, io);
+        const result = {
+          cwd: input.cwd,
+          nativeSessionId: state.nativeSessionId,
+          connectionId: "unsafe",
+          resumed: true,
+          workspaceWriteVerified: true,
+        };
+        emitOpeningHeader(io, result);
+        io.channel.onmessage({
+          kind: "session_history_complete",
+          openToken: io.openToken,
+        });
+        return result;
       });
+      await expect(
+        threads.open({ ...input, nativeSessionId: state.nativeSessionId }),
+      ).rejects.toThrow();
+      expect(prompts()).toHaveLength(1);
     }
-    return result;
-  });
-  const prompts = () =>
-    h.invoke.mock.calls.filter(([command]) => command === "session_prompt");
-  const state = await threads.open({
-    ...input,
-    fresh: true,
-    openPurpose: "codex-official-work",
-  });
-  expect(state.workspaceWriteVerified).toBe(true);
-  expect(state.conversationAccess).toBeUndefined();
-  expect(state.identity).toBe("established");
-  expect(prompts()).toHaveLength(0);
-  const message = [{ type: "text" as const, text: "One ordinary prompt" }];
-  await expect(threads.send(state.key, message)).resolves.toMatchObject({
-    status: "accepted",
-  });
-  expect(prompts()).toHaveLength(1);
-  expect(prompts()[0]?.[1]).toMatchObject({
-    sessionId: state.nativeSessionId,
-    content: message,
-  });
-  state.connectionLost = true;
-  const reopened = await threads.open({
-    ...input,
-    nativeSessionId: state.nativeSessionId,
-  });
-  expect(reopened.key).toBe(state.key);
-  expect(reopened.workspaceWriteVerified).toBe(true);
-  expect(reopened.items).toContainEqual(
-    expect.objectContaining({ text: "Original file stays available" }),
-  );
-  expect(prompts()).toHaveLength(1);
-});
+  },
+);
 
 it.each([
   { workspaceWriteVerified: "true" },
+  { workspaceWriteVerified: true, readOnlyWorkVerified: true },
   { workspaceWriteVerified: true, conversationAccess: { kind: "zero-send" } },
   { workspaceWriteVerified: true, service: { id: "another-source" } },
 ])(
@@ -522,7 +555,7 @@ it.each([
       if (command !== "session_open") return localCommand(command, io);
       const result = {
         cwd: io.cwd,
-        nativeSessionId: "unverified-work",
+        nativeSessionId: "unverified",
         connectionId: "unverified-work-connection",
         resumed: false,
         ...receipt,
@@ -874,7 +907,7 @@ it("prefers complete modern options over separate modes during model reading", a
     if (command === "session_open") {
       const result = {
         cwd: "/work",
-        nativeSessionId: "separate-mode",
+        nativeSessionId: "separate",
         connectionId: "separate-mode-connection",
         resumed: false,
         configOptions: options,
@@ -939,7 +972,7 @@ it("keeps a real category-less mode at initial open and routes its changes throu
     if (command === "session_open") {
       const result = {
         cwd: "/work",
-        nativeSessionId: "real-category-less-mode",
+        nativeSessionId: "mode",
         connectionId: "real-category-less-mode-connection",
         resumed: false,
         configOptions: [option],

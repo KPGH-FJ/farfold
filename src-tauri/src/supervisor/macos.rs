@@ -171,7 +171,7 @@ fn pid_info(pid: u32) -> Option<(u32, u32)> {
 
 /// Executable path of `pid` via `proc_pidpath`, `None` when the process
 /// is gone or the lookup fails.
-fn pid_exe_path(pid: u32) -> Option<PathBuf> {
+pub(crate) fn pid_exe_path(pid: u32) -> Option<PathBuf> {
     unsafe {
         let mut buffer = [0u8; libc::PROC_PIDPATHINFO_MAXSIZE as usize];
         let written = libc::proc_pidpath(

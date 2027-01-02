@@ -1,6 +1,7 @@
 import {
   hasActiveTools,
   hasPendingRequests,
+  recordUnconfirmedHistoricalOutcome,
   type PromptBlock,
   type ThreadState,
 } from "./session_types";
@@ -38,6 +39,7 @@ export interface PromptAdmission {
     | "send_wait_payload"
     | "send_wait_cancelled"
     | "send_wait_timeout"
+    | "background_unconfirmed"
     | "attachment_unavailable"
     | "work_disabled"
     | "unavailable"
@@ -47,6 +49,8 @@ export interface PromptAdmission {
     | "config_confirmation_required"
     | "config_record_failed"
     | "service_unavailable"
+    | "compute_review"
+    | "compute_limits"
     | "image_transport_unsupported"
     | "image_model_unsupported"
     | "image_disabled_by_settings"
@@ -60,6 +64,9 @@ export interface PromptAdmission {
     | "embedded_context_unknown"
     | "permission_scope_unverified";
 }
+// A limit refusal describes this queued input, not the conversation.
+export const limitBlockedInputs = new WeakSet<PromptBlock[]>();
+
 export function pauseQueue(s: ThreadState, reason: QueuePause): void {
   forgetConfigurationPause(s);
   s.queuePaused = reason;
@@ -105,6 +112,15 @@ export function updateReviewedQueueAttachments(
   updates.forEach(({ index }, i) => {
     state.queued[index] = copies[i];
   });
+}
+
+/** A late launch is still part of the same conversation. Keep any following
+ * input parked, including an item already in local preparation, without
+ * cancelling an independent prompt that has actually been handed off. */
+export function parkBackgroundWork(thread: ThreadState) {
+  recordUnconfirmedHistoricalOutcome(thread);
+  thread.historicalOutcomeRestored = "parked";
+  if (!thread.queuePaused) pauseQueue(thread, "stopped");
 }
 
 export function historyBlocksContinuation(s: ThreadState): boolean {

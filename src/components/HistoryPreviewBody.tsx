@@ -7,6 +7,7 @@ import {
   configValueLabel,
   modelConfigOption,
 } from "../runtime/session_projection";
+import { toolActivityState } from "../runtime/session_types";
 import { IMPORT_STRINGS as S } from "../runtime/import_strings";
 import { LIBRARY } from "../runtime/library_strings";
 import { MessageContent } from "./MessageContent";
@@ -53,8 +54,7 @@ export function renderHistoryPreviewBody(
             <ToolStep
               call={item.call}
               activity={
-                item.call.status === "completed" ||
-                item.call.status === "failed"
+                toolActivityState(preview.state, item.call) === "finished"
                   ? "finished"
                   : "unknown"
               }

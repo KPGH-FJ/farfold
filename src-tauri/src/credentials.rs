@@ -8,7 +8,9 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 use tauri::{AppHandle, Manager};
-const SETTING: &str = "credentials.v1";
+pub(crate) const SETTING: &str = "credentials.v1";
+mod environment;
+pub(crate) mod resource;
 const SERVICE_EDIT_CHANGED: &str = "这份服务已更新或移除，请返回准备与连接后重新打开。";
 static MUTATION: Mutex<()> = Mutex::new(());
 #[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
@@ -49,6 +51,7 @@ pub struct View {
     revision: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     fingerprint: Option<String>,
+    rotated: bool,
     complete: bool,
     grants: Vec<Grant>,
     deleting: bool,
@@ -68,6 +71,7 @@ impl From<&Credential> for View {
                 .ok()
                 .filter(|_| validate_api_type(&c.api_type).is_ok())
                 .map(|endpoint| service_fingerprint(&endpoint, &c.api_type)),
+            rotated: !c.retired.is_empty(),
             complete: complete_service(c),
             grants: c.grants.clone(),
             deleting: c.deleting,
@@ -238,7 +242,7 @@ fn complete_service(item: &Credential) -> bool {
         && validate_models(&item.models, true).is_ok()
 }
 
-#[derive(Clone, Deserialize, Debug)]
+#[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct ServiceSelection {
     pub id: String,
@@ -264,7 +268,7 @@ pub(crate) struct ServiceSnapshot {
     pub connection_revision: String,
 }
 
-fn digest(value: &impl Serialize) -> String {
+pub(crate) fn digest(value: &impl Serialize) -> String {
     let bytes = serde_json::to_vec(value).expect("service digest uses serializable strings");
     let mut result = String::with_capacity(64);
     for byte in Sha256::digest(bytes) {
@@ -309,16 +313,8 @@ pub(crate) fn with_current_service_connection<T>(
     commit: impl FnOnce() -> T,
 ) -> Result<Option<T>, String> {
     store.with_setting(SETTING, |value| {
-        let item = decode_pool(value)?
-            .into_iter()
-            .find(|c| c.id == identity.id && !c.deleting)
-            .ok_or("此对话使用的 API 配置已移除")?;
-        let models = validate_models(&item.models, true)?;
-        let current = service_revision(&item.endpoint, &item.api_type, &models, &item.secret_ref);
-        if selected_service_revision(identity, &current) != launch_revision {
-            return Ok(None);
-        }
-        Ok(Some(commit()))
+        let current = resource::selected(value, &identity.id, &identity.model)?;
+        Ok(current.matches(identity, launch_revision).then(commit))
     })
 }
 
@@ -661,46 +657,25 @@ fn save(store: &MetaStore, vault: &dyn Vault, mut input: SaveInput) -> Result<Vi
     }
     Ok(View::from(&item))
 }
-fn apply_with(
-    store: &MetaStore,
-    agent_id: &str,
-    env: &mut HashMap<String, String>,
-    vault: &dyn Vault,
-) -> Result<(), String> {
-    apply_with_names(
-        store,
-        agent_id,
-        env,
-        vault,
-        crate::shell_env::EnvNames::current(),
-    )
-}
-fn apply_with_names(
-    store: &MetaStore,
-    agent_id: &str,
-    env: &mut HashMap<String, String>,
-    vault: &dyn Vault,
-    names: crate::shell_env::EnvNames,
-) -> Result<(), String> {
-    for c in read(store)?.iter().filter(|c| !c.deleting) {
-        for g in c.grants.iter().filter(|g| g.agent_id == agent_id) {
-            if !g.override_existing && names.contains(env, &g.env_name) {
-                return Err("密钥变量出现新的来源冲突，请在设置中确认使用哪份密钥".into());
-            }
-            let key = vault
-                .get(&c.secret_ref)
-                .ok_or("无法读取已授权的密钥，请检查系统钥匙串后重试")?;
-            names.insert(env, g.env_name.clone(), key);
-        }
-    }
-    Ok(())
-}
+#[cfg(test)]
+mod environment_fixture;
+#[cfg(test)]
+use environment_fixture::{apply_with, apply_with_names};
+
 pub(crate) fn apply(
     store: &MetaStore,
     agent_id: &str,
     env: &mut HashMap<String, String>,
+    existing: &crate::compute::resources::Existing,
 ) -> Result<(), String> {
-    apply_with(store, agent_id, env, &Keychain)
+    environment::apply(
+        store,
+        agent_id,
+        env,
+        existing,
+        &Keychain,
+        crate::shell_env::EnvNames::current(),
+    )
 }
 
 /// Check grant metadata without opening the vault or resolving a credential.
@@ -1020,6 +995,8 @@ mod tests {
     }
     #[path = "deletion_revision_tests.rs"]
     mod deletion_revisions;
+    #[path = "environment_guard.rs"]
+    mod environment_guard;
 
     #[test]
     fn failed_rotation_keeps_working_secret_and_delete_failure_is_retryable() {
@@ -1432,16 +1409,18 @@ mod tests {
 #[path = "credentials/keychain_tests.rs"]
 mod keychain_test;
 
-pub fn environment_for_launch(
+pub(crate) fn environment_for_launch(
     store: &MetaStore,
     row: &crate::meta_store::AgentRow,
+    existing: &crate::compute::resources::Existing,
 ) -> Result<HashMap<String, String>, String> {
     let _lock = MUTATION.lock().map_err(|_| "密钥设置暂时不可用")?;
-    auth::environment_for(store, row)
+    auth::checked_environment(store, row, existing)
 }
 pub fn revoke_agent(store: &MetaStore, id: &str) -> Result<(), String> {
     let _lock = MUTATION.lock().map_err(|_| "密钥设置暂时不可用")?;
     store.require_mcp_agent_ready(id)?;
+    crate::compute::resources::forget_agent(store, id)?;
     let mut pool = read(store)?;
     for c in &mut pool {
         c.grants.retain(|g| g.agent_id != id);

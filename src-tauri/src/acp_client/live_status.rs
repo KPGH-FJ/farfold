@@ -25,31 +25,120 @@ pub(super) enum ToolOutcomeSource {
     Unavailable,
     Kilo,
     OpenCode,
+    OpenCodeBackground,
+    CursorReplay,
     Devin,
+}
+
+// This is only evidence for interpreting tool outcomes. In particular it
+// cannot grant page access or change how an Agent is launched.
+pub(super) enum ToolLaunch {
+    Unavailable,
+    Kilo,
+    DiscoveredOpenCode,
+    ManagedOpenCode(String),
+    Cursor,
+    Devin,
+}
+
+impl ToolLaunch {
+    pub(super) async fn review(
+        row: &crate::meta_store::AgentRow,
+        store: &crate::meta_store::MetaStore,
+        data: &std::path::Path,
+    ) -> Self {
+        if super::browser_capability::reviewed_opencode_launch(row) {
+            return Self::DiscoveredOpenCode;
+        }
+        if row.source == "registry" && row.id == "registry:cursor" && row.args == ["acp"] {
+            return Self::Cursor;
+        }
+        if row.source != "registry"
+            || row.args != ["acp"]
+            || !matches!(
+                row.id.as_str(),
+                "registry:kilo" | "registry:devin" | "opencode"
+            )
+        {
+            return Self::Unavailable;
+        }
+        let row = row.clone();
+        let data = data.to_owned();
+        store
+            .run(move |store| {
+                Ok(match row.id.as_str() {
+                    "registry:kilo" if super::auth_route::managed_kilo(&row, store, &data) => {
+                        Self::Kilo
+                    }
+                    "registry:devin"
+                        if cfg!(all(target_os = "macos", target_arch = "aarch64"))
+                            && super::preparation_actions::has_registry_installation(
+                                store, &row, &data,
+                            )? =>
+                    {
+                        Self::Devin
+                    }
+                    "opencode" if row.version.is_some() => {
+                        let executable = if cfg!(windows) {
+                            "opencode.exe"
+                        } else {
+                            "opencode"
+                        };
+                        if super::preparation_actions::managed_binary(
+                            &row,
+                            store,
+                            &data,
+                            std::path::Path::new(executable),
+                        )
+                        .is_some()
+                        {
+                            Self::ManagedOpenCode(row.version.unwrap_or_default())
+                        } else {
+                            Self::Unavailable
+                        }
+                    }
+                    _ => Self::Unavailable,
+                })
+            })
+            .await
+            .unwrap_or(Self::Unavailable)
+    }
 }
 
 impl ToolOutcomeSource {
     pub(super) fn from_initialize(
-        managed_kilo: bool,
-        reviewed_opencode: bool,
-        managed_devin: bool,
+        launch: ToolLaunch,
         handshake: &super::handshake::Handshake,
     ) -> Self {
+        // Cursor can omit agentInfo. The catalog route and official load
+        // capability only let us withhold a success marker, never grant access.
+        if matches!(launch, ToolLaunch::Cursor) && handshake.typed.agent_capabilities.load_session {
+            return Self::CursorReplay;
+        }
         let Some(info) = handshake.typed.agent_info.as_ref() else {
             return Self::Unavailable;
         };
+        let reviewed_opencode = match &launch {
+            ToolLaunch::DiscoveredOpenCode => true,
+            ToolLaunch::ManagedOpenCode(version) => version == &info.version,
+            _ => false,
+        };
         // Scope interpretation of these receipts, never program admission.
         match (info.name.as_str(), info.version.as_str()) {
-            ("Kilo", "7.8.1") if managed_kilo => Self::Kilo,
+            ("Kilo", "7.8.1") if matches!(launch, ToolLaunch::Kilo) => Self::Kilo,
             ("OpenCode", "2.4.3") if reviewed_opencode => Self::OpenCode,
-            ("affogato", "3000.16.11") if managed_devin => Self::Devin,
+            ("OpenCode", "2.2.7" | "2.5.1" | "2.7.0") if reviewed_opencode => {
+                Self::OpenCodeBackground
+            }
+            ("affogato", "3000.16.11") if matches!(launch, ToolLaunch::Devin) => Self::Devin,
             _ => Self::Unavailable,
         }
     }
 
-    fn for_update(self, replaying_history_or_stopping_tool: bool) -> Self {
+    fn for_update(self, replay: bool, stopping: bool) -> Self {
         match self {
-            Self::Devin if !replaying_history_or_stopping_tool => Self::Unavailable,
+            Self::CursorReplay if !replay => Self::Unavailable,
+            Self::Devin if !replay && !stopping => Self::Unavailable,
             source => source,
         }
     }
@@ -154,8 +243,8 @@ impl Owner {
             owner.opening = Some(operation.observer());
         } else if purpose.preview_name().is_some() && preview.is_some_and(|token| !token.is_empty())
         {
-            // This only owns replayable media. Preview loading never acquires
-            // the conversation metadata/live-status/fork predicates below.
+            // Owns replayable media and uncertain Cursor outcomes only. Never grants
+            // conversation metadata, live status or fork authority.
             owner.media_scope = Some((purpose, preview.map(str::to_owned)));
             owner.media_opening = Some(operation.observer());
         }
@@ -317,21 +406,36 @@ pub(crate) fn forward_update(
     owner: &Owner,
     stopping_owned_tool: bool,
     events: &super::pump::SessionSink,
-) {
+) -> bool {
     let media = tool_media(&params, owner);
+    // A read-only replay stays a replay after the inbox changes hands.
+    // Revalidate the exact registration below, after the raw callback.
+    let cursor_preview = matches!(owner.tool_outcome_source, ToolOutcomeSource::CursorReplay)
+        && owner
+            .media_scope
+            .as_ref()
+            .is_some_and(|(purpose, _)| purpose.preview_name().is_some());
     let result = reported_tool_outcome(
-        owner
-            .tool_outcome_source
-            .for_update(owner.opening.is_some() || stopping_owned_tool),
+        owner.tool_outcome_source.for_update(
+            owner.opening.is_some() || cursor_preview,
+            stopping_owned_tool,
+        ),
         &params,
         &owner.session,
         &owner.connection,
     );
     let params = super::tool_media::guard_notification(params);
     (events)(history_point(params, owner));
+    // Only the local interpretation of this exact route can block a later
+    // offer. A raw annotation, replay or a retired sink has no such authority.
+    let mut background = false;
     if let Some(result) = result
-        && owner.route_owner()
+        && (owner.route_owner() || (cursor_preview && owner.media_owner()))
     {
+        background = !cursor_preview
+            && owner.opening.is_none()
+            && owner.display_allowed.load(Ordering::SeqCst)
+            && result["background"] == true;
         (events)(result);
     }
     // The raw callback may synchronously retire its route. Recheck before the
@@ -341,6 +445,7 @@ pub(crate) fn forward_update(
     {
         (events)(media);
     }
+    background
 }
 
 fn reported_tool_outcome(
@@ -353,18 +458,54 @@ fn reported_tool_outcome(
         return None;
     }
     let update = params.get("update")?;
+    let event = update.get("sessionUpdate")?.as_str()?;
     if params.get("sessionId")?.as_str()? != session
-        || update.get("sessionUpdate")?.as_str()? != "tool_call_update"
+        || (event != "tool_call_update"
+            && !(matches!(source, ToolOutcomeSource::CursorReplay) && event == "tool_call"))
     {
         return None;
     }
     let status = update.get("status")?.as_str()?;
     let kind = match source {
+        // Cursor renumbers replayed steps and reports completed even for a
+        // rejected command. For sparse updates the view checks the original
+        // execute kind and unique tool ID on this same connection and session.
+        ToolOutcomeSource::CursorReplay
+            if status == "completed"
+                && update
+                    .get("kind")
+                    .is_none_or(|kind| kind.is_null() || kind == "execute") =>
+        {
+            TOOL_RESULT_UNCONFIRMED
+        }
         // A null exit contradicts the success presentation without proving why
         // the command ended. Never derive status from stdout.
         // https://github.com/Kilo-Org/kilocode/blob/4089197545a01bbc9fa8041c1305b3fb0b0f8e66/packages/opencode/src/acp/tool.ts#L173-L220
         ToolOutcomeSource::Kilo
             if status == "completed" && update.pointer("/rawOutput/metadata/exit")?.is_null() =>
+        {
+            TOOL_RESULT_UNCONFIRMED
+        }
+        // Shell can *finish launching* a command that is still running. ACP
+        // reports completed on both live and replay updates, often without kind.
+        // https://github.com/anomalyco/opencode/blob/v2.4.3/packages/core/src/tool/plugin/shell.ts#L254-L268
+        // https://github.com/anomalyco/opencode/blob/v2.4.3/packages/cli/src/acp/tool.ts#L100-L125
+        ToolOutcomeSource::OpenCode | ToolOutcomeSource::OpenCodeBackground
+            if status == "completed"
+                // A nullable optional field is equivalent to omission on
+                // the wire. A different explicit kind is still unrelated.
+                && update
+                    .get("kind")
+                    .is_none_or(|kind| kind.is_null() || kind.as_str() == Some("execute"))
+                && update.pointer("/rawOutput/metadata/status")?.as_str()? == "running"
+                && update
+                    .pointer("/rawOutput/metadata/shellID")?
+                    .as_str()
+                    .is_some_and(|id| {
+                        !id.trim().is_empty()
+                            && id.len() <= 1024
+                            && !id.chars().any(char::is_control)
+                    }) =>
         {
             TOOL_RESULT_UNCONFIRMED
         }
@@ -404,12 +545,21 @@ fn reported_tool_outcome(
     if tool.trim().is_empty() || tool.len() > 1024 || tool.chars().any(char::is_control) {
         return None;
     }
-    Some(json!({
+    let mut event = json!({
         "kind": kind,
         "connectionId": connection,
         "sessionId": session,
         "toolCallId": tool,
-    }))
+    });
+    if kind == TOOL_RESULT_UNCONFIRMED
+        && matches!(
+            source,
+            ToolOutcomeSource::OpenCode | ToolOutcomeSource::OpenCodeBackground
+        )
+    {
+        event["background"] = Value::Bool(true);
+    }
+    Some(event)
 }
 
 pub(crate) fn history_point(params: Value, owner: &Owner) -> Value {

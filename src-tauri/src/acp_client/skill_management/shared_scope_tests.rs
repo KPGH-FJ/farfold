@@ -136,6 +136,7 @@ impl Fixture {
 fn write_blocks_other_installation(action: Action) {
     let f = Fixture::new();
     let scope = scope_for_action(&f.manager, &f.first, action).unwrap();
+    assert!(scope_for_action(&f.manager, &f.other, Action::Inspect).is_err());
     let other_blocked = f.other_claim().is_err();
     assert!(f.unrelated_claim().is_ok());
     drop(scope);
@@ -162,7 +163,10 @@ fn management_inspect_and_recheck_keep_existing_read_admission() {
     let f = Fixture::new();
     for action in [Action::Inspect, Action::Recheck] {
         let scope = scope_for_action(&f.manager, &f.first, action).unwrap();
-        assert!(f.other_claim().is_ok());
+        // Distinct read-only inspections can coexist. Login or logout
+        // changes their shared profile and must still wait for both.
+        assert!(scope_for_action(&f.manager, &f.other, action).is_ok());
+        assert!(f.other_claim().is_err());
         assert!(f.unrelated_claim().is_ok());
         assert!(
             f.manager
@@ -170,6 +174,9 @@ fn management_inspect_and_recheck_keep_existing_read_admission() {
                 .is_err()
         );
         drop(scope);
+        let setup = f.other_claim().unwrap();
+        assert!(scope_for_action(&f.manager, &f.first, action).is_err());
+        drop(setup);
     }
 }
 #[tokio::test(flavor = "multi_thread")]

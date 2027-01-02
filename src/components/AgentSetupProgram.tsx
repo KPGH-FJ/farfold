@@ -13,6 +13,7 @@ import {
   AgentInstallOptions,
   useInstallationReview,
 } from "./AgentInstallOptions";
+import { InstallationNotice } from "./InstallationNotice";
 import { ProgramManager, type ProgramInventory } from "./ProgramManager";
 import { R5_PROGRAM_STRINGS as R } from "../runtime/r5_program_strings";
 
@@ -106,7 +107,10 @@ export function agentSetupProgram({
     );
   }
   const localPrograms =
-    !registered && card.registerable && card.discoveredPath
+    !registered &&
+    (card.registerable ||
+      (card.installable && card.bundledProgram && card.programEnv)) &&
+    card.discoveredPath
       ? [
           { path: card.discoveredPath, version: card.localVersion },
           ...(card.discoveredAlternatives ?? []),
@@ -147,6 +151,21 @@ export function agentSetupProgram({
     operationPending ||
     dependenciesMissing ||
     (needsProgramInstall && !installation.ready);
+  const managedOnly = registered || card.registerable;
+  const notice = card.installable && (
+    <InstallationNotice
+      plan={installation.plan}
+      reason={
+        card.source === "discovered" || (!registered && card.registerable)
+          ? "separate"
+          : registered
+            ? "update"
+            : card.programEnv
+              ? "component"
+              : "prepare"
+      }
+    />
+  );
   const installOptions = card.installable && (
     <AgentInstallOptions
       {...installation.fieldProps}
@@ -174,13 +193,15 @@ export function agentSetupProgram({
       {(card.installable || !registered || progress) && (
         <div className="agent-program">
           {companion && <p className="auth-note">{S.companionHint}</p>}
-          {localPrograms.length === 0 ? (
-            installOptions
-          ) : (
+          {!managedOnly && notice}
+          {(!card.registerable || !localPrograms.length) && installOptions}
+          {localPrograms.length > 0 && (
             <>
-              <p className="auth-note">
-                {multiple ? S.chooseLocal : S.useLocal}
-              </p>
+              {(multiple || !companion) && (
+                <p className="auth-note">
+                  {multiple ? S.chooseLocal : S.useLocal}
+                </p>
+              )}
               {localPrograms.map(({ path, version }) => (
                 <div key={path} className="agent-program-path">
                   {version && <strong>{version}</strong>}
@@ -245,7 +266,16 @@ export function agentSetupProgram({
             card={card}
             agents={agents}
             inventory={managedInventory}
-            installOptions={localPrograms.length ? installOptions : undefined}
+            installOptions={
+              managedOnly ? (
+                <>
+                  {notice}
+                  {card.registerable &&
+                    localPrograms.length > 0 &&
+                    installOptions}
+                </>
+              ) : undefined
+            }
             showHeading={localPrograms.length ? false : undefined}
             sharedProgressVisible={!!progress}
             prerequisitesReady={prerequisitesReady}

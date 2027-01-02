@@ -1,3 +1,4 @@
+import { promptOfferEvent } from "./session_open_test_fixture";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 
 const h = vi.hoisted(() => ({ invoke: vi.fn() }));
@@ -61,6 +62,7 @@ function scenario(name: string) {
         receiptId: ++receiptId,
         phase: "offered",
       });
+      event(promptOfferEvent(args, receiptId));
       submitted.push(structuredClone(args.content));
       return { status: "accepted" };
     }

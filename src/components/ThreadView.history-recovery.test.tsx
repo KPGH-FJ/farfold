@@ -304,6 +304,15 @@ it.each([false, true])(
   },
 );
 
+it("offers just one instruction and one reconnect action after a preflight refusal", () => {
+  const state = prior("refused-before-send");
+  state.openError = STRINGS.service.reconnect;
+  state.sourceError = true;
+  const html = render(state);
+  expect(html.split(STRINGS.service.reconnect)).toHaveLength(2);
+  expect(html.match(/>重连<\/button>/g)).toHaveLength(1);
+});
+
 it("keeps source and unknown-execution facts with the single failed-recovery action", () => {
   const state = prior("source-unknown-recovery-notice");
   state.openError = STRINGS.repair.reconnectFailed;
@@ -602,7 +611,7 @@ it("opens only an explicit fresh draft without moving old history or queued work
       if (args.nativeSessionId) throw "该 Agent 不支持恢复历史";
       const result = {
         cwd: args.cwd,
-        nativeSessionId: "new-after-unsupported-draft",
+        nativeSessionId: "new-draft",
         connectionId: "new-after-unsupported-connection",
         resumed: false,
         configOptions: [],

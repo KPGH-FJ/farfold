@@ -10,13 +10,14 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
 
+pub(in crate::acp_client) mod login;
 mod short_text_network;
 mod work_network;
 mod workspace;
 pub(super) use short_text_network::ShortTextNetwork;
 pub(in crate::acp_client) use workspace::{WorkLaunch, launch_work};
 
-const PROFILE: &str = "codex-app-server";
+use super::account::PROFILE;
 const SYSTEM_CA_BUNDLE: &str = "/private/etc/ssl/cert.pem";
 
 fn configure_short_text_tls(command: &mut Command) -> Result<()> {
@@ -56,7 +57,7 @@ struct Profile {
 }
 
 impl Profile {
-    fn open(app_data: &Path, original: &Path) -> Result<Self> {
+    fn location(app_data: &Path, original: &Path) -> Result<PathBuf> {
         let base = app_data
             .canonicalize()
             .map_err(|_| Code::ConfigurationReadOnly)?;
@@ -75,6 +76,10 @@ impl Profile {
         if root.starts_with(original) || original.starts_with(&root) {
             return Err(Code::ConfigurationReadOnly.into());
         }
+        Ok(root)
+    }
+    fn open(app_data: &Path, original: &Path) -> Result<Self> {
+        let root = Self::location(app_data, original)?;
         let identity = Directory::open(root.to_str().ok_or(Code::ConfigurationReadOnly)?)?;
         let profile = Self { root, identity };
         if !profile.current() {
@@ -91,6 +96,7 @@ impl Profile {
             && metadata.uid() == unsafe { libc::geteuid() }
             && metadata.mode() & 0o7777 == 0o700
             && self.identity.current()
+            && workspace::clean_profile(&self.root)
     }
 
     fn auth_file_present(&self) -> bool {
@@ -123,7 +129,7 @@ fn selection(row: &AgentRow, app_data: &Path) -> Result<Selection> {
     }
     let environment = offline::reviewed_environment(row)?;
     let original = offline::reviewed_original_home(&environment)?;
-    let program = offline::reviewed_program(row, &environment, &original)?;
+    let program = offline::reviewed_program(row, &original)?;
     let profile = Profile::open(app_data, &original)?;
     if program.path().starts_with(&profile.root) {
         return Err(Code::EntryUnverified.into());
@@ -137,27 +143,6 @@ fn selection(row: &AgentRow, app_data: &Path) -> Result<Selection> {
         original,
         environment,
     })
-}
-
-pub(super) fn profile_selected(
-    row: &AgentRow,
-    app_data: &Path,
-    store: &crate::meta_store::MetaStore,
-) -> std::result::Result<bool, String> {
-    use super::super::extension_inventory::launch;
-    if !launch::codex_registration(&row.id) {
-        return Ok(false);
-    }
-    // Keep the selected route even when its credentials, permissions or program
-    // cannot currently be verified. The explicit open rechecks them before use.
-    if row.source == "registry" || launch::admission(row).is_ok() {
-        match app_data.join(PROFILE).symlink_metadata() {
-            Ok(_) => return Ok(true),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(_) => return Err("未能核对对话的接入方式，请重试".into()),
-        }
-    }
-    store.has_codex_app_server_session(&row.id)
 }
 
 pub(super) struct Launch {
@@ -455,6 +440,17 @@ mod tests {
         DirBuilder::new().mode(0o700).create(&path).unwrap();
         let profile = Profile::open(&base, &original).unwrap();
         assert!(!profile.auth_file_present());
+        for name in [".env", "environments.toml"] {
+            let config = path.join(name);
+            fs::write(&config, b"synthetic launch change").unwrap();
+            assert!(!profile.current(), "{name}");
+            assert!(Profile::open(&base, &original).is_err());
+            fs::remove_file(&config).unwrap();
+            symlink(other.path().join("missing"), &config).unwrap();
+            assert!(!profile.current());
+            fs::remove_file(&config).unwrap();
+            assert!(profile.current());
+        }
         let auth = path.join("auth.json");
         let other_auth = other.path().join("auth.json");
         fs::write(&other_auth, b"not credentials").unwrap();
@@ -479,7 +475,7 @@ mod tests {
             Path::new("/app/isolated"),
             Path::new("/bin/native"),
             Path::new("/tmp/owned"),
-            Path::new("/home/user/selected"),
+            Path::new("/sample/selected"),
             None,
         )
         .unwrap();
@@ -493,7 +489,7 @@ mod tests {
         );
         assert!(result.contains("(deny network*)"));
         assert!(result.contains("process-fork"));
-        assert!(result.contains("(allow file-read-metadata (literal \"/home/user/selected\"))"));
+        assert!(result.contains("(allow file-read-metadata (literal \"/sample/selected\"))"));
     }
 
     #[test]
@@ -502,7 +498,7 @@ mod tests {
             Path::new("/app/isolated"),
             Path::new("/bin/native"),
             Path::new("/tmp/owned"),
-            Path::new("/home/user/selected"),
+            Path::new("/sample/selected"),
             Some(43000),
         )
         .unwrap();

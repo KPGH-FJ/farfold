@@ -10,7 +10,18 @@ export interface OfficialVersionRequirement {
   state: "satisfied" | "unsatisfied" | "unknown";
 }
 
+export type SharedTool = "node" | "uv" | "python";
+export interface InstallationPlan {
+  location: string;
+  reserveMiB: number;
+  node?: { location: string; reserveMiB: number; present: boolean };
+  tool?: SharedTool;
+  present?: boolean;
+  version?: string;
+  blocked?: string;
+}
 export interface AgentDependency {
+  installationPlan?: InstallationPlan;
   id: string;
   name: string;
   status: "ready" | "missing" | "failed";
@@ -36,6 +47,7 @@ export interface PreparationLink {
 }
 
 export interface PreparationInfo {
+  installationPlan?: InstallationPlan;
   dependencies: AgentDependency[];
   links: PreparationLink[];
   actions?: PreparationAction[];
@@ -47,6 +59,9 @@ export interface PreparationInfo {
 }
 
 export interface OfficialReadOnlyCheck {
+  zeroSend?: boolean;
+  workspaceWrite?: boolean;
+  readOnlyWork?: boolean;
   id: string;
   modelOptionId: string;
   reasoningOptionId: string;
@@ -68,7 +83,11 @@ export interface OfficialMethodRole {
 
 export interface PreparationAction {
   id: string;
-  purpose: "service_configuration" | "account_login";
+  purpose:
+    | "service_configuration"
+    | "account_login"
+    | "separate_profile_login"
+    | "separate_profile_logout";
   transport: "terminal";
   command: string;
   args: string[];

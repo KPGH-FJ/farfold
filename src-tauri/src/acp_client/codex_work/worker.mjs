@@ -32,7 +32,8 @@ const maxHistoryBytes = 16 * 1024 * 1024;
 const rpcTimeout = 20_000;
 const stopTimeout = 30_000;
 const newThreadName = "Farfold";
-const workPermissions = "farfold_work";
+const workPermissions = (target) =>
+  target.readOnly ? "farfold_readonly_work" : "farfold_work";
 const workspaceAccess = {
   ".": "write",
   ".git": "read",
@@ -63,6 +64,8 @@ class RpcError extends Error {
   }
 }
 
+class ScopeRejection extends RpcError {}
+
 const unavailable = () =>
   new RpcError(-32603, "Codex work connection could not be verified");
 const invalid = () =>
@@ -89,8 +92,36 @@ const accountValue = (value) =>
   !/[\u0000-\u001f\u007f-\u009f]/.test(value);
 const setting = (value) =>
   typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,126}$/.test(value);
+// Rust's canonical DOS spelling may carry the extended-length prefix.
+// Treat it as equivalent only for an otherwise identical absolute disk path.
+export function windowsDiskPath(path) {
+  if (typeof path !== "string") return undefined;
+  const plain = path.replace(/^\\\\\?\\(?=[A-Za-z]:\\)/, "");
+  if (
+    !/^[A-Za-z]:\\/.test(plain) ||
+    /[\/:*?"<>|\u0000-\u001f]/.test(plain.slice(2))
+  )
+    return undefined;
+  if (
+    plain.length > 3 &&
+    plain
+      .slice(3)
+      .split("\\")
+      .some(
+        (part) =>
+          !part ||
+          /[. ]$/.test(part) ||
+          /^(?:con|nul|prn|aux|com[1-9]|lpt[1-9])(?:\.|$)/i.test(part),
+      )
+  )
+    return undefined;
+  return plain;
+}
+
+const nativePath = (path) =>
+  process.platform === "win32" ? windowsDiskPath(path) : path;
 const sameRoot = (value, cwd) =>
-  Array.isArray(value) && value.length === 1 && value[0] === cwd;
+  Array.isArray(value) && value.length === 1 && nativePath(value[0]) === cwd;
 const localEnvironment = (cwd) => ({
   environmentId: "local",
   cwd,
@@ -102,21 +133,23 @@ function isLocalEnvironment(value, cwd) {
     Array.isArray(value) &&
     value.length === 1 &&
     value[0]?.environmentId === "local" &&
-    value[0].cwd === cwd &&
+    nativePath(value[0].cwd) === cwd &&
     Array.isArray(value[0].runtimeWorkspaceRoots) &&
     value[0].runtimeWorkspaceRoots.length === 1 &&
-    value[0].runtimeWorkspaceRoots[0] === cwd
+    nativePath(value[0].runtimeWorkspaceRoots[0]) === cwd
   );
 }
 
 async function directory(cwd) {
-  if ((await realpath(cwd)) !== cwd) throw invalid();
+  if (nativePath(await realpath(cwd)) !== cwd) throw invalid();
   const info = await stat(cwd, { bigint: true });
   if (!info.isDirectory()) throw invalid();
   return `${info.dev}:${info.ino}`;
 }
 
-async function ownedRollout(root, path, threadId) {
+async function ownedRollout(target, locationPath, threadId) {
+  const { historyRoot: root, historyHelper } = target;
+  const path = nativePath(locationPath);
   if (typeof path !== "string" || !isAbsolute(path)) throw unavailable();
   const location = relative(root, path);
   const file = basename(path);
@@ -127,18 +160,38 @@ async function ownedRollout(root, path, threadId) {
     location.startsWith(`..${sep}`) ||
     !file.startsWith("rollout-") ||
     !file.endsWith(`-${threadId}.jsonl`) ||
-    (await realpath(root)) !== root ||
-    (await realpath(path)) !== path
+    nativePath(await realpath(root)) !== root ||
+    nativePath(await realpath(path)) !== path
   )
     throw unavailable();
   const info = await lstat(path);
-  if (
-    !info.isFile() ||
-    info.nlink !== 1 ||
+  if (!info.isFile() || info.nlink !== 1) throw unavailable();
+  if (process.platform === "win32") {
+    if (!target.readOnly || !historyHelper || !isAbsolute(historyHelper))
+      throw unavailable();
+    // Node's Windows uid does not identify the current user. Check the DACL
+    // and owner by handle in the application helper before replay or sending.
+    const checked = await new Promise((resolveCheck) => {
+      const child = spawn(
+        historyHelper,
+        ["--farfold-codex-history-owner", dirname(root), path],
+        {
+          shell: false,
+          windowsHide: true,
+          stdio: "ignore",
+          timeout: 5000,
+        },
+      );
+      child.once("error", () => resolveCheck(false));
+      child.once("exit", (code, signal) => resolveCheck(code === 0 && !signal));
+    });
+    if (!checked) throw unavailable();
+  } else if (
     typeof process.geteuid !== "function" ||
     info.uid !== process.geteuid()
-  )
+  ) {
     throw unavailable();
+  }
 }
 
 function deferred() {
@@ -200,6 +253,13 @@ function displayLocationsFit(locations) {
 }
 
 function errorResult(error) {
+  if (error instanceof ScopeRejection)
+    return {
+      error: {
+        code: -32603,
+        message: "Codex work scope could not be confirmed before turn/start",
+      },
+    };
   const safe = error instanceof RpcError ? error : unavailable();
   return { error: { code: safe.code, message: safe.message } };
 }
@@ -367,12 +427,14 @@ function matchesOnlineAccount(value, expectedDigest) {
 
 function matchesWorkConfig(value, target) {
   const config = value?.config;
-  const profile = config?.permissions?.[workPermissions];
+  const profile = config?.permissions?.[workPermissions(target)];
   const files = profile?.filesystem;
   const network = profile?.network;
   const mcpServers = config?.mcp_servers;
   if (
-    config?.default_permissions !== workPermissions ||
+    config?.default_permissions !== workPermissions(target) ||
+    config.service_tier != null ||
+    (target.readOnly && config.web_search !== "disabled") ||
     !record(profile) ||
     profile.extends != null ||
     profile.workspace_roots != null ||
@@ -404,50 +466,48 @@ function matchesWorkConfig(value, target) {
     glob_scan_max_depth: globDepth,
     ...blocked
   } = files;
+  const expected = target.readOnly ? { ".": "read" } : workspaceAccess;
   return (
     minimal === "read" &&
     globDepth == null &&
     record(roots) &&
-    Object.keys(roots).length === Object.keys(workspaceAccess).length &&
-    Object.entries(workspaceAccess).every(
+    Object.keys(roots).length === Object.keys(expected).length &&
+    Object.entries(expected).every(
       ([path, access]) => roots[path] === access,
     ) &&
     blocked[dirname(target.historyRoot)] === "deny" &&
+    (!target.readOnly || blocked[target.originalRoot] === "deny") &&
     Object.entries(blocked).every(
       ([path, access]) => isAbsolute(path) && access === "deny",
     )
   );
 }
 
-export function matchesSettings(value, target) {
+function matchesPolicy(value, sandbox, target) {
+  const mode = value.collaborationMode;
   if (
-    !record(value) ||
     value.model !== target.model ||
     value.modelProvider !== "openai" ||
-    value.cwd !== target.cwd ||
+    value.serviceTier != null ||
+    (mode != null &&
+      (mode.settings?.model !== target.model ||
+        (mode.settings.reasoning_effort != null &&
+          mode.settings.reasoning_effort !== target.effort))) ||
+    nativePath(value.cwd) !== target.cwd ||
     value.approvalPolicy !== "on-request" ||
     value.approvalsReviewer !== "user" ||
-    (value.reasoningEffort ?? value.effort) !== target.effort ||
-    (value.reasoningEffort !== undefined &&
-      value.effort !== undefined &&
-      value.reasoningEffort !== value.effort) ||
-    value.activePermissionProfile?.id !== workPermissions ||
+    value.activePermissionProfile?.id !== workPermissions(target) ||
     value.activePermissionProfile?.extends != null ||
-    (value.runtimeWorkspaceRoots !== undefined &&
-      !sameRoot(value.runtimeWorkspaceRoots, target.cwd)) ||
-    (value.environments !== undefined &&
-      value.environments !== null &&
-      !isLocalEnvironment(value.environments, target.cwd))
+    !record(sandbox) ||
+    sandbox.networkAccess !== false
   )
     return false;
-  const sandbox = value.sandbox ?? value.sandboxPolicy;
+  // v2 exposes file rules through config/read and activePermissionProfile.
+  // Its readOnly tag only confirms the sandbox kind and tool network.
+  if (target.readOnly)
+    return sandbox.type === "readOnly" && Object.keys(sandbox).length === 2;
   return (
-    record(sandbox) &&
-    !(
-      Object.hasOwn(value, "sandbox") && Object.hasOwn(value, "sandboxPolicy")
-    ) &&
     sandbox.type === "workspaceWrite" &&
-    sandbox.networkAccess === false &&
     sandbox.excludeTmpdirEnvVar === true &&
     sandbox.excludeSlashTmp === true &&
     Array.isArray(sandbox.writableRoots) &&
@@ -455,11 +515,39 @@ export function matchesSettings(value, target) {
   );
 }
 
+export function matchesSettings(value, target) {
+  return (
+    record(value) &&
+    value.reasoningEffort === target.effort &&
+    sameRoot(value.runtimeWorkspaceRoots, target.cwd) &&
+    !Object.hasOwn(value, "sandboxPolicy") &&
+    !Object.hasOwn(value, "effort") &&
+    (!Object.hasOwn(value, "environments") ||
+      isLocalEnvironment(value.environments, target.cwd)) &&
+    matchesPolicy(value, value.sandbox, target)
+  );
+}
+
+function matchesSettingsUpdate(value, target) {
+  return (
+    record(value) &&
+    value.effort === target.effort &&
+    isLocalEnvironment(value.environments, target.cwd) &&
+    !Object.hasOwn(value, "sandbox") &&
+    !Object.hasOwn(value, "reasoningEffort") &&
+    (!Object.hasOwn(value, "runtimeWorkspaceRoots") ||
+      sameRoot(value.runtimeWorkspaceRoots, target.cwd)) &&
+    matchesPolicy(value, value.sandboxPolicy, target)
+  );
+}
+
 function configOptions(target) {
   return [
     ["model", "Model", "model", target.model],
     ["reasoning_effort", "Reasoning effort", "thought_level", target.effort],
-    ["mode", "Permissions", "mode", "workspace-write", "Workspace access"],
+    target.readOnly
+      ? ["mode", "Permissions", "mode", "read-only", "Read only"]
+      : ["mode", "Permissions", "mode", "workspace-write", "Workspace access"],
   ].map(([id, name, category, value, label]) => ({
     id,
     name,
@@ -473,6 +561,7 @@ function configOptions(target) {
 export function createCodexWork(target, native, host, fail) {
   let initialized = false;
   let attemptedOpen = false;
+  let openingDrift = false;
   let accountEpoch = 0;
   let owner;
   let active;
@@ -526,6 +615,13 @@ export function createCodexWork(target, native, host, fail) {
       .then(async () => {
         if (!current()) return;
         const sessionId = source.id;
+        if (update.sessionUpdate === "history_outcome") {
+          const { userMessageId, stopReason } = update;
+          return host({
+            method: "_farfold/session/history_outcome",
+            params: { sessionId, userMessageId, stopReason },
+          });
+        }
         if (update.sessionUpdate === "codex_native_event") {
           return host({
             method: "_farfold/session/native_event",
@@ -587,7 +683,7 @@ export function createCodexWork(target, native, host, fail) {
     const resumed = method === "session/load";
     if (
       attemptedOpen ||
-      params.cwd !== target.cwd ||
+      nativePath(params.cwd) !== target.cwd ||
       !Array.isArray(params.mcpServers) ||
       params.mcpServers.length ||
       (resumed && !identifier(params.sessionId)) ||
@@ -600,7 +696,7 @@ export function createCodexWork(target, native, host, fail) {
     await verifyWorkConfig();
     await verifyWorkConfig(target.cwd);
     await verifyAccount();
-    if (!resumed) await verifyOnlineAccount();
+    if (!resumed || target.readOnly) await verifyOnlineAccount();
     if (epoch !== accountEpoch) throw accountMismatch();
     const config = {
       model_reasoning_effort: target.effort,
@@ -610,7 +706,7 @@ export function createCodexWork(target, native, host, fail) {
       model: target.model,
       modelProvider: "openai",
       cwd: target.cwd,
-      permissions: workPermissions,
+      permissions: workPermissions(target),
       runtimeWorkspaceRoots: [target.cwd],
       approvalPolicy: "on-request",
       approvalsReviewer: "user",
@@ -630,26 +726,35 @@ export function createCodexWork(target, native, host, fail) {
     );
     const thread = result?.thread;
     if (
+      openingDrift ||
       !matchesSettings(result, target) ||
       !validThread(thread) ||
-      (resumed &&
-        (thread.id !== params.sessionId ||
-          !["idle", "notLoaded"].includes(thread.status?.type)))
+      !["idle", "notLoaded"].includes(thread.status?.type) ||
+      (resumed && thread.id !== params.sessionId)
     )
       throw unavailable();
-    owner = { id: thread.id, valid: true, ready: false };
-    if (resumed) await ownedRollout(target.historyRoot, thread.path, thread.id);
-    else await persistNewThread(thread);
-    const updates = resumed ? await replay() : [];
+    owner = { id: thread.id, path: thread.path, valid: true, ready: false };
+    if (resumed) await ownedRollout(target, thread.path, thread.id);
+    else {
+      await native.request("thread/name/set", {
+        threadId: owner.id,
+        name: newThreadName,
+      });
+    }
+    const history = resumed ? await replay() : undefined;
+    await verifyIdleThread(!resumed);
     await verifyAccount();
     if (!owner.valid || epoch !== accountEpoch) throw unavailable();
-    for (const update of updates) {
+    for (const update of history?.updates ?? []) {
       await emit(update);
       if (!owner.valid || epoch !== accountEpoch) throw unavailable();
     }
     owner.ready = true;
     return resumed
-      ? { configOptions: options }
+      ? {
+          configOptions: options,
+          ...(history.empty && { _meta: { farfoldVerifiedEmpty: owner.id } }),
+        }
       : { sessionId: owner.id, configOptions: options };
   }
 
@@ -657,8 +762,12 @@ export function createCodexWork(target, native, host, fail) {
     return (
       identifier(thread?.id) &&
       thread.sessionId === thread.id &&
-      thread.cwd === target.cwd &&
+      nativePath(thread.cwd) === target.cwd &&
       thread.ephemeral === false &&
+      thread.modelProvider === "openai" &&
+      (thread.model == null || thread.model === target.model) &&
+      (thread.reasoningEffort == null ||
+        thread.reasoningEffort === target.effort) &&
       Array.isArray(thread.turns) &&
       thread.turns.length === 0 &&
       (thread.environments == null ||
@@ -666,12 +775,10 @@ export function createCodexWork(target, native, host, fail) {
     );
   }
 
-  async function persistNewThread(provisional) {
+  // turn/start may append to a running turn. Check the loaded thread on
+  // this same connection after replay and before each new submission.
+  async function verifyIdleThread(initial = false) {
     if (!owner.valid) throw unavailable();
-    await native.request("thread/name/set", {
-      threadId: owner.id,
-      name: newThreadName,
-    });
     const { thread } = await native.request("thread/read", {
       threadId: owner.id,
       includeTurns: false,
@@ -679,15 +786,23 @@ export function createCodexWork(target, native, host, fail) {
     if (
       !validThread(thread) ||
       thread.id !== owner.id ||
-      thread.name !== newThreadName ||
-      (provisional.path != null && provisional.path !== thread.path)
-    )
+      thread.status?.type !== "idle" ||
+      thread.model !== target.model ||
+      thread.reasoningEffort !== target.effort ||
+      !isLocalEnvironment(thread.environments, target.cwd) ||
+      (initial && thread.name !== newThreadName) ||
+      (owner.path != null && nativePath(owner.path) !== nativePath(thread.path))
+    ) {
+      owner.valid = false;
       throw unavailable();
-    await ownedRollout(target.historyRoot, thread.path, owner.id);
+    }
+    await ownedRollout(target, thread.path, owner.id);
+    owner.path = thread.path;
   }
 
   async function replay() {
     const turns = [];
+    let empty = false;
     const seen = new Set();
     let cursor;
     let bytes = 0;
@@ -711,6 +826,18 @@ export function createCodexWork(target, native, host, fail) {
         throw unavailable();
       bytes += Buffer.byteLength(JSON.stringify(page.data));
       if (bytes > maxHistoryBytes) throw unavailable();
+      // A completed zero-turn response is stronger than having no
+      // display updates (e.g. a non-text turn). Never infer it from those.
+      if (!cursor && !page.data.length && page.nextCursor === null)
+        empty =
+          // Full pages are read fresh, never reused across a resume. The
+          // native protocol may serialize the optional revision as null.
+          page.backwardsCursor == null &&
+          Object.keys(page).every(
+            (k) =>
+              ["data", "nextCursor", "backwardsCursor"].includes(k) ||
+              (k === "itemsRevision" && page.itemsRevision === null),
+          );
       turns.push(...page.data);
       cursor = page.nextCursor;
       if (cursor) {
@@ -718,7 +845,7 @@ export function createCodexWork(target, native, host, fail) {
         seen.add(cursor);
       }
     } while (cursor);
-    return historyUpdates(owner.id, turns, target.cwd);
+    return { updates: historyUpdates(owner.id, turns, target.cwd), empty };
   }
 
   function interrupt(run) {
@@ -761,24 +888,60 @@ export function createCodexWork(target, native, host, fail) {
 
   function notification(method, params, envelope) {
     try {
-      if (
-        method === "account/updated" &&
-        params?.reason !== "workspaceRoutingReady"
-      ) {
+      if (method === "account/updated") {
+        if (
+          params?.reason === "workspaceRoutingReady" &&
+          params.authMode === "chatgpt" &&
+          (params.planType == null || setting(params.planType))
+        )
+          return;
         accountEpoch += 1;
         if (owner) owner.valid = false;
-        if (active?.sent) fail();
+        if (active?.sent || (owner?.ready && !active)) fail();
         return;
       }
-      if (!owner || params?.threadId !== owner.id) return;
-      if (method === "thread/settings/updated") {
-        if (!matchesSettings(params.threadSettings, target)) {
-          owner.valid = false;
-          if (active?.sent) fail();
+      if (
+        !attemptedOpen ||
+        (owner && (params?.threadId !== owner.id || !owner.valid))
+      )
+        return;
+      const run = active;
+      // A server event may overtake the open response or arrive during
+      // replay. This connection must never join another turn.
+      const drift =
+        (method === "thread/settings/updated" &&
+          !matchesSettingsUpdate(params?.threadSettings, target)) ||
+        (method === "thread/status/changed" &&
+          params?.status?.type !== "idle" &&
+          !(run?.sent && params?.status?.type === "active")) ||
+        (method === "turn/started" && !run?.sent) ||
+        method === "model/rerouted";
+      if (drift) {
+        if (!owner) openingDrift = true;
+        else owner.valid = false;
+        if (run?.sent) {
+          if (method === "model/rerouted") {
+            // Preserve the original event before closing as outcome unknown.
+            return pendingUpdates
+              .then(() =>
+                host({
+                  method: "_farfold/session/native_event",
+                  params: {
+                    sessionId: owner.id,
+                    event: envelope ?? { method, params },
+                  },
+                }),
+              )
+              .then(fail, fail);
+          }
+          fail();
+        } else if (owner?.ready && !run) {
+          // Retire the displayed verification as soon as the idle owner drifts.
+          fail();
         }
         return;
       }
-      const run = active;
+      if (!owner || method === "thread/settings/updated") return;
       if (!run?.sent) return;
       if (method === "turn/started") {
         const id = params.turn?.id;
@@ -808,6 +971,8 @@ export function createCodexWork(target, native, host, fail) {
   }
 
   async function reverse(method, params) {
+    // No approval may extend the file or network boundary of a read-only task.
+    if (target.readOnly) return declineNative(method);
     const run = active;
     if (
       !run?.id ||
@@ -842,6 +1007,7 @@ export function createCodexWork(target, native, host, fail) {
       await verifyAccount();
       await verifyOnlineAccount();
       await verifyWorkspace();
+      await verifyIdleThread();
       if (!owner.valid) throw unavailable();
       if (run.cancelled) return { stopReason: "cancelled" };
       run.sent = true;
@@ -855,7 +1021,7 @@ export function createCodexWork(target, native, host, fail) {
         effort: target.effort,
         approvalPolicy: "on-request",
         approvalsReviewer: "user",
-        permissions: workPermissions,
+        permissions: workPermissions(target),
       });
       bindTurn(run, result?.turn?.id);
       const terminal = await run.done.promise;
@@ -868,7 +1034,14 @@ export function createCodexWork(target, native, host, fail) {
         throw new RpcError(-32603, "Codex reported that this request failed");
       fail();
     } catch (error) {
-      if (!run.sent || run.terminal?.status === "failed") throw error;
+      if (!run.sent) {
+        // Only this branch can certify no turn/start. Keep the pipe open
+        // for its matching reply, but never reuse the obsolete verification.
+        owner.valid = false;
+        const safe = error instanceof RpcError ? error : unavailable();
+        throw new ScopeRejection(-32603, safe.message);
+      }
+      if (run.terminal?.status === "failed") throw error;
       // No known outcome: never reply as rejected or retry the native prompt.
       fail();
     } finally {
@@ -953,6 +1126,31 @@ export function createCodexWork(target, native, host, fail) {
 
 async function run([cwd, accountDigest, model, effort, command, ...args]) {
   const profile = process.env.CODEX_HOME;
+  const readOnly = command === "--read-only-work";
+  let originalRoot;
+  let historyHelper;
+  if (process.platform === "win32" && !readOnly) throw unavailable();
+  if (readOnly) {
+    originalRoot = args.shift();
+    if (process.platform === "win32") {
+      historyHelper = args.shift();
+      if (
+        !historyHelper ||
+        !isAbsolute(historyHelper) ||
+        !windowsDiskPath(cwd) ||
+        !windowsDiskPath(originalRoot) ||
+        !windowsDiskPath(profile)
+      )
+        throw unavailable();
+    }
+    command = args.shift();
+    if (
+      typeof originalRoot !== "string" ||
+      !isAbsolute(originalRoot) ||
+      originalRoot === profile
+    )
+      throw unavailable();
+  }
   if (
     typeof cwd !== "string" ||
     !isAbsolute(cwd) ||
@@ -969,6 +1167,7 @@ async function run([cwd, accountDigest, model, effort, command, ...args]) {
   await directory(profile);
   const child = spawn(command, args, {
     cwd: dirname(fileURLToPath(import.meta.url)),
+    windowsHide: true,
     stdio: ["pipe", "pipe", "ignore"],
     shell: false,
   });
@@ -1008,6 +1207,9 @@ async function run([cwd, accountDigest, model, effort, command, ...args]) {
       model,
       effort,
       directory: workspace,
+      readOnly,
+      originalRoot,
+      historyHelper,
       historyRoot: join(profile, "sessions"),
     },
     native,

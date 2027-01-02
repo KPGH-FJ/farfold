@@ -5,6 +5,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke, Channel: class {} }));
 import { threads, type PromptBlock } from "./sessions";
+import { emitPromptOffer } from "./session_open_test_fixture";
 import { draftPersistence, draftQueues } from "./drafts";
 import { archiveActivity } from "./archive_activity";
 import type { ThreadState } from "./session_types";
@@ -14,6 +15,8 @@ import { PromptAdmissionStatus } from "../components/PromptAdmissionStatus";
 import { SettledLine } from "../components/SettledLine";
 
 type PromptArgs = {
+  sessionId: string;
+  connectionId: string;
   promptToken: string;
   admissionChannel: { onmessage(value: unknown): void };
 };
@@ -156,7 +159,7 @@ it.each(["before", "after"])(
   },
 );
 
-async function startOwnedToolStop(id: string) {
+async function startOwnedToolStop(id: string, lateMarker = false) {
   const state = threads.markOpenFailed(`a:/p:${id}`, "a", "/p", id, "fixture");
   ready(state);
   const channel = threads as unknown as {
@@ -183,6 +186,9 @@ async function startOwnedToolStop(id: string) {
     ([command]) => command === "session_prompt",
   )![1] as PromptArgs;
   const promptReceiptId = receipt(prompt);
+  // Progress is not ordered with the tool channel. The native pump emits
+  // this marker on that channel when it hands off the current prompt.
+  if (!lateMarker) emitPromptOffer(threads, prompt, promptReceiptId);
   const targetId = "target-tool";
   const unrelatedId = "other-tool";
   for (const toolCallId of [targetId, unrelatedId]) {
@@ -191,6 +197,7 @@ async function startOwnedToolStop(id: string) {
       update: { sessionUpdate: "tool_call", toolCallId, status: "in_progress" },
     });
   }
+  if (lateMarker) emitPromptOffer(threads, prompt, promptReceiptId);
   apply({ kind: "toolActivity", toolCallIds: [targetId, unrelatedId] });
   const tool = (id: string) =>
     state.items.find(
@@ -258,6 +265,22 @@ it("shows only the exact tool's interruption after the matched reply and keeps q
   expect(
     invoke.mock.calls.filter(([command]) => command === "session_prompt"),
   ).toHaveLength(1);
+});
+
+it("does not claim a tool seen before the ordered offer even with the current stop receipt", async () => {
+  const { state, apply, tool, event, end, targetId } = await startOwnedToolStop(
+    "earlier-tool",
+    true,
+  );
+  end();
+  apply(event);
+  expect(tool(targetId).call.beforePrompt).toBe(true);
+  expect(tool(targetId).call.historyOutcome).toBeUndefined();
+  expect(state.activeToolCallIds).toContain(targetId);
+  expect(state.items.find((item) => item.kind === "settled")).toMatchObject({
+    status: "stopped",
+    artifactToolItemIds: [],
+  });
 });
 
 it("ignores an ambiguous tool, official terminal status, or a stop retired by the next prompt", async () => {

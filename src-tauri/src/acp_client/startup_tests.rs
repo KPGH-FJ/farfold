@@ -1,6 +1,24 @@
 //! Real controlled subprocesses; these do not execute an external Agent.
 #![cfg(unix)]
 use super::*;
+use crate::acp_client::service_connection::{PreparedService, ServiceContext};
+
+fn selected_fixture_service() -> PreparedService {
+    PreparedService {
+        environment: Default::default(),
+        context: ServiceContext {
+            identity: crate::credentials::ServiceIdentity {
+                id: "fixture-service".into(),
+                fingerprint: "fixture-fingerprint".into(),
+                model: "fixture-model".into(),
+            },
+            revision: "fixture-revision".into(),
+            model_id: "fixture-model".into(),
+        },
+        delivery: None,
+        relay: None,
+    }
+}
 
 const CANARY: &str = "fixture-sensitive-startup-canary";
 
@@ -74,10 +92,7 @@ async fn startup_failure_eof_before_response_has_safe_ended_code() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn selected_service_runtime_rejection_is_safe_and_keeps_existing_settings() {
-    use crate::acp_client::{
-        service_config::{copilot, goose},
-        service_connection::{PreparedService, ServiceContext},
-    };
+    use crate::acp_client::service_config::{copilot, goose};
     for agent_id in [copilot::AGENT_ID, goose::AGENT_ID] {
         let fixture = startup_fixture(&format!(
             "reply(m,{{'protocolVersion':1,'agentCapabilities':{{'loadSession':True}},'agentInfo':{{'name':'{CANARY}','version':'sensitive-file.py'}}}})"
@@ -87,20 +102,7 @@ async fn selected_service_runtime_rejection_is_safe_and_keeps_existing_settings(
         agent.source = "registry".into();
         agent.args.push("--reject-init".into());
         fixture.store.insert_agent(&agent).unwrap();
-        let service = PreparedService {
-            environment: Default::default(),
-            context: ServiceContext {
-                identity: crate::credentials::ServiceIdentity {
-                    id: "fixture-service".into(),
-                    fingerprint: "fixture-fingerprint".into(),
-                    model: "fixture-model".into(),
-                },
-                revision: "fixture-revision".into(),
-                model_id: "fixture-model".into(),
-            },
-            delivery: None,
-            relay: None,
-        };
+        let service = selected_fixture_service();
         let error = fixture
             .manager
             .connect_launch(&agent, &fixture.cwd, &fixture.store, false, Some(service))
@@ -183,4 +185,69 @@ async fn startup_failure_cancel_wins_and_late_success_does_not_select_candidate(
     let pid: i32 = std::fs::read_to_string(marker).unwrap().parse().unwrap();
     assert_ne!(unsafe { libc::kill(pid, 0) }, 0);
     assert_old_target_and_safe_diagnostics(&fixture);
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+#[tokio::test(flavor = "multi_thread")]
+async fn goose_selected_service_requires_the_live_builtin_before_becoming_ready() {
+    for (version, kind, accepted) in [
+        ("1.59.1", "Preferred", true),
+        ("1.59.1", "Custom", false),
+        ("1.59.1", "Builtin", false),
+        ("1.64.0", "Builtin", true),
+        ("1.64.0", "Preferred", false),
+        ("1.64.0", "missing", false),
+        ("1.64.0", "error", false),
+    ] {
+        let f = Fixture::new();
+        let code = format!(
+            r#"
+import json,sys
+def reply(m, payload):
+ print(json.dumps(dict(jsonrpc="2.0",id=m["id"],**payload)),flush=True)
+for line in sys.stdin:
+ m=json.loads(line)
+ method=m.get("method")
+ with open(sys.argv[1],"a") as log: log.write(method+"\n")
+ if method=="initialize":
+  reply(m,dict(result=dict(protocolVersion=1,agentInfo=dict(name="goose",version="{version}"),agentCapabilities=dict(loadSession=True))))
+ elif method=="_goose/unstable/providers/list" and m.get("params")==dict(providerIds=["openai"]):
+  info=dict(providerId="openai",providerType="{kind}",acp=False,configured=False,metadata="{CANARY}")
+  if "{kind}"=="error": reply(m,dict(error=dict(code=-32601,message="{CANARY}")))
+  else: reply(m,dict(result=dict(entries=[] if "{kind}"=="missing" else [info])))
+ else: reply(m,dict(error=dict(code=-32602,message="{CANARY}")))
+"#
+        );
+        std::fs::write(f.cwd.join("peer.py"), code).unwrap();
+        let mut row = f.row.clone();
+        row.id = "registry:goose".into();
+        row.source = "registry".into();
+        row.version = Some(version.into());
+        f.store.insert_agent(&row).unwrap();
+        let result = f
+            .manager
+            .connect_launch(
+                &row,
+                &f.cwd,
+                &f.store,
+                false,
+                Some(selected_fixture_service()),
+            )
+            .await;
+        if accepted {
+            assert_eq!(result.unwrap().state, "ready");
+            f.manager.disconnect(&row.id, &f.cwd).await.unwrap();
+        } else {
+            assert_eq!(result.unwrap_err(), "AGENT_OPEN_SERVICE_RUNTIME_UNVERIFIED");
+            until(|| f.manager.status(&row.id).unwrap().is_empty()).await;
+        }
+        assert_eq!(
+            std::fs::read_to_string(f.cwd.join("listed")).unwrap(),
+            "initialize\n_goose/unstable/providers/list\n"
+        );
+        for path in std::fs::read_dir(f.cwd.join("logs")).unwrap() {
+            let log = std::fs::read_to_string(path.unwrap().path()).unwrap();
+            assert!(!log.contains(CANARY));
+        }
+    }
 }

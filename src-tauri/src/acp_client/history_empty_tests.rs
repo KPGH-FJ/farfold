@@ -40,7 +40,8 @@ for line in sys.stdin:
     print(json.dumps({'jsonrpc':'2.0','method':'session/update','params':{'sessionId':'owned-empty','update':{'sessionUpdate':'usage_update','used':0,'size':1000000}}}),flush=True)
   if mode=='permission':
    print(json.dumps({'jsonrpc':'2.0','id':912,'method':'session/request_permission','params':{'sessionId':'owned-empty','toolCall':{'toolCallId':'owned-inquiry','title':'Owned inquiry'},'options':[]}}),flush=True)
-  reply(m,{'sessionId':'owned-empty','configOptions':[], '_meta':{'messageCount':0,'historyEmptyConfirmed':True}})
+  meta={'farfoldVerifiedEmpty':'owned-empty'} if mode=='worker-like' else {'messageCount':0,'historyEmptyConfirmed':True}
+  reply(m,{'sessionId':'owned-empty','configOptions':[], '_meta':meta})
  elif method=='_goose/unstable/session/info':
   (root/'info-started.tmp').write_text('owned exact query started')
   (root/'info-started.tmp').replace(root/'info-started')
@@ -221,6 +222,7 @@ async fn official_empty_history_does_not_query_normal_or_unknown_content_or_unre
         ("usage-unknown", true),
         ("usage", false),
         ("empty", false),
+        ("worker-like", false),
     ] {
         let f = Fixture::new(mode, reviewed);
         let opened = f.open().await;

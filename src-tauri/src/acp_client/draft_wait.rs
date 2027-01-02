@@ -26,6 +26,8 @@ pub(super) struct DraftWait {
     token: String,
     owner: Owner,
     registry: Weak<Registrations>,
+    pub(super) preparation:
+        std::sync::OnceLock<Arc<super::compute_dispatch::preparation::Prepared>>,
     phase: AtomicU8,
     withdrawn: Notify,
 }
@@ -43,6 +45,7 @@ impl DraftWaits {
             token: token.to_owned(),
             owner,
             registry: Arc::downgrade(&self.0),
+            preparation: Default::default(),
             phase: AtomicU8::new(WAITING),
             withdrawn: Notify::new(),
         });

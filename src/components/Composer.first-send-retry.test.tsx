@@ -111,6 +111,10 @@ it.each([
   "send_wait_timeout",
   "send_wait_payload",
   "send_wait_limit",
+  "compute_review",
+  "compute_limits",
+  "compute-review-configuration",
+  "compute-limits-inquiry",
   "unavailable",
   "unknown",
   "inquiry",
@@ -228,16 +232,21 @@ it.each([
     expect(first().send.disabled).toBe(false);
     first().send.onClick();
     await vi.waitFor(() => expect(prompts).toHaveLength(1));
-    first().type("A next");
+    const untouched =
+      outcome === "compute_review" || outcome === "compute_limits";
+    const expectedText = untouched ? "A original" : "A next";
+    if (!untouched) first().type(expectedText);
     first(false);
     other().type("B unsent");
     const configPause =
+      outcome === "compute-review-configuration" ||
       outcome === "configuration" ||
       outcome === "configuration-failed" ||
       outcome === "attachment-configuration";
-    const independent = outcome === "inquiry" || configPause;
-    if (outcome === "inquiry")
-      event({ kind: "elicitationUnavailable", params: {} });
+    const inquiry =
+      outcome === "inquiry" || outcome === "compute-limits-inquiry";
+    const independent = inquiry || configPause;
+    if (inquiry) event({ kind: "elicitationUnavailable", params: {} });
     if (configPause) {
       const check = { issues: [], protectedIds: [], current: { choices: [] } };
       event({ kind: "configCheck", check: { ...check, status: "blocked" } });
@@ -251,13 +260,17 @@ it.each([
         : {
             status: "rejected",
             reason:
-              outcome === "attachment-configuration"
-                ? "embedded_context_unsupported"
-                : outcome === "configuration-failed"
-                  ? "failed"
-                  : independent
-                    ? "send_wait_timeout"
-                    : outcome,
+              outcome === "compute-review-configuration"
+                ? "compute_review"
+                : outcome === "compute-limits-inquiry"
+                  ? "compute_limits"
+                  : outcome === "attachment-configuration"
+                    ? "embedded_context_unsupported"
+                    : outcome === "configuration-failed"
+                      ? "failed"
+                      : independent
+                        ? "send_wait_timeout"
+                        : outcome,
           },
     );
     await vi.waitFor(() => expect(a.submitting).toBe(false));
@@ -271,10 +284,10 @@ it.each([
       await draftPersistence.flush();
     }
     const returned = first();
-    expect(returned.input.value).toBe("A next");
+    expect(returned.input.value).toBe(expectedText);
     const snapshot = parseDraftSnapshot(saved)!;
     const drafts = Object.fromEntries(snapshot.composers);
-    expect(drafts.new.text).toBe("A next");
+    expect(drafts.new.text).toBe(expectedText);
     expect(drafts["session:b"].text).toBe("B unsent");
     const original = {
       sessionId: outcome,
@@ -292,7 +305,8 @@ it.each([
     }
     expect(a.queued).toEqual([]);
     expect(drafts.new.sendPending).toBe(false);
-    const [[key]] = composerDrafts.preserved();
+    const key = untouched ? "new" : composerDrafts.preserved()[0][0];
+    if (untouched) expect(composerDrafts.preserved()).toHaveLength(0);
     expect(drafts[key].text).toBe("A original");
     if (withFile) {
       expect(drafts[key].attachments).toMatchObject([file]);
@@ -309,10 +323,10 @@ it.each([
     await vi.waitFor(() => expect(a.identity).toBe("established"));
     expect(prompts).toEqual([
       original,
-      { sessionId: outcome, content: [{ type: "text", text: "A next" }] },
+      { sessionId: outcome, content: [{ type: "text", text: expectedText }] },
     ]);
     expect(other().input.value).toBe("B unsent");
-    expect(composerDrafts.read(key).text).toBe("A original");
+    expect(composerDrafts.read(key).text).toBe(untouched ? "" : "A original");
   },
 );
 

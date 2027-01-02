@@ -125,6 +125,7 @@ pub(crate) struct SessionOps {
     pub(crate) configuration_dialect: super::session_config::Dialect,
     pub(crate) session_title_supported: bool,
     pub(crate) live_status_enabled: bool,
+    pub(super) official_work: bool,
     pub(super) tool_outcome_source: super::live_status::ToolOutcomeSource,
     pub(crate) tool_media_enabled: bool,
     pub(super) history_supplement_source: Option<super::history_supplement::OpeningSource>,
@@ -174,6 +175,7 @@ pub(crate) struct SessionEntry {
     connection_id: String,
     pub(crate) purpose: super::open_purpose::OpenPurpose,
     pub(crate) preview_token: Option<String>,
+    pub(super) import_context: Option<String>,
     pub(crate) permission_rules_scope_verified: bool,
     /// Parameters accepted by this client's successful new/load, not Agent permissions.
     pub(crate) workspace: Option<Vec<std::path::PathBuf>>,
@@ -357,12 +359,13 @@ fn handle_session_dispatch(dispatch: Dispatch, ctx: &mut DispatchContext<'_>) {
                 let file_input = super::reported_file_input::input_event(&params);
                 // Raw passthrough moves the owned envelope after passive reads.
                 // Unknown fields and `_meta` survive untouched.
-                super::live_status::forward_update(
+                let background = super::live_status::forward_update(
                     params,
                     ctx.live_status,
                     stopping_owned_tool,
                     ctx.events,
                 );
+                ctx.tools.observe_background(background);
                 if let Some(activity) = compaction_activity {
                     (ctx.events)(activity);
                 }

@@ -142,6 +142,7 @@ pub(in crate::acp_client) fn reviewed_environment(
             .into_iter()
             .map(|(key, value)| (key.into(), value.into())),
     );
+    effective.remove(OsStr::new("CODEX_PATH"));
     effective.extend(
         row.env
             .iter()
@@ -179,13 +180,12 @@ impl ReviewedProgram {
 
 pub(in crate::acp_client) fn reviewed_program(
     row: &AgentRow,
-    effective: &HashMap<OsString, OsString>,
     original: &Path,
 ) -> Result<ReviewedProgram> {
     let uid = unsafe { libc::geteuid() };
     // Use the native entry corresponding to the reviewed registration. No
     // environment wrapper runs in the restricted worker.
-    let native = native_program(row, effective.get(OsStr::new("CODEX_PATH")).map(Path::new))
+    let native = native_program(row, super::registered_program(&row.env)?)
         .filter(|path| !path.starts_with(original))
         .ok_or(Code::EntryUnverified)?;
     let native_stamp = regular(&native)
@@ -219,7 +219,7 @@ pub(in crate::acp_client) fn launch(row: &AgentRow) -> Result<Launch> {
     let original = original_home(&effective, uid)?;
     let identity = Identity::capture(original.join("installation_id"), uid)
         .ok_or(Code::ConfigurationReadOnly)?;
-    let native = reviewed_program(row, &effective, &original)?;
+    let native = reviewed_program(row, &original)?;
 
     directory(&original.join("tmp"), uid)?;
     let arg0 = original.join("tmp/arg0-macos");

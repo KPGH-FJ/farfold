@@ -1,6 +1,11 @@
 import { describe, expect, it, vi } from "vitest";
+import { invoke } from "@tauri-apps/api/core";
+import { subscribeComputeChanges } from "./compute";
 import {
   ApiRequestScope,
+  fetchApiModels,
+  testApi,
+  subscribeCredentialChanges,
   preservesLegacyService,
   type ApiResult,
   type Credential,
@@ -201,3 +206,57 @@ describe("API diagnostic ownership", () => {
     expect(fail).toHaveBeenCalledTimes(1);
   });
 });
+
+it.each([fetchApiModels, testApi])(
+  "rereads resources after a saved diagnostic fails without retrying or reloading the editor",
+  async (run) => {
+    vi.stubGlobal("window", new EventTarget());
+    const refresh = vi.fn(),
+      editor = vi.fn();
+    const off = subscribeComputeChanges(refresh),
+      stop = subscribeCredentialChanges(editor);
+    try {
+      const model = run === testApi ? "m" : null;
+      const saved = { kind: "saved" as const, id: "one", revision: "rev" };
+      const draft = {
+        kind: "draft" as const,
+        revision: "rev",
+        input: {
+          id: "one",
+          label: "service",
+          provider: "fixture",
+          endpoint: "https://example.test/v1",
+          apiType: "responses",
+          key: "",
+          models: ["m"],
+        },
+      };
+      const requestId = "current";
+      const denied = {
+        ...result(requestId, "not available"),
+        status: "failed" as const,
+      };
+      vi.mocked(invoke)
+        .mockReset()
+        .mockResolvedValueOnce(result(requestId, "OK"))
+        .mockResolvedValue(denied);
+      await run({ requestId, source: saved, model });
+      await run({
+        requestId,
+        source: { ...draft, input: { ...draft.input, key: "fresh" } },
+        model,
+      });
+      expect(refresh).not.toHaveBeenCalled();
+      for (const source of [saved, draft]) {
+        expect(await run({ requestId, source, model })).toEqual(denied);
+      }
+      expect(refresh).toHaveBeenCalledTimes(2);
+      expect(editor).not.toHaveBeenCalled();
+      expect(invoke).toHaveBeenCalledTimes(4);
+    } finally {
+      stop();
+      off();
+      vi.unstubAllGlobals();
+    }
+  },
+);

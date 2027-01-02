@@ -8,6 +8,7 @@ vi.mock("@tauri-apps/api/core", () => ({
   },
 }));
 
+import { emitPromptOffer } from "./session_open_test_fixture";
 import { threads } from "./sessions";
 import { draftPersistence } from "./drafts";
 import { archiveActivity } from "./archive_activity";
@@ -15,6 +16,7 @@ import type { ThreadState } from "./session_types";
 
 type PromptArgs = {
   sessionId: string;
+  connectionId: string;
   promptToken: string;
   admissionChannel: { onmessage(value: unknown): void };
 };
@@ -27,6 +29,7 @@ function receipt(args: PromptArgs) {
 }
 function offer(args: PromptArgs, phase = "offered") {
   args.admissionChannel.onmessage({ receiptId: receipt(args), phase });
+  if (phase === "offered") emitPromptOffer(threads, args, receipt(args));
 }
 function ending(sessionId: string, value: unknown) {
   if (!value || typeof value !== "object") return value;
@@ -150,6 +153,9 @@ it.each(["failed", "completed"] as const)(
         (item) => item.kind === "settled" && item.status === "done",
       ),
     ).toBe(true);
+    expect(state.items.find((i) => i.kind === "settled")?.replyReceived).toBe(
+      true,
+    );
     expect(state.connectionLost).toBe(false);
     const submitted = h.invoke.mock.calls.filter(
       ([command]) => command === "desktop_notification_submit",

@@ -42,6 +42,7 @@ fn compile_macos() {
         "AppQuit",
         "AudioPreview",
         "InterfaceScale",
+        "ModelConnection",
     ] {
         let source = root.join(format!("native/{name}.m"));
         let object = output.join(format!("{name}.o"));
@@ -77,6 +78,7 @@ fn compile_macos() {
             output.join("AppQuit.o").as_os_str(),
             output.join("AudioPreview.o").as_os_str(),
             output.join("InterfaceScale.o").as_os_str(),
+            output.join("ModelConnection.o").as_os_str(),
         ],
     );
     println!("cargo:rustc-link-search=native={}", output.display());
@@ -165,6 +167,7 @@ fn main() {
     println!("cargo:rerun-if-changed=native/AudioPreview.h");
     println!("cargo:rerun-if-changed=native/AudioPreview.m");
     println!("cargo:rerun-if-changed=native/InterfaceScale.m");
+    println!("cargo:rerun-if-changed=native/ModelConnection.m");
     match env::var("CARGO_CFG_TARGET_OS")
         .expect("Cargo target OS")
         .as_str()
@@ -172,7 +175,15 @@ fn main() {
         "macos" => compile_macos(),
         // WebView2/WinRT and system credential APIs are linked by their Rust
         // platform modules. Never invoke the macOS toolchain for this target.
-        "windows" => compile_windows_launcher(),
+        "windows" => {
+            println!("cargo:rerun-if-env-changed=MXC_TELEMETRY_COMPONENT_PATH");
+            assert_eq!(
+                env::var_os("MXC_TELEMETRY_COMPONENT_PATH").as_deref(),
+                Some(std::ffi::OsStr::new("")),
+                "build Windows from the repository with SDK diagnostic routing disabled"
+            );
+            compile_windows_launcher()
+        }
         other => panic!("unsupported Farfold desktop platform: {other}"),
     }
     configure_desktop_resources();

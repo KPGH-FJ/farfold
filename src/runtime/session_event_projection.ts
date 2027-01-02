@@ -18,11 +18,16 @@ import { replacePermissionEffect } from "./permission_effect";
 import { retainReportedDetails } from "./reported_details";
 import { hasOwnUpdate, isHistoryMarkerShape } from "./session_open_replay";
 import { conversationReadState } from "./conversation_read_state";
-import { historyBlocksContinuation, pauseQueue, removeQueued } from "./queue";
+import {
+  historyBlocksContinuation,
+  parkBackgroundWork,
+  pauseQueue,
+  removeQueued,
+} from "./queue";
 import { STRINGS } from "./strings";
 import { forgetSessionIdentity } from "./session_identity_types";
 import { receiveSessionUsage } from "./session_usage_notification";
-import type { ThreadState, ToolContent } from "./session_types";
+import { type ThreadState, type ToolContent } from "./session_types";
 import type { PromptRequestOwner } from "./prompt_admission";
 import {
   applyUpdate,
@@ -126,7 +131,7 @@ export function applySessionEvent(
       (!live || !effects || effects.owns()) &&
       (activityConnectionId === undefined ||
         activityConnectionId === s.connectionId) &&
-      receiveReportedToolOutcome(s, e, kind)
+      receiveReportedToolOutcome(s, e, kind, live && !!effects)
     )
       effects?.emit();
     return;
@@ -160,6 +165,23 @@ export function applySessionEvent(
       receiveOwnedTerminalExit(s, e)
     )
       effects.emit();
+    return;
+  }
+  if (kind === "promptOffered") {
+    if (
+      live &&
+      effects?.owns() &&
+      !s.connectionLost &&
+      (activityConnectionId === undefined ||
+        activityConnectionId === s.connectionId) &&
+      Object.keys(e).length === 4 &&
+      e.sessionId === s.nativeSessionId &&
+      e.connectionId === s.connectionId &&
+      effects.promptOwner()?.observeStreamOffer(e.promptReceiptId)
+    )
+      return;
+    pushRaw(s, e);
+    effects?.emit();
     return;
   }
   const endingOwner = kind === "turnEnd" ? effects?.promptOwner() : undefined;
@@ -229,6 +251,29 @@ export function applySessionEvent(
     const owner = endingOwner;
     if (!s.running && !s.uncertainPrompt && !s.connectionOutcomeUnknown) return;
     effects?.clearStop();
+    if (
+      live &&
+      effects?.owns() &&
+      owner &&
+      (activityConnectionId === undefined ||
+        activityConnectionId === s.connectionId) &&
+      e.rejectedBeforeStart === true &&
+      e.error === "SERVICE_UNAVAILABLE" &&
+      !e.stopReason &&
+      !e.failure &&
+      !e.resultUnconfirmed &&
+      owner.restoreUnsubmitted()
+    ) {
+      owner.end();
+      forgetSessionIdentity(s);
+      s.sourceError = true;
+      s.openError = STRINGS.service.unsubmitted;
+      pauseQueue(s, s.connectionOutcomeUnknown ? "uncertain" : "unavailable");
+      effects.emit();
+      effects.finishActivity();
+      effects.refresh();
+      return;
+    }
     const delivered =
       owner &&
       typeof e.stopReason === "string" &&
@@ -253,6 +298,8 @@ export function applySessionEvent(
       failedWorkCloseAvailable:
         live && owner && e.failedWorkCloseAvailable === true ? true : undefined,
     });
+    if (live && effects?.owns() && owner && result === "background_unknown")
+      parkBackgroundWork(s);
     if (owner) {
       if (delivered) {
         // A known terminal reason confirms delivery before IPC settles.
@@ -342,28 +389,53 @@ export function applySessionEvent(
   } else if (kind === "session_history_complete") {
     if (!isHistoryMarkerShape(e)) pushRaw(s, e);
   } else if (updateEnvelope || e.update !== undefined) {
+    const update = e.update as DisplayUpdate | null;
+    const foreign =
+      (e.sessionId !== undefined && e.sessionId !== s.nativeSessionId) ||
+      (activityConnectionId !== undefined &&
+        activityConnectionId !== s.connectionId);
+    const promptEffects =
+      live &&
+      effects?.owns() &&
+      (s.running || s.submitting || s.uncertainPrompt)
+        ? effects
+        : undefined;
+    // While saving or waiting, this connection can still deliver work
+    // from a previous request. Progress alone is not an ordered handoff.
+    const beforePrompt =
+      promptEffects &&
+      (s.promptSubmission?.dispatched === false ||
+        promptEffects.promptOwner()?.hasPendingPreparation());
+    if (promptEffects && (foreign || earlierReply(s, update, beforePrompt))) {
+      // A foreign update or a repeated earlier ID cannot produce a result,
+      // release queued input or complete the current notification.
+      pushRawSessionEvent(s, e);
+      const retained = s.items.at(-1);
+      if (
+        !foreign &&
+        retained?.kind === "raw" &&
+        typeof update?.messageId === "string"
+      )
+        retained.earlierReplyId = update.messageId;
+      promptEffects.emit();
+      return;
+    }
     if (
       [
         "config_option_update",
         "current_model_update",
         "current_mode_update",
-      ].includes(
-        String((e.update as { sessionUpdate?: unknown } | null)?.sessionUpdate),
-      )
+      ].includes(String(update?.sessionUpdate))
     )
       effects?.configurationOptionsReceived?.();
-    if (
-      (e.update as { sessionUpdate?: unknown } | null)?.sessionUpdate ===
-      "config_option_update"
-    ) {
+    if (update?.sessionUpdate === "config_option_update") {
       if (!isKnownConfigUpdate(e.update))
         pushRaw(s, e.update, "config_option_update");
       retainReportedDetails(s, e.update, e);
       effects?.emit();
       return;
     }
-    const updateCallId = (e.update as { toolCallId?: unknown } | null)
-      ?.toolCallId;
+    const updateCallId = update?.toolCallId;
     const previousTool =
       typeof updateCallId === "string"
         ? s.items.find(
@@ -375,6 +447,9 @@ export function applySessionEvent(
       previousTool?.kind === "tool" ? previousTool.call.content : [];
     try {
       const call = applyUpdate(s, e.update, e);
+      // Keep the original card, including later output and safety hints.
+      // A completion after the offer still belongs to this same tool.
+      if (call && !previousTool && beforePrompt) call.beforePrompt = true;
       rememberToolMediaSource(
         s,
         e,
@@ -384,19 +459,34 @@ export function applySessionEvent(
         previousContent,
       );
       if (
-        call &&
         live &&
         effects?.owns() &&
         e.sessionId === s.nativeSessionId &&
         canReceiveConnectionTail(s) &&
         (activityConnectionId === undefined ||
           activityConnectionId === s.connectionId)
-      )
-        conversationReadState.receiveToolMedia(
-          s.key,
-          previousContent,
-          call.content,
-        );
+      ) {
+        if (call)
+          conversationReadState.receiveToolMedia(
+            s.key,
+            previousContent,
+            call.content,
+          );
+        if (
+          s.promptAdmission?.phase === "offered" &&
+          !beforePrompt &&
+          !s.promptAdmission.processing &&
+          ((update?.sessionUpdate === "agent_message_chunk" &&
+            update.content?.type === "text" &&
+            typeof update.content.text === "string" &&
+            update.content.text.trim()) ||
+            (call &&
+              !previousTool &&
+              update?.sessionUpdate === "tool_call" &&
+              call.toolCallId.trim()))
+        )
+          effects.promptOwner()?.observeProcessing();
+      }
     } catch (error) {
       // A local conversion of ordinary Agent JSON must not strand Tauri's
       // ordered Channel index. Keep the entire envelope as opaque data.
@@ -408,15 +498,7 @@ export function applySessionEvent(
       return;
     }
     if (effects && live) conversationReadState.receiveUpdate(s.key, e.update);
-    if (
-      (e.update as { sessionUpdate?: unknown } | undefined)?.sessionUpdate ===
-      "tool_call_update"
-    )
-      effects?.finishActivity();
-    const update = e.update as {
-      sessionUpdate?: unknown;
-      content?: { type?: unknown; text?: unknown };
-    } | null;
+    if (update?.sessionUpdate === "tool_call_update") effects?.finishActivity();
     if (
       [
         "user_message_chunk",
@@ -434,14 +516,48 @@ export function applySessionEvent(
   effects?.emit();
 }
 
+interface DisplayUpdate {
+  sessionUpdate?: unknown;
+  messageId?: unknown;
+  toolCallId?: unknown;
+  content?: { type?: unknown; text?: unknown };
+}
+function earlierReply(
+  s: ThreadState,
+  update: DisplayUpdate | null,
+  beforePrompt?: boolean,
+): boolean {
+  if (update?.sessionUpdate !== "agent_message_chunk") return false;
+  if (beforePrompt) return true;
+  // ACP v1 permits an absent or null ID on a live reply.
+  if (update.messageId == null) return false;
+  const id = update.messageId;
+  if (typeof id !== "string" || !id.trim()) return true;
+  const tail = s.items.at(-1);
+  if (
+    s.items.length > s.roundItemBase &&
+    tail?.kind === "agent" &&
+    tail.messageId === id
+  )
+    return false;
+  return s.items.some(
+    (entry, i) =>
+      (entry.kind === "raw" && entry.earlierReplyId === id) ||
+      (i < s.roundItemBase && entry.kind === "agent" && entry.messageId === id),
+  );
+}
+
 function receiveReportedToolOutcome(
   thread: ThreadState,
   event: Record<string, unknown>,
   kind: "toolResultUnconfirmed" | "toolResultInterrupted",
+  live: boolean,
 ): boolean {
   const { connectionId, sessionId, toolCallId } = event;
+  const background =
+    kind === "toolResultUnconfirmed" && event.background === true;
   if (
-    Object.keys(event).length !== 4 ||
+    Object.keys(event).length !== (background ? 5 : 4) ||
     !thread.connectionId ||
     connectionId !== thread.connectionId ||
     sessionId !== thread.nativeSessionId ||
@@ -458,11 +574,18 @@ function receiveReportedToolOutcome(
   if (
     items.length !== 1 ||
     item?.kind !== "tool" ||
-    item.call.kind !== "execute"
+    (item.call.kind !== "execute" &&
+      !(live && background && item.call.kindOmitted))
   )
     return false;
   if (kind === "toolResultUnconfirmed" && item.call.status === "completed") {
-    item.call.resultUnconfirmed = true;
+    item.call.resultUnconfirmed = background
+      ? "background"
+      : (item.call.resultUnconfirmed ?? true);
+    // A confirmed launch can first appear before, during or after a
+    // response. The live connection owns the safety hold in every case.
+    // Only an actual round result can attribute the tool to that input.
+    if (live && background) parkBackgroundWork(thread);
     return true;
   }
   if (

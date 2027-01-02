@@ -1,6 +1,10 @@
 //! Service selection is launch metadata on the existing connection owner.
 //! Secrets live in launch delivery, never in keys, status or history.
-use std::{collections::HashMap, path::Path, sync::atomic::Ordering};
+use std::{
+    collections::HashMap,
+    path::Path,
+    sync::{Arc, atomic::Ordering},
+};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -29,6 +33,66 @@ pub(crate) struct PreparedService {
     pub relay: Option<super::service_config::goose_relay::Relay>,
 }
 
+async fn prepare_selected(
+    row: &AgentRow,
+    snapshot: crate::credentials::ServiceSnapshot,
+    mut environment: HashMap<String, String>,
+) -> Result<PreparedService, String> {
+    use super::service_config::{self, goose, goose_relay, opencode};
+    let revision = crate::credentials::selected_service_revision(
+        &snapshot.identity,
+        &snapshot.connection_revision,
+    );
+    let mut relay = None;
+    let (model_id, delivery) = if goose::registered(row) {
+        if snapshot.api_type != "chat-completions" {
+            return Err("Goose 需要 Chat Completions 格式的 API 配置".into());
+        }
+        let model = snapshot.identity.model.clone();
+        let link = goose_relay::start(snapshot.endpoint, model.clone(), snapshot.secret).await?;
+        goose::prepare_environment(&mut environment, &link, &model)?;
+        relay = Some(link);
+        (model, None)
+    } else {
+        let config = if row.id == "opencode" {
+            opencode::validate_launch(row, &snapshot.api_type)?;
+            let model = snapshot.identity.model.clone();
+            let link = match snapshot.api_type.as_str() {
+                "chat-completions" => {
+                    goose_relay::start(snapshot.endpoint.clone(), model, snapshot.secret.clone())
+                        .await?
+                }
+                "responses" => {
+                    goose_relay::start_responses(
+                        snapshot.endpoint.clone(),
+                        model,
+                        snapshot.secret.clone(),
+                    )
+                    .await?
+                }
+                _ => return Err(opencode::UNAVAILABLE.into()),
+            };
+            let config = service_config::compile_opencode(row, &snapshot, &environment, &link)?;
+            relay = Some(link);
+            config
+        } else {
+            service_config::compile(row, &snapshot, &environment)?
+        };
+        crate::shell_env::EnvNames::current().extend(&mut environment, config.env_overrides);
+        (config.model_id, config.delivery)
+    };
+    Ok(PreparedService {
+        environment,
+        delivery,
+        relay,
+        context: ServiceContext {
+            identity: snapshot.identity,
+            revision,
+            model_id,
+        },
+    })
+}
+
 /// Missing on old history means unknown, not proof of today's default service.
 #[derive(Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -39,6 +103,8 @@ pub(crate) enum ServiceRecord {
     },
     Configured {
         identity: ServiceIdentity,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        binding: Option<super::compute_dispatch::Binding>,
         #[serde(
             rename = "copilotSdk",
             default,
@@ -52,6 +118,7 @@ impl ServiceRecord {
     pub(super) fn configured(identity: ServiceIdentity) -> Self {
         Self::Configured {
             identity,
+            binding: None,
             copilot_sdk: None,
         }
     }
@@ -308,6 +375,7 @@ impl AcpManager {
             draft_wait,
             preparation_view,
             None,
+            None,
         )
         .await
     }
@@ -325,6 +393,7 @@ impl AcpManager {
         draft_wait: Option<&super::draft_wait::DraftWait>,
         preparation_view: Option<PreparationView>,
         sdk: Option<SdkOpen>,
+        restored: Option<super::compute_dispatch::Binding>,
     ) -> Result<(AgentConnectionStatus, ManagedConnection), String> {
         let _configuration = if let Some(wait) = draft_wait {
             wait.admit(&agent.id, |owner| {
@@ -351,6 +420,18 @@ impl AcpManager {
         if history.is_some() && !super::cold_history_open::same_launch(agent, &current) {
             return Err("读取设置已变化，本次尚未开始，请重新打开".into());
         }
+        let mut selection = selection;
+        let choice = draft_wait.and_then(|wait| wait.preparation.get()).cloned();
+        let resource =
+            super::compute_dispatch::before_launch(store, &current, cwd, &mut selection, choice)?
+                .map(Arc::new);
+        if let Some(restored) = restored
+            && !resource
+                .as_ref()
+                .is_some_and(|launch| launch.binding == restored)
+        {
+            return Err("原对话的费用来源已改变，请检查账号与服务。".into());
+        }
         let (sdk, copilot) = match sdk {
             Some(SdkOpen::Pi(open)) => {
                 let row = current.clone();
@@ -371,6 +452,7 @@ impl AcpManager {
                     selection.as_ref(),
                     expected.as_ref(),
                     open,
+                    resource.clone(),
                 )
                 .await?,
             ),
@@ -385,7 +467,9 @@ impl AcpManager {
         let prepared = if let Some(selection) = selection.filter(|_| copilot.is_none()) {
             let row = current.clone();
             let data_dir = self.data_directory().to_owned();
-            let (mut prepared, goose_upstream) = store
+            let location = cwd.to_owned();
+            let launch = resource.clone().ok_or("请重新选择账号与服务")?;
+            let (snapshot, environment) = store
                 .run(move |store| {
                     if super::service_config::copilot::registered(&row)
                         && !super::service_config::copilot::verified(&row, store, &data_dir)
@@ -396,6 +480,15 @@ impl AcpManager {
                     if goose && !super::service_config::goose::verified(&row, store, &data_dir) {
                         return Err(super::service_config::goose::UNAVAILABLE.into());
                     }
+                    launch.recheck(store, &row, &location, &selection)?;
+                    if row.id == "opencode" {
+                        let saved = crate::credentials::resource::selected(
+                            store.get_setting(crate::credentials::SETTING)?,
+                            &selection.id,
+                            &selection.model,
+                        )?;
+                        super::service_config::opencode::validate_launch(&row, &saved.api_type)?;
+                    }
                     let snapshot =
                         crate::credentials::service_snapshot(store, &selection, expected.as_ref())?;
                     // Explicit service selection does not inherit the legacy global
@@ -405,51 +498,10 @@ impl AcpManager {
                         &mut environment,
                         crate::auth::resolve_agent_env(&row.id, &row.env)?,
                     );
-                    let revision = crate::credentials::selected_service_revision(
-                        &snapshot.identity,
-                        &snapshot.connection_revision,
-                    );
-                    let (model_id, delivery, goose_upstream) = if goose {
-                        if snapshot.api_type != "chat-completions" {
-                            return Err("Goose 需要 Chat Completions 格式的 API 配置".into());
-                        }
-                        (
-                            snapshot.identity.model.clone(),
-                            None,
-                            Some((snapshot.endpoint, snapshot.secret)),
-                        )
-                    } else {
-                        let config = super::service_config::compile(&row, &snapshot, &environment)?;
-                        crate::shell_env::EnvNames::current()
-                            .extend(&mut environment, config.env_overrides);
-                        (config.model_id, config.delivery, None)
-                    };
-                    Ok((
-                        PreparedService {
-                            environment,
-                            delivery,
-                            relay: None,
-                            context: ServiceContext {
-                                identity: snapshot.identity,
-                                revision,
-                                model_id,
-                            },
-                        },
-                        goose_upstream,
-                    ))
+                    Ok((snapshot, environment))
                 })
                 .await?;
-            if let Some((endpoint, key)) = goose_upstream {
-                let model = &prepared.context.model_id;
-                let relay =
-                    super::service_config::goose_relay::start(endpoint, model.clone(), key).await?;
-                super::service_config::goose::prepare_environment(
-                    &mut prepared.environment,
-                    &relay,
-                    model,
-                );
-                prepared.relay = Some(relay);
-            }
+            let prepared = prepare_selected(&current, snapshot, environment).await?;
             Some(prepared)
         } else {
             None
@@ -477,7 +529,7 @@ impl AcpManager {
                 preparation_view,
                 sdk,
                 copilot,
-                Some(agent),
+                Some((agent, resource.as_deref())),
             )
             .await?;
         let connection = self
@@ -485,9 +537,17 @@ impl AcpManager {
             .get(&key)
             .cloned()
             .ok_or("连接已结束，请重试")?;
+        if conversation && let Some(resource) = resource {
+            connection
+                .life
+                .resource
+                .set(resource)
+                .map_err(|_| "无法核对原服务连接")?;
+        }
         Ok((status, connection))
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn prepare_copilot_sdk(
         &self,
         agent: &AgentRow,
@@ -496,6 +556,7 @@ impl AcpManager {
         selection: Option<&ServiceSelection>,
         expected: Option<&ServiceIdentity>,
         open: SdkOpen,
+        launch: Option<Arc<super::compute_dispatch::Launch>>,
     ) -> Result<Option<(ServiceContext, super::copilot_sdk::launch::Launch)>, String> {
         let agent = agent.clone();
         let data = self.data_directory().to_owned();
@@ -529,11 +590,9 @@ impl AcpManager {
                                 native_id,
                             );
                             let row = store.get_session(&row_id)?.ok_or(COPILOT_SDK_UNAVAILABLE)?;
-                            if recorded_service(row.config_options.as_ref())?
-                                != Some(ServiceRecord::Configured {
-                                    identity: source.clone(),
-                                    copilot_sdk: Some(origin.clone()),
-                                })
+                            if !matches!(recorded_service(row.config_options.as_ref())?,
+                                Some(ServiceRecord::Configured {identity, copilot_sdk: Some(ref saved), ..})
+                                    if &identity == source && saved == origin)
                             {
                                 return Err(COPILOT_SDK_UNAVAILABLE.into());
                             }
@@ -555,6 +614,7 @@ impl AcpManager {
                         &installation,
                         restored,
                     )?;
+                    launch.as_deref().ok_or(COPILOT_SDK_UNAVAILABLE)?.recheck(store, &agent, &cwd, &selected)?;
                     let snapshot =
                         crate::credentials::service_snapshot(store, &selected, expected.as_ref())?;
                     let context = ServiceContext {
@@ -671,6 +731,33 @@ pub(crate) fn copilot_service_capability(
     Ok(capability)
 }
 
+/// Resolve a new conversation against the current installation without
+/// connecting, authenticating or disclosing a credential.
+pub(crate) fn new_service_capability(
+    agent: &AgentRow,
+    store: &MetaStore,
+    data: &Path,
+) -> Result<super::service_config::ServiceCapability, String> {
+    if super::service_config::copilot::registered(agent) {
+        return copilot_service_capability(agent, store, data, true);
+    }
+    if super::service_config::goose::registered(agent)
+        && !super::service_config::goose::verified(agent, store, data)
+    {
+        return Ok(super::service_config::goose::unavailable());
+    }
+    let mut capability = super::service_config::capability(agent);
+    if agent.id == "opencode"
+        && !capability.api_types.is_empty()
+        && let Err(reason) = super::service_config::opencode::check_program(agent)
+    {
+        capability.api_types.clear();
+        capability.validated_api_types.clear();
+        capability.unavailable_reason = Some(reason);
+    }
+    Ok(capability)
+}
+
 #[tauri::command]
 pub async fn service_capabilities(
     app: tauri::AppHandle,
@@ -678,31 +765,20 @@ pub async fn service_capabilities(
     for_new_conversation: Option<bool>,
 ) -> Result<super::service_config::ServiceCapability, String> {
     let agent = super::manager::require_agent_row(&app, &agent_id).await?;
-    if super::service_config::copilot::registered(&agent) {
-        let data = app.path().app_data_dir().map_err(|_| "无法读取安装目录")?;
-        return app
-            .state::<MetaStore>()
-            .run(move |store| {
-                copilot_service_capability(&agent, store, &data, for_new_conversation == Some(true))
-            })
-            .await;
+    let copilot = super::service_config::copilot::registered(&agent);
+    if !copilot && !super::service_config::goose::registered(&agent) && agent.id != "opencode" {
+        return Ok(super::service_config::capability(&agent));
     }
-    if super::service_config::goose::registered(&agent) {
-        let data = app.path().app_data_dir().map_err(|_| "无法读取安装目录")?;
-        return app
-            .state::<MetaStore>()
-            .run(move |store| {
-                Ok(
-                    if super::service_config::goose::verified(&agent, store, &data) {
-                        super::service_config::capability(&agent)
-                    } else {
-                        super::service_config::goose::unavailable()
-                    },
-                )
-            })
-            .await;
-    }
-    Ok(super::service_config::capability(&agent))
+    let data = app.path().app_data_dir().map_err(|_| "无法读取安装目录")?;
+    app.state::<MetaStore>()
+        .run(move |store| {
+            if copilot && for_new_conversation != Some(true) {
+                copilot_service_capability(&agent, store, &data, false)
+            } else {
+                new_service_capability(&agent, store, &data)
+            }
+        })
+        .await
 }
 
 #[cfg(test)]
@@ -779,6 +855,118 @@ mod tests {
         assert!(!matches(Path::new(chosen), chosen));
     }
 
+    #[test]
+    fn wrapper_entries_are_not_offered_the_protected_opencode_service() {
+        use crate::acp_client::service_config::opencode::validate_launch;
+        let fixture = crate::compute::resources::tests::Fixture::new();
+        for source in ["discovered", "registry"] {
+            let mut row = fixture.row("opencode");
+            row.source = source.into();
+            row.args = vec!["acp".into()];
+            assert!(
+                new_service_capability(&row, &fixture.store, &fixture.cwd)
+                    .unwrap()
+                    .api_types
+                    .contains(&"chat-completions")
+            );
+            assert!(validate_launch(&row, "chat-completions").is_ok());
+            for filename in ["opencode.cmd", "opencode.cjs", "opencode", "opencode.exe"] {
+                let file = fixture.cwd.join(filename);
+                std::fs::write(&file, b"#!/usr/bin/env node\n").unwrap();
+                crate::process_platform::set_executable(&file).unwrap();
+                row.command = file.to_str().unwrap().into();
+                let view = new_service_capability(&row, &fixture.store, &fixture.cwd).unwrap();
+                assert!(view.api_types.is_empty(), "{source} {filename}");
+                assert!(
+                    view.unavailable_reason
+                        .is_some_and(|s| s.contains("OpenCode"))
+                );
+                assert!(validate_launch(&row, "chat-completions").is_err());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn selected_opencode_keeps_the_saved_key_out_of_the_complete_launch() {
+        let row = AgentRow {
+            id: "opencode".into(),
+            source: "registry".into(),
+            name: "sample".into(),
+            command: std::env::current_exe()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned(),
+            args: vec!["acp".into()],
+            env: vec![],
+            version: None,
+            handshake: None,
+            created_at: 1,
+            updated_at: 1,
+        };
+        let fixture = |api: &str| crate::credentials::ServiceSnapshot {
+            identity: ServiceIdentity {
+                id: "selected".into(),
+                model: "sample".into(),
+                fingerprint: "example".into(),
+            },
+            endpoint: "https://provider.test/v1".into(),
+            api_type: api.into(),
+            models: vec!["sample".into()],
+            secret: ["upstream", "example"].join("-"),
+            connection_revision: "initial".into(),
+        };
+        let mut previous = None;
+        for api in ["chat-completions", "responses", "chat-completions"] {
+            let input = fixture(api);
+            let secret = input.secret.clone();
+            let endpoint = input.endpoint.clone();
+            let identity = input.identity.clone();
+            let inherited = HashMap::from([("OTHER_SETTING".into(), "preserved".into())]);
+            let ready = prepare_selected(&row, input, inherited).await.unwrap();
+            assert_eq!(ready.context.identity, identity);
+            let env = &ready.environment;
+            assert_eq!(env["OTHER_SETTING"], "preserved");
+            assert!(
+                env.values()
+                    .all(|s| !s.contains(&secret) && !s.contains(&endpoint))
+            );
+            let relay = ready.relay.unwrap();
+            let cfg: serde_json::Value =
+                serde_json::from_str(&env["OPENCODE_CONFIG_CONTENT"]).unwrap();
+            let id = super::super::service_config::provider_id(&identity);
+            let provider = &cfg["provider"][id];
+            assert_eq!(
+                provider["models"]["sample"]["provider"]["api"],
+                relay.base_url()
+            );
+            assert_eq!(provider["options"]["baseURL"], relay.base_url());
+            assert!(relay.base_url().starts_with("http://127.0.0.1:"));
+            let variable = provider["options"]["apiKey"]
+                .as_str()
+                .unwrap()
+                .strip_prefix("{env:")
+                .unwrap()
+                .strip_suffix('}')
+                .unwrap();
+            assert!(env[variable] == relay.token() && env[variable] != secret);
+            assert!(previous.as_deref() != Some(relay.token()));
+            previous = Some(relay.token().to_owned());
+            let stale = HashMap::from([(variable.to_owned(), secret)]);
+            assert!(prepare_selected(&row, fixture(api), stale).await.is_err());
+        }
+        assert!(
+            prepare_selected(&row, fixture("messages"), Default::default())
+                .await
+                .is_err()
+        );
+        let mut changed = row;
+        changed.args.push("unverified".into());
+        assert!(
+            prepare_selected(&changed, fixture("responses"), Default::default())
+                .await
+                .is_err()
+        );
+    }
     fn identity() -> ServiceIdentity {
         ServiceIdentity {
             id: "service-a".into(),

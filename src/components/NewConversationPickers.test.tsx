@@ -601,6 +601,32 @@ it("refreshes an open model picker when a pending route choice finishes without 
   expect(props.onPrepare).not.toHaveBeenCalled();
 });
 
+it.each(["another model", "only API services"])(
+  "requires a new keyboard choice when the existing model is gone (%s)",
+  async (remaining) => {
+    if (remaining === "another model") {
+      props.existingOption!.options = [{ name: "Other", value: "other" }];
+    } else {
+      props.value.modelValue = null;
+      props.existingOption = null;
+      props.existingModelsUnavailable = "No model selector";
+    }
+    await loaded();
+    pressModelKey("Enter");
+    expect(props.onApply).not.toHaveBeenCalled();
+    pressModelKey("ArrowDown");
+    pressModelKey("Enter");
+    expect(props.onApply).toHaveBeenCalledExactlyOnceWith(
+      remaining === "another model"
+        ? { service: null, modelValue: "other" }
+        : {
+            service: { id: service.id, revision: "r1", model: "api-one" },
+            modelValue: null,
+          },
+    );
+  },
+);
+
 it.each(["selected", "highlighted"])(
   "does not redirect Enter to another source when a route refresh removes the %s API model",
   async (target) => {

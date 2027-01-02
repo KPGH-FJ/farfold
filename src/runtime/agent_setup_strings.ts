@@ -5,6 +5,8 @@ export const AGENT_SETUP_STRINGS = {
   program: "程序",
   done: "完成",
   managementHint: "这里的模型选择用于新草稿或本次测试，不改变已有对话。",
+  independentProfile:
+    "这里只读取模型选项。请在新对话中核对独立登录和权限，再决定是否发送。",
   modelRead: "读取模型选项",
   modelRetry: "重新读取模型",
   modelReading: "正在读取模型选项…",

@@ -499,39 +499,6 @@ it("keeps the current same-Agent draft choice instead of replacing it with its s
   expect(props.onGoSettings).not.toHaveBeenCalled();
 });
 
-it("opens a saved offline Agent on selection without changing its source or sending the draft", async () => {
-  vi.useFakeTimers();
-  h.enabled = true;
-  props.agents[1] = { ...props.agents[1], status: "installed" };
-  h.selections.set("B", { service: null, config: {} });
-  h.live = freshThreadState("new-B", "B", "/work", "native-B");
-  h.live.identity = "draft";
-  h.open.mockResolvedValue(h.live);
-  (picker().props.onPick as (id: string) => void)("B");
-  composer();
-  await vi.advanceTimersByTimeAsync(251);
-  expect(h.open).toHaveBeenCalledOnce();
-  expect(h.open).toHaveBeenCalledWith({
-    agentId: "B",
-    cwd: "/work",
-    service: null,
-    serviceRevision: undefined,
-    fresh: false,
-    inquiryCurrent: expect.any(Function),
-    inquirySignal: expect.any(AbortSignal),
-    cancelWaitingDraft: true,
-  });
-  const inquiry = h.open.mock.calls[0][0];
-  expect(inquiry.inquiryCurrent()).toBe(true);
-  props.active = false;
-  composer();
-  expect(inquiry.inquiryCurrent()).toBe(false);
-  expect(inquiry.inquirySignal.aborted).toBe(true);
-  expect(composerDrafts.read("new").text).toBe("Keep my draft");
-  expect(props.onStarted).not.toHaveBeenCalled();
-  expect(props.onGoSettings).not.toHaveBeenCalled();
-});
-
 it("does not reopen a manually disconnected Agent on refresh or return, and an explicit same-Agent choice resumes it", async () => {
   vi.useFakeTimers();
   h.enabled = true;

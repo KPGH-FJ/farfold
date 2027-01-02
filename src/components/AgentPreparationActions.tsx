@@ -4,7 +4,11 @@ import {
   getAgentPreparation,
   type PreparationAction,
 } from "../runtime/preparation";
-import { PREPARATION_ACTION_STRINGS as S } from "../runtime/preparation_action_strings";
+import {
+  PREPARATION_ACTION_STRINGS as S,
+  preparationCopy,
+  profileEnvironment,
+} from "../runtime/preparation_action_strings";
 import { uiError } from "../runtime/ui_error";
 import { useWorkPolicy } from "../runtime/work_policy";
 import {
@@ -98,8 +102,8 @@ export function AgentPreparationActions({
     hideChoices,
   ]);
   const blocked = disabled || !!source || !targetCwd || !!currentError;
-  const reviewCopy =
-    review?.action.purpose === "account_login" ? S.accountLogin : S;
+  const reviewCopy = preparationCopy(review?.action.purpose);
+  const environment = profileEnvironment(review?.action.purpose);
   const runReviewed = () => {
     if (
       blocked ||
@@ -147,14 +151,10 @@ export function AgentPreparationActions({
           <div className="agent-account-action" key={action.id}>
             <div>
               <div className="auth-name">
-                {action.purpose === "account_login"
-                  ? S.accountLogin.title
-                  : S.title}
+                {preparationCopy(action.purpose).title}
               </div>
               <div className="auth-desc">
-                {action.purpose === "account_login"
-                  ? S.accountLogin.hint
-                  : S.hint}
+                {preparationCopy(action.purpose).hint}
               </div>
             </div>
             <button
@@ -188,10 +188,16 @@ export function AgentPreparationActions({
           <p>{reviewCopy.effects}</p>
           <details className="journey-details">
             <summary>{S.details}</summary>
-            <p className="auth-note">{S.environment}</p>
-            <p>
-              {S.location}：{review.cwd}
-            </p>
+            {environment ? (
+              <p className="auth-note">{environment}</p>
+            ) : (
+              <>
+                <p className="auth-note">{S.environment}</p>
+                <p>
+                  {S.location}：{review.cwd}
+                </p>
+              </>
+            )}
             <p>{S.command}</p>
             <pre className="agent-preparation-command">
               {JSON.stringify([review.action.command, ...review.action.args])}

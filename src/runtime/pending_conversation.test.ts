@@ -188,3 +188,12 @@ it("does not send after explicit abandonment while the target save is in flight"
   expect(composerDrafts.read("new").text).toBe("first message");
   expect(composerDrafts.read("new").pendingConversation).toBeUndefined();
 });
+
+it("retains the selected revision separately from its running connection", async () => {
+  const target = state();
+  target.serviceBinding = { revision: "selected-revision", source: "Service" };
+  const attempt = await rememberPendingConversation("new", input(), target);
+  expect(attempt.target.serviceRevision).toBe("selected-revision");
+  expect(attempt.target).not.toHaveProperty("source");
+  finishPendingConversation(attempt, "rejected");
+});

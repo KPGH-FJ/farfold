@@ -247,10 +247,17 @@ impl AcpManager {
                 .await?
         };
         let recorded = super::service_connection::recorded_service(row.config_options.as_ref())?;
-        let (selection, expected) =
+        let (mut selection, expected) =
             super::service_connection::selection_for_open(true, recorded.as_ref(), None)?;
+        let restored = super::compute_dispatch::restore(
+            store,
+            &agent,
+            Path::new(&target.cwd),
+            recorded.as_ref(),
+            &mut selection,
+        )?;
         let (_, connection) = self
-            .connect_selected_owned(
+            .connect_selected_route(
                 &agent,
                 Path::new(&target.cwd),
                 store,
@@ -260,6 +267,8 @@ impl AcpManager {
                 None,
                 None,
                 None,
+                None,
+                restored,
             )
             .await?;
         let inventory = self

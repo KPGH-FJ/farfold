@@ -7,15 +7,13 @@ use std::io::Read as _;
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 
 pub(super) struct Target {
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    pub(super) installation_id: String,
     version: &'static str,
     node: String,
     loader: String,
     pub(super) platform: PathBuf,
 }
 
-fn scoped_version(row: &AgentRow) -> Option<&'static str> {
+fn scoped_version(row: &AgentRow, text_sdk: bool) -> Option<&'static str> {
     let command = Path::new(&row.command);
     if row.id != DECLARATION.registry_id
         || row.source != "registry"
@@ -27,6 +25,23 @@ fn scoped_version(row: &AgentRow) -> Option<&'static str> {
         return None;
     }
     let version = row.version.as_deref()?;
+    // On Apple silicon, only the separately selected text worker was verified.
+    if text_sdk && cfg!(all(target_os = "macos", target_arch = "aarch64")) && version == "1.0.129" {
+        return Some("1.0.129");
+    }
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    if version == "1.0.129"
+        && (text_sdk
+            || !command.extension()?.eq_ignore_ascii_case("exe")
+            || row
+                .handshake
+                .as_ref()?
+                .pointer("/agentInfo/version")?
+                .as_str()?
+                != version)
+    {
+        return None;
+    }
     DECLARATION
         .versions
         .iter()
@@ -60,8 +75,13 @@ fn absent(path: &Path) -> bool {
     matches!(std::fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
 }
 
-pub(super) fn verify(row: &AgentRow, store: &MetaStore, data: &Path) -> Option<Target> {
-    let version = scoped_version(row)?;
+pub(super) fn verify(
+    row: &AgentRow,
+    store: &MetaStore,
+    data: &Path,
+    sdk_installation: Option<&str>,
+) -> Option<Target> {
+    let version = scoped_version(row, sdk_installation.is_some())?;
     executable(Path::new(&row.command))?;
     let items: Vec<Installation> =
         serde_json::from_value(store.get_setting("installations.v1").ok()??).ok()?;
@@ -74,6 +94,7 @@ pub(super) fn verify(row: &AgentRow, store: &MetaStore, data: &Path) -> Option<T
         || item.source != "managed"
         || item.program_only
         || item.version != row.version
+        || sdk_installation.is_some_and(|id| id != item.id)
     {
         return None;
     }
@@ -91,10 +112,19 @@ pub(super) fn verify(row: &AgentRow, store: &MetaStore, data: &Path) -> Option<T
     let package = root.join("node_modules").join(DECLARATION.package);
     let platform = root.join("node_modules").join(DECLARATION.platform_package);
     let loader = package.join(DECLARATION.loader);
-    if row.args[0] != loader.to_str()? {
+    exact_file(&loader)?;
+    let argument = loader.to_str()?;
+    // The managed root stays verbatim. Only accept the exact spelling the
+    // installer passes to Node, after rechecking both paths name the same file.
+    #[cfg(all(windows, target_arch = "x86_64"))]
+    let argument = if version == "1.0.129" {
+        crate::node_runtime::script_argument(&loader, None).ok()?
+    } else {
+        argument
+    };
+    if row.args[0] != argument {
         return None;
     }
-    exact_file(&loader)?;
     // These are the only closer package-search locations before the verified
     // root/node_modules export for this exact canonical scoped-package layout.
     for base in [&package, package.parent()?] {
@@ -140,8 +170,6 @@ pub(super) fn verify(row: &AgentRow, store: &MetaStore, data: &Path) -> Option<T
     exact_file(&target)?;
     let target = executable(&target)?;
     Some(Target {
-        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-        installation_id: item.id.clone(),
         version,
         node: row.command.clone(),
         loader: row.args[0].clone(),
@@ -161,7 +189,7 @@ impl Target {
         command: &str,
         args: &[String],
     ) -> Option<Vec<String>> {
-        if scoped_version(row)? != self.version
+        if scoped_version(row, false)? != self.version
             || row.command != self.node
             || row.args[0] != self.loader
             || method.get("id")?.as_str()? != DECLARATION.method

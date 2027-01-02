@@ -2,6 +2,13 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { renderToStaticMarkup } from "react-dom/server";
 import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  idsPath,
+  catalogPath,
+  ids,
+  catalog,
+  builtinIds,
+} from "../runtime/first_release.test-support";
 import { createRequire } from "node:module";
 import { dirname, relative, resolve, sep } from "node:path";
 import ts from "typescript";
@@ -894,12 +901,8 @@ it("exports real shared components with synthetic state and no external IO", asy
 
 it("compares all 21 static identities with the authoritative plan and shared setup route", () => {
   const planPath = resolve(ROOT, "../docs/agent-first-release.md");
-  const idsPath = resolve(ROOT, "../src-tauri/src/acp_client/first_release.rs");
-  const catalogPath = resolve(ROOT, "../src-tauri/src/agent_catalog.rs");
   const hubPath = resolve(ROOT, "components/AgentHub.tsx");
   const plan = readFileSync(planPath, "utf8");
-  const release = readFileSync(idsPath, "utf8");
-  const catalog = readFileSync(catalogPath, "utf8");
   const hub = readFileSync(hubPath, "utf8");
   const matrix =
     plan
@@ -910,24 +913,8 @@ it("compares all 21 static identities with the authoritative plan and shared set
   const declared = [
     ...matrix.matchAll(/^\|\s*([^|/]+?)\s*\/\s*`([a-z0-9-]+)`\s*\|/gm),
   ].map((row) => ({ name: row[1].trim(), registryId: row[2] }));
-  const included =
-    release.match(/const INCLUDED:[\s\S]*?=\s*&?\[([\s\S]*?)\];/)?.[1] ?? "";
-  const ids = [...included.matchAll(/"([a-z0-9-]+)"/g)].map((row) => row[1]);
   expect(new Set(ids).size).toBe(21);
   expect(declared.map((row) => row.registryId)).toEqual(ids);
-  const definitions = catalog.slice(
-    catalog.indexOf("pub fn builtin_defs()"),
-    catalog.indexOf("pub struct RegistryAgent"),
-  );
-  const builtinIds = new Map(
-    [...definitions.matchAll(/AgentDef\s*\{([\s\S]*?)\n\s*\}/g)].flatMap(
-      (row) => {
-        const id = row[1].match(/\bid: "([^"]+)"/)?.[1];
-        const registryId = row[1].match(/\bregistry_id: "([^"]+)"/)?.[1];
-        return id && registryId ? [[registryId, id] as const] : [];
-      },
-    ),
-  );
   expect(builtinIds.size).toBe(3);
   expect(catalog).toContain('format!("registry:{}", entry.id)');
   expect(catalog).toContain(".find(|def| def.registry_id == entry.id)");

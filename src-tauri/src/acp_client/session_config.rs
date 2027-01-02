@@ -13,7 +13,9 @@ use super::{
 pub(crate) const LEGACY_MODEL_ID: &str = "__farfold_legacy_model";
 pub(super) mod autohand;
 mod deferred;
-mod minimax;
+pub(super) mod minimax;
+#[cfg(test)]
+mod minimax_wire_tests;
 pub(super) mod pi;
 mod vibe;
 pub(crate) use deferred::Deferred;
@@ -27,6 +29,7 @@ pub(crate) enum Dialect {
     PiAcp,
     Cline,
     CodeBuddy,
+    OpenCodeService,
     MiniMax,
     Vibe,
     UnverifiedVibe,
@@ -47,9 +50,9 @@ impl Dialect {
         Ok(cwd)
     }
 
-    /// CodeBuddy's catalog can report a default without configuring the session.
+    /// A catalogue default need not be the model applied to this session.
     pub(crate) fn requires_explicit_model(self) -> bool {
-        self == Self::CodeBuddy
+        matches!(self, Self::CodeBuddy | Self::OpenCodeService)
     }
 
     fn options(self, options: Value) -> Value {
@@ -98,6 +101,7 @@ pub(crate) struct SessionConfig {
     model_update: Option<(u64, Option<String>)>,
     applied_model: Option<String>,
     cline_model: ClineModel,
+    catalogue: Option<super::service_config::opencode::Catalogue>,
 }
 
 #[derive(Clone)]
@@ -186,7 +190,29 @@ impl SessionConfig {
         Some(Value::Array(options))
     }
 
+    pub(super) async fn bind_models(
+        &mut self,
+        owner: &super::model_guard::ConfigStore,
+    ) -> Result<(), String> {
+        if self.dialect == Dialect::OpenCodeService {
+            self.catalogue = Some(super::service_config::opencode::Catalogue::load(owner).await?);
+            if self.has_invalid_options() {
+                return Err(UNCONFIRMED.into());
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn has_invalid_options(&self) -> bool {
+        if let Some(catalogue) = &self.catalogue {
+            // A later matching default cannot erase a conflicting live
+            // catalogue. Re-open the connection before trusting it again.
+            return self.invalid_options_revision != 0
+                || self
+                    .options
+                    .as_ref()
+                    .is_none_or(|options| !catalogue.accepts(options));
+        }
         self.options
             .as_ref()
             .is_some_and(|options| !options.is_array())
@@ -198,6 +224,11 @@ impl SessionConfig {
     }
 
     pub(crate) fn model_applied(&self, model: Option<&str>) -> bool {
+        if self.dialect == Dialect::OpenCodeService
+            && (self.catalogue.is_none() || self.has_invalid_options())
+        {
+            return false;
+        }
         if self.dialect == Dialect::Cline {
             return match &self.cline_model {
                 ClineModel::BeforeFirstPrompt => model.is_some(),
@@ -242,6 +273,14 @@ impl SessionConfig {
             return Err(UNCONFIRMED.into());
         }
         let legacy = id == LEGACY_MODEL_ID;
+        if let Some(catalogue) = &self.catalogue
+            && (legacy || id == "model")
+        {
+            if legacy {
+                return Err(UNCONFIRMED.into());
+            }
+            catalogue.check_choice(self.options.as_ref().ok_or(UNCONFIRMED)?, value)?;
+        }
         // The current Cline Hub can acknowledge an ACP model setter without
         // changing the already initialized inference process.
         if self.dialect == Dialect::Cline
@@ -341,6 +380,15 @@ impl SessionConfig {
             self.models.as_mut().ok_or(UNCONFIRMED)?["currentModelId"] = request.value.clone();
         } else {
             if !reply.is_array() {
+                return Err(UNCONFIRMED.into());
+            }
+            if self.dialect == Dialect::OpenCodeService
+                && request.id == "model"
+                && let Some(original) = self.modern_options()
+                && Self::declared_model(original) == request.value.as_str()
+                && !super::service_config::opencode::keeps_choices(original, &reply)
+            {
+                self.applied_model = None;
                 return Err(UNCONFIRMED.into());
             }
             self.options = Some(self.dialect.options(reply));

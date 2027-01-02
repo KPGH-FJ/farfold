@@ -6,8 +6,9 @@ describe("task intake from the repository", () => {
   it("exposes currently applicable restrictions by original ID", () => {
     const output = readTaskRequirements(["NEW-24", "--package", "B,C,K"]);
     expect(output).toContain("现行授权与阻断");
-    expect(output).toContain("受影响的新真实发送继续暂停");
-    expect(output).toContain("未扩大单次授权");
+    expect(output).toContain("仅恢复本轮获准的 macOS 官方只读范围");
+    expect(output).toContain("旧请求不补发");
+    expect(output).toContain("须先核独审候选、逐次权限、费用和余量");
     expect(output).toContain("docs/status.md#第-12-周期待配合");
     expect(output).toContain("PRODUCT.md §4、§8");
     expect(output).toContain("已有三次单项许可均已用");
@@ -32,7 +33,7 @@ describe("task intake from the repository", () => {
     const output = readTaskRequirements(["P01"]);
     expect(output).not.toContain("重核每份已选程序的可卸载状态");
     expect(output).not.toContain("现行授权与阻断");
-    expect(output).not.toContain("受影响的新真实发送继续暂停");
+    expect(output).not.toContain("仅恢复本轮获准的 macOS 官方只读范围");
   });
 
   it("reads the current scope before historical requirements and shared handoffs", () => {
@@ -213,7 +214,8 @@ it("同编号已交付的结果不重派，保留新的反例入口", () => {
 it("先给出本项范围和停点，保留原条件、依赖与证据供核对", () => {
   const view = readTaskRequirements(["P28", "ARCH-29", "P28"]);
   const first = view.split("\n\n")[0];
-  expect(first).toContain("产品开发暂停");
+  expect(first).toContain("已恢复 G1–G4 产品研发");
+  expect(first).toMatch(/正式安装、真实调用.*另核授权/);
   expect(first).toMatch(/P28 .*撤回/);
   expect(first).toMatch(/ARCH-29 .*实际停止/);
   expect(first).not.toMatch(/29家|29项|全部接入Agent|NEW-24/);
@@ -256,7 +258,7 @@ it("从认证入口能找到 Codex 限制，不把零发送当成正式发送证
   const view = readTaskRequirements(["ARCH-08"]);
   expect(view.split("\n\n")[0]).toContain("Codex 受限发送另见 NEW-24");
   expect(view).toContain("三次历史许可均已用");
-  expect(view).toContain("受影响的新真实发送暂停");
+  expect(view).toContain("新请求仅恢复本轮获准的 macOS 官方只读范围");
 });
 
 it("离线查多个目标也留主责、范围和未映射任务，不将旧关联标成在途", () => {

@@ -2,15 +2,17 @@
 
 ## 当前接续
 
-**产品开发暂停。** 本轮限研发与验收规则、任务查询及相应工程验证。核[状态](../docs/status.md#当前结论)、[原要求](../docs/agent-access-requirements.md)、[权限](../AGENTS.md#当前有效的授权与限制)和[首版阻断条件](../docs/development-delivery.md#首版阻断条件)。不派产品任务、不实发、不安装。
+**已恢复 G1–G4 产品研发。[实测](../docs/evidence/2026-12-31-alpha/README.md)与[首版收尾](active/alpha-integration.md#首版收尾清单)。** 按[状态](../docs/status.md#当前结论)、[原要求](../docs/agent-access-requirements.md)、[权限](../AGENTS.md#当前有效的授权与限制)和[首版阻断条件](../docs/development-delivery.md#首版阻断条件)执行。正式安装、真实调用、账号费用、暂停项、公开送审、合入、发包与邀请另核授权。
 
 ## 当前可做
 
-产品队列为空。负责人明确恢复范围后才将获准项列入本节。下方顺序、旧许可和工具提示均不派工。
+- **NEW-30 NEW-31** · 手选工作 Mac 7/7、Windows 4/7。[接入与续做待验](active/alpha-integration.md#当前执行位置)
+- **NEW-32** · 已接回算力实现，缺两份可核费用来源。[手选分发](active/alpha-integration.md#交付依赖)
+- **NEW-33** · 已接回本地路由与共用执行，实发待验。[组合判断](../docs/specs/compute-routing.md#ac-route-06)
 
-## 恢复后的选择顺序
+## 开发与补验顺序
 
-1. 从含本设计的已核主线按[原任务](../docs/maintenance/spec-and-execution.md#从目标到单项交付)查重。主 Agent 先核 G1/G2 的[逐家缺口](../docs/status.md#接入路径)、安全反例和外部条件。按[操作与样本](../AGENTS.md#真实-agent-与指定例外)汇总仍需的授权，共用根因优先，缺条件只挂起受影响路径。
+1. 从已核主线按[原任务](../docs/maintenance/spec-and-execution.md#从目标到单项交付)查重。主 Agent 先核 G1/G2 的[逐家缺口](../docs/status.md#接入路径)、安全反例和外部条件。按[操作与样本](../AGENTS.md#真实-agent-与指定例外)汇总仍需的授权，共用根因优先，缺条件只挂起受影响路径。
 2. 按[分工](active/alpha-integration.md#四个角色)并行做 G3 资源、G4 离线决策和工作台。先通手选分发，自动实发依赖有效组合。按[集成顺序](active/alpha-integration.md#交付依赖)稳定共用执行后集中补验。
 3. 核[接入与续做](active/alpha-integration.md#接入与续做)，[按变化复用](../docs/development-delivery.md#变更影响与证据复用)原证。每端须 G1 指定 7/7 且 G2–G4 齐备。提交判断即停，不自动发包或接下一轮。
 
@@ -31,4 +33,4 @@
 1. **Windows 原任务。** 十项版隔天续问和十九项修订版 `1d0e976ec` 的两案跨日观察均已交回。原提醒已撤下，不重做。旧版同名附件失败与两条未知结果仍按[当时记录](../docs/status.md#当前结论)判断，另留停止终态等缺口。十项版回访保留原登记，未恢复前不接回。
 2. **已交付的首批范围。** [#215](https://github.com/KPGH-FJ/farfold/pull/215) 的十项为 #207、#208、#210–#214、#216–#218，再加 #219–#226 和 #230 共十九项。#210 与 #230 同验，#225 继承 #221，#223 继承 #222。保留 #207 的投递判据。#224 的保存与附件归属已覆盖。#229 的 `93f0a013c` 曾共同验收，直接剥离会失去同名辨认及重选保护。0.1.9 保留该保护。后续 [#229](https://github.com/KPGH-FJ/farfold/pull/229) 的增量已随 [#237](https://github.com/KPGH-FJ/farfold/pull/237) 合入，见[附件验收](../docs/status.md#p01)。冻结版、旧失败和原件保持可追溯。
 3. **历史安装。** 0.1.10 的两端更新额度已用尽。旧同名附件和跨日结果沿用[原件](../docs/development-delivery.md#正式应用回执)。新版本按当前授权核更新次数、空闲、数据保留和恢复条件，结果不明即停。未知状态只在隔离样本中构造。
-4. 继续保护未知请求和原件，NEW-24 受限发送保持暂停。不自行安装、发包、邀请、启用后台或合入。
+4. 保护未知请求及原件，NEW-24 按本轮许可执行。不得自行安装、发包、邀请、启用后台或合入。

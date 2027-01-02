@@ -1,3 +1,4 @@
+import { emitPromptOffer } from "./session_open_test_fixture";
 import { ERROR_STRINGS } from "./error_strings";
 import { STRINGS } from "./strings";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -20,6 +21,7 @@ const channel = threads as unknown as {
 const text = (value: string): PromptBlock[] => [{ type: "text", text: value }];
 type PromptArgs = {
   sessionId: string;
+  connectionId: string;
   promptToken: string;
   admissionChannel: { onmessage(value: unknown): void };
 };
@@ -32,6 +34,7 @@ function receipt(args: PromptArgs) {
 }
 function offer(args: PromptArgs, phase = "offered") {
   args.admissionChannel.onmessage({ receiptId: receipt(args), phase });
+  if (phase === "offered") emitPromptOffer(threads, args, receipt(args));
 }
 function ending(sessionId: string, value: unknown) {
   if (!value || typeof value !== "object") return value;

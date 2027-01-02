@@ -43,6 +43,8 @@ pub struct PreparationDependency {
     pub source_url: String,
     pub installable: bool,
     pub managed_location: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) installation_plan: Option<crate::installations::space::Plan>,
     pub check_command: String,
     pub required_for_install: bool,
     pub required_for_use: bool,
@@ -87,6 +89,8 @@ pub struct PreparationInfo {
     pub actions: Vec<super::preparation_actions::PreparationAction>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub installation_options: Option<super::installation_parameters::InstallationOptions>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) installation_plan: Option<crate::installations::space::Plan>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub connection_guidance: Vec<super::preparation_actions::ConnectionGuidance>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -525,6 +529,11 @@ fn preparation_info_refresh(
             managed_location: crate::managed_programs::parent(app_data, agent_id)
                 .display()
                 .to_string(),
+            installation_plan: Some(crate::installations::space::Plan::companion(
+                app_data,
+                agent_id,
+                matches!(declaration.distribution, DependencyDistribution::Npm { .. }),
+            )),
             check_command: format!("{command} --version"),
             required_for_install: false,
             required_for_use: verified,
@@ -536,6 +545,7 @@ fn preparation_info_refresh(
         links: links(agent_id),
         actions: vec![],
         installation_options: None,
+        installation_plan: None,
         connection_guidance: vec![],
         official_method_roles: vec![],
         official_read_only_check: None,
@@ -563,6 +573,9 @@ fn preparation_with_catalog_refresh(
     if let Some(entry) = catalog.cached_entry(agent_id)
         && let Some(launch) = crate::agent_catalog::registry_launch(&entry)
     {
+        info.installation_plan = Some(crate::installations::space::Plan::registry(
+            app_data, agent_id, &entry, &launch,
+        ));
         info.installation_options = super::installation_parameters::options(&entry, &launch, row);
         if matches!(launch, crate::agent_catalog::AgentLaunch::Uvx { .. }) {
             info.dependencies

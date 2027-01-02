@@ -1,5 +1,5 @@
 use super::{ConversationAccess, Descriptor, Receipt, transport, wire};
-use crate::acp_client::extension_inventory::{Code, launch, output, process};
+use crate::acp_client::extension_inventory::{Code, launch, process};
 use crate::acp_client::session_index::{now_millis, session_row_id};
 use crate::acp_client::{
     model_guard::ConfigCheck, official_preflight::offline, session::SessionOpenResult,
@@ -15,114 +15,14 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 
 const TITLE: &str = "Codex 新对话";
-const ACCOUNT: &str = "未能确认与原设置使用同一账号和工作区";
-
-/// Read the original account without networking. The working connection
-/// compares this digest with its own live official account before each turn.
-pub(in crate::acp_client) async fn checked_work_account(
-    row: &AgentRow,
-    data: &Path,
-    store: &MetaStore,
-) -> Result<String, String> {
-    let row = row.clone();
-    let store = store.clone();
-    let data = data.to_owned();
-    let id = format!("official-work:{}", check_identifier()?);
-    let attempt = crate::auth::attempts::reserve(&row.id, &id)?;
-    let configuration = attempt.configuration_guard(&store).await?;
-    tauri::async_runtime::spawn_blocking(move || {
-        let _configuration = configuration;
-        let _process = super::super::extension_inventory::execution::acquire()
-            .map_err(|_| "Agent 正在检查，请稍后重试")?;
-        let current = store.get_agent(&row.id)?;
-        if !current
-            .as_ref()
-            .is_some_and(|r| launch::same_selection(&row, r))
-            || super::descriptor(&row, &data, &store)?.is_none()
-        {
-            return Err(ACCOUNT.into());
-        }
-        if crate::shell_env::cached_command_env().is_none() {
-            let _ = crate::shell_env::command_env();
-        }
-        let admission = Admission {
-            operation: attempt.operation(),
-            deadline: Instant::now() + Duration::from_secs(25),
-        };
-        let mut original = offline::launch(&row).map_err(|_| ACCOUNT)?;
-        let identity = exchange(
-            original.command.take().ok_or(ACCOUNT)?,
-            &admission,
-            wire::Exchange::account().map_err(|_| ACCOUNT)?,
-            wire::Exchange::finish_account,
-        )
-        .map_err(|_| ACCOUNT)?;
-        attempt.check()?;
-        if !original.unchanged() {
-            return Err(ACCOUNT.into());
-        }
-        Ok(identity.fingerprint())
-    })
-    .await
-    .map_err(|_| ACCOUNT.to_owned())?
-}
-
-pub(super) fn check_identifier() -> Result<String, String> {
-    let mut random = [0_u8; 16];
-    getrandom::fill(&mut random).map_err(|_| "无法准备检查，请重试")?;
-    Ok(random.iter().map(|byte| format!("{byte:02x}")).collect())
-}
+use super::account::ACCOUNT;
+pub(super) use super::account::{Admission, check_identifier, exchange};
 
 pub(crate) struct OpenRequest {
     pub row: AgentRow,
     pub cwd: PathBuf,
     pub native_id: Option<String>,
     pub options: Vec<(String, Value)>,
-}
-
-pub(super) struct Admission {
-    pub(super) operation: crate::acp_client::manager::AuthenticationOperation,
-    pub(super) deadline: Instant,
-}
-
-impl process::Control for Admission {
-    fn interested(&self) -> bool {
-        self.operation.interested()
-    }
-
-    fn deadline(&self) -> Instant {
-        self.deadline
-    }
-
-    fn pending_cleanup(&self) {}
-}
-
-pub(super) fn exchange<T>(
-    command: std::process::Command,
-    admission: &Admission,
-    mut request: wire::Exchange,
-    finish: impl FnOnce(wire::Exchange, &[u8]) -> crate::acp_client::extension_inventory::Result<T>,
-) -> crate::acp_client::extension_inventory::Result<T> {
-    let output = process::run_owned(command, admission, Some(&mut request), output::STDOUT_LIMIT);
-    let stage = request.stage();
-    let frame = request.failed_frame();
-    let result = output.and_then(|mut bytes| {
-        let result = finish(request, &bytes);
-        bytes.fill(0);
-        result
-    });
-    if let Err(failure) = &result {
-        crate::logging::record_codex_conversation_failure(
-            stage,
-            failure.code,
-            frame,
-            None,
-            None,
-            None,
-            None,
-        );
-    }
-    result
 }
 
 pub(super) fn checked_path(root: &Path, path: &Path) -> bool {
@@ -213,7 +113,7 @@ fn checked_open(
         .transpose()?
         .flatten();
     let (model, effort) = if let Some(previous) = &previous {
-        if previous.workspace_write {
+        if previous.work_scope().is_some() {
             return Err(ACCOUNT.into());
         }
         (previous.model.clone(), previous.effort.clone())
@@ -344,6 +244,7 @@ fn checked_open(
                 effort: receipt.effort.clone(),
                 account_digest: receipt.account_sha256,
                 workspace_write: false,
+                read_only_work: false,
                 first_text: None,
             },
         )?;
@@ -382,7 +283,8 @@ fn checked_open(
                 short_text: empty
                     .then(|| {
                         super::short_text::offer(
-                            &row.id,
+                            store,
+                            &row,
                             Path::new(cwd),
                             &receipt.thread_id,
                             &connection_id,
@@ -400,6 +302,7 @@ fn checked_open(
                 },
             }),
             workspace_write_verified: false,
+            read_only_work_verified: false,
             history_empty_confirmed: empty,
             identity_read: None,
             session_tool_inventory: None,
@@ -428,6 +331,7 @@ fn checked_open(
             resumed,
             warnings: vec![],
             service: None,
+            service_binding: None,
             service_context: None,
             service_model_value: None,
         },

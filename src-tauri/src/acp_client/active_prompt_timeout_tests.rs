@@ -124,14 +124,17 @@ async fn send_wait_timeout_after_commit_is_unknown_and_late_reply_keeps_other_ow
         Box::pin(async move {
             let mut c = s.open(0, "timeout-committed", "empty").await;
             let receipt = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let (body, digest) = blocks(14);
             let error = {
-                let (mut request, _) =
-                    s.request(&c, "committed", Instant::now() + Duration::from_millis(100));
                 let entered = Arc::new(tokio::sync::Notify::new());
                 let observed = entered.clone();
                 let observed_receipt = receipt.clone();
                 let (release, receive) = std::sync::mpsc::channel();
                 let receive = std::sync::Mutex::new(Some(receive));
+                // Give admission time to commit. The Offered gate below holds
+                // the reply past the deadline even when the peer is fast.
+                let deadline = Instant::now() + Duration::from_secs(1);
+                let (mut request, _) = s.request(&c, "committed", deadline);
                 request.progress = Arc::new(move |event| {
                     if event.phase == Phase::Offered {
                         observed_receipt.store(event.receipt_id, Ordering::SeqCst);
@@ -146,7 +149,6 @@ async fn send_wait_timeout_after_commit_is_unknown_and_late_reply_keeps_other_ow
                     }
                     Ok(())
                 });
-                let (body, _) = blocks(14);
                 let pending = s.manager.admit_prompt(Input {
                     agent: &c.agent,
                     cwd: &s.cwd,
@@ -157,6 +159,8 @@ async fn send_wait_timeout_after_commit_is_unknown_and_late_reply_keeps_other_ow
                 });
                 tokio::pin!(pending);
                 tokio::select! {
+                    // The commit and timeout may both be ready after a scheduling delay.
+                    biased;
                     _ = entered.notified() => {},
                     result = &mut pending => panic!("commit fence not reached: {result:?}"),
                 }
@@ -168,9 +172,9 @@ async fn send_wait_timeout_after_commit_is_unknown_and_late_reply_keeps_other_ow
                 !error.starts_with("FAILED:"),
                 "committed work cannot be rejected unsent"
             );
+            assert_eq!(error, "session prompt deadline elapsed");
             assert_eq!(s.manager.prompt_admission.counts().0, 1);
             assert_eq!(s.lives[0].work.load(Ordering::SeqCst), 1);
-            let (_, digest) = blocks(14);
             start(&mut c, &digest).await;
             let owner =
                 s.manager

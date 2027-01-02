@@ -106,6 +106,7 @@ pub(super) struct Outcome {
     pub receipt_id: u64,
     pub result: Result<Value, String>,
     pub matched_wire_error: bool,
+    pub rejected_before_start: bool,
     pub result_unconfirmed: bool,
 }
 pub(super) struct Active {
@@ -138,10 +139,11 @@ pub(super) struct Input<'a, 'event> {
     pub unresolved: bool,
     pub service_revision_rejected: &'a mut bool,
 }
+
 pub(super) async fn send(
     input: Input<'_, '_>,
     blocks: Vec<ContentBlock>,
-    grant: Granted,
+    mut grant: Granted,
     result: &oneshot::Sender<DispatchResult>,
 ) -> Result<Started, String> {
     let Input {
@@ -164,6 +166,17 @@ pub(super) async fn send(
     if grant.connection_id != ctx.ops.connection_id || grant.session_id != ctx.session_id {
         return Err("SESSION_UNAVAILABLE".into());
     }
+    if let Some(check) = ctx.ops.life.profile_check.get() {
+        check.check(config_store)?;
+    }
+    ctx.tools.require_prompt_ready()?;
+    if ctx.ops.configuration_dialect == super::super::session_config::Dialect::MiniMax
+        && blocks
+            .iter()
+            .any(|block| !matches!(block, ContentBlock::Text(_)))
+    {
+        return Err("此对话只支持文字。请保留附件，在新对话中选择支持附件的 Agent。".into());
+    }
     if ctx.compactions.busy() {
         return Err("上下文整理尚未结束，请等待明确结果".into());
     }
@@ -182,7 +195,7 @@ pub(super) async fn send(
         (ctx.events)(serde_json::json!({"kind":"serviceUnavailable","message":error}));
         "SERVICE_UNAVAILABLE"
     })?;
-    config_store.validate_goose_provider(configuration.modern_options())?;
+    config_store.validate_provider(configuration.modern_options())?;
     let source_model_ok = config_store
         .expected_model
         .as_ref()
@@ -244,6 +257,27 @@ pub(super) async fn send(
     // Directory admission and the configuration writes can both outlive
     // the composer's check. Drain changes after this last asynchronous step.
     grant.recheck_locations(&blocks, location_deadline).await?;
+    if grant
+        .resource
+        .as_ref()
+        .is_some_and(|r| r.permit.automatic())
+    {
+        let mut target = grant.resource.take().ok_or("PROMPT_QUEUE_CANCELLED")?;
+        grant.resource = Some(
+            config_store
+                .store
+                .run(move |store| {
+                    target
+                        .prepared
+                        .as_ref()
+                        .ok_or("PROMPT_QUEUE_CANCELLED")?
+                        .recheck(store, &mut target.permit)
+                        .map_err(|_| super::super::compute_dispatch::REVIEW)?;
+                    Ok(target)
+                })
+                .await?,
+        );
+    }
     restore_config::drain(
         inbox,
         ctx,
@@ -254,7 +288,11 @@ pub(super) async fn send(
         opening,
         mutation,
     );
-    config_store.validate_goose_provider(configuration.modern_options())?;
+    config_store.validate_provider(configuration.modern_options())?;
+    if let Some(check) = ctx.ops.life.profile_check.get() {
+        check.check(config_store)?;
+    }
+    ctx.tools.require_prompt_ready()?;
     if ctx.compactions.busy() {
         return Err("上下文整理尚未结束，请等待明确结果".into());
     }
@@ -286,15 +324,27 @@ pub(super) async fn send(
     {
         return Err(reason.into());
     }
+    let resource_launch = ctx.ops.life.resource.get().map(|r| r.as_ref());
+    let permit = grant.resource.as_ref().map(|r| r.permit.as_ref());
+    let guard = grant.resource.as_ref().and_then(|r| r.prepared.as_deref());
     let commit = || {
-        ctx.ops
-            .prompt_escrow
-            .commit(ctx.session_id, &grant.permit, lease, grant.deadline)
+        super::super::compute_dispatch::commit(resource_launch, permit, guard, || {
+            ctx.ops
+                .prompt_escrow
+                .commit(ctx.session_id, &grant.permit, lease, grant.deadline)
+        })
     };
-    let checked = match service {
-        Some(launch) => {
-            match crate::credentials::with_current_service_connection(
+    let checked = match (service, permit) {
+        (Some(launch), Some(resource)) => {
+            if !matches!(config_store.service_record.as_ref(),
+                Some(ServiceRecord::Configured {identity,..}) if identity.model == resource.model)
+                || resource.workspace != std::path::Path::new(&config_store.cwd)
+            {
+                return Err("SERVICE_UNAVAILABLE".into());
+            }
+            match crate::compute::resources::with_permit(
                 &config_store.store,
+                resource,
                 &launch.identity,
                 &launch.revision,
                 commit,
@@ -307,18 +357,43 @@ pub(super) async fn send(
                 Err(error) => Err(error),
             }
         }
-        None => Ok(commit()),
+        (None, None) => crate::compute::resources::with_existing(
+            &config_store.store,
+            &config_store.agent_id,
+            std::path::Path::new(&config_store.cwd),
+            ctx.ops
+                .life
+                .existing
+                .get()
+                .ok_or("此对话的原授权无法核实，请重新连接")?,
+            commit,
+        ),
+        _ => Err("此对话的服务来源无法核实，请检查后再试。".into()),
     };
     let observation = checked
         .map_err(|error| {
+            if !*service_revision_rejected && permit.is_some() {
+                return super::super::compute_dispatch::REVIEW;
+            }
             (ctx.events)(serde_json::json!({"kind":"serviceUnavailable","message":error}));
             "SERVICE_UNAVAILABLE"
         })?
         .map_err(|error| match error {
+            _ if resource_launch.is_some_and(|launch| launch.needs_reconnect()) => {
+                *service_revision_rejected = true;
+                (ctx.events)(serde_json::json!({
+                    "kind": "serviceUnavailable",
+                    "message": "服务连接已中断，请核对上次结果后重新连接。原内容已保留。"
+                }));
+                "SERVICE_UNAVAILABLE"
+            }
             super::super::history_admission::Failure::Timeout => "PROMPT_QUEUE_TIMEOUT",
             _ => "PROMPT_QUEUE_CANCELLED",
         })?;
     *service_revision_rejected = false;
+    if let Some(check) = ctx.ops.life.profile_check.get() {
+        check.offered();
+    }
     // Commit is conservative: a panic/SDK registration error from here cannot
     // return an unsent rejection or release the exact process resource.
     let _ = (grant.progress)(Progress {
@@ -339,18 +414,36 @@ pub(super) async fn send(
         config_store.service_record.as_ref(),
         Some(ServiceRecord::PiSdk { origin }) if origin.source_fingerprint.is_some()
     );
+    let official_work = ctx.ops.official_work;
     let verified_copilot_sdk = config_store
         .service_record
         .as_ref()
         .is_some_and(ServiceRecord::uses_copilot_sdk);
+    // Model traffic is scoped to this committed turn. A dropped pending
+    // result, a failed send or cancellation also closes this exact lease.
+    let gate = resource_launch.and_then(|launch| launch.relay.get());
+    let relay_required = gate.is_some();
+    let transmission = gate.and_then(|gate| gate.start(permit?));
+    let reply = super::super::compute_dispatch::Reply::start(
+        resource_launch,
+        ctx.session_id,
+        &config_store.store,
+        grant.resource.map(|r| r.permit),
+        &grant.expected_current,
+    );
     let sent = cx
         .send_request_to(Agent, PromptRequest::new(ctx.session_id.to_owned(), blocks))
         .on_receiving_result({
             let turn = turn.clone();
             async move |outcome| {
+                // An ACP message alone cannot establish a route when we
+                // also require a confirmed response from the selected service.
                 let matched_wire_error = outcome.as_ref().is_err_and(|error| {
                     !agent_client_protocol::is_incoming_transport_closed(error)
                         && observation.matched_wire_error()
+                });
+                let rejected_before_start = outcome.as_ref().is_err_and(|error| {
+                    matched_wire_error && observation.finish_preflight_decline(official_work, error)
                 });
                 let outcome = outcome
                     .and_then(|response| {
@@ -358,6 +451,9 @@ pub(super) async fn send(
                             .map_err(agent_client_protocol::Error::into_internal_error)
                     })
                     .map_err(|error| {
+                        if rejected_before_start {
+                            return "SERVICE_UNAVAILABLE".into();
+                        }
                         if let Some(message) = copilot_text_preparation_error(
                             verified_copilot_sdk,
                             matched_wire_error,
@@ -373,12 +469,33 @@ pub(super) async fn send(
                             error,
                         )
                     });
-                let result_unconfirmed = outcome.is_ok() && observation.result_unconfirmed();
+                let clean_end = outcome.as_ref().is_ok_and(|response| {
+                    response["stopReason"] == "end_turn" && !observation.result_unconfirmed()
+                });
+                let relayed = !relay_required
+                    || transmission.is_some_and(|turn| turn.finish_with_status(clean_end));
+                // A visible ACP answer cannot release the next queued input
+                // without this turn's required upstream result. Preserve a
+                // distinct cancellation, limit or matched failure as such.
+                let result_unconfirmed = outcome.as_ref().is_ok_and(|response| {
+                    observation.result_unconfirmed()
+                        || (!relayed && response["stopReason"] == "end_turn")
+                });
                 observation.observe(&outcome);
+                if let Some(reply) = reply {
+                    reply.finish(
+                        relayed
+                            && !result_unconfirmed
+                            && outcome
+                                .as_ref()
+                                .is_ok_and(|value| value["stopReason"] == "end_turn"),
+                    );
+                }
                 let _ = turn.send(Outcome {
                     receipt_id,
                     result: outcome,
                     matched_wire_error,
+                    rejected_before_start,
                     result_unconfirmed,
                 });
                 Ok(())
@@ -386,6 +503,12 @@ pub(super) async fn send(
         })
         .map_err(describe_acp_error);
     if sent.is_ok() {
+        // Progress uses separate IPC. Order this boundary with the original
+        // session updates so a delayed older reply cannot settle this turn.
+        (ctx.events)(serde_json::json!({
+            "kind":"promptOffered", "promptReceiptId":receipt_id,
+            "sessionId":ctx.session_id, "connectionId":grant.connection_id
+        }));
         configuration.mark_prompt_sent(model_guard.single_model_value());
         if let Some(terminals) = ctx.terminals {
             terminals.begin(receipt_id, active.observation.clone());
@@ -422,6 +545,16 @@ fn send_cancel_notification(
     prompt_in_flight: bool,
     mcp_requests: Option<&super::super::transient_mcp::SessionMcpRequests>,
 ) {
+    if prompt_in_flight
+        && let Some(gate) = ctx
+            .ops
+            .life
+            .resource
+            .get()
+            .and_then(|launch| launch.relay.get())
+    {
+        gate.stop();
+    }
     let sent = cx
         .send_notification_to(Agent, CancelNotification::new(ctx.session_id.to_owned()))
         .map_err(describe_acp_error);
@@ -499,6 +632,7 @@ pub(super) fn publish_turn_end(
         receipt_id,
         result,
         matched_wire_error,
+        rejected_before_start,
         result_unconfirmed,
     } = outcome;
     ctx.tools.finish_prompt(
@@ -515,7 +649,9 @@ pub(super) fn publish_turn_end(
     let failure = failures.finish(result.as_ref().ok());
     let mut event = turn_end_event(result, result_unconfirmed);
     event["promptReceiptId"] = receipt_id.into();
-    if matched_wire_error {
+    if rejected_before_start {
+        event["rejectedBeforeStart"] = true.into();
+    } else if matched_wire_error {
         event["failedWorkCloseAvailable"] = true.into();
     }
     if let Some(failure) = failure {

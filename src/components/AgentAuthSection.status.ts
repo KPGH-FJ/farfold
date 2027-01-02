@@ -1,6 +1,12 @@
+import type { AuthMethodInfo } from "../runtime/agents";
+import { CONNECTION_STRINGS as R } from "../runtime/r5_auth_strings";
+import { methodTitle } from "./agent_auth_options";
 import type { AuthActivitySnapshot } from "../runtime/auth_activity";
 import { AUTH_ACTIVITY_STRINGS as S } from "../runtime/auth_strings";
-import { PREPARATION_ACTION_STRINGS as C } from "../runtime/preparation_action_strings";
+import {
+  PREPARATION_ACTION_STRINGS as C,
+  profilePurpose,
+} from "../runtime/preparation_action_strings";
 import { STRINGS } from "../runtime/strings";
 import { uiError } from "../runtime/ui_error";
 
@@ -30,6 +36,12 @@ export function authSectionStatus(
       if (exiting && job.operationConfirmed) return S.logoutChecking;
       return exiting || protocolLogin ? S.accountChecking : A.checking;
     case "completed":
+      if (profilePurpose(job.operation)) {
+        if (!job.checked || !job.operationConfirmed) return C.profileUnchecked;
+        return profilePurpose(job.operation) === "separate_profile_logout"
+          ? C.profileLogoutChecked
+          : C.profileLoginChecked;
+      }
       if (loginConfirmed) {
         if (job.cancelRequested)
           return job.checked
@@ -72,4 +84,53 @@ export function authSectionStatus(
       if (exiting) return S.logoutWaiting;
       return protocolLogin ? S.loginWaiting : S.waiting;
   }
+}
+
+export function preparationStatus(
+  job: AuthActivitySnapshot | null,
+  configuring: boolean,
+) {
+  const terminalOutcome = job?.terminalOutcome;
+  if (!configuring || !terminalOutcome || profilePurpose(job?.operation))
+    return null;
+  return terminalOutcome.kind === "failed"
+    ? uiError(terminalOutcome.error, C.failed)
+    : terminalOutcome.kind === "cancelled"
+      ? C.cancelled
+      : terminalOutcome.code === 0
+        ? C.ended
+        : job?.finishRequested
+          ? S.finishEnded
+          : terminalOutcome.cancelled
+            ? C.cancelled
+            : C.exitFailed(terminalOutcome.code);
+}
+
+export function accountSummary(
+  job: AuthActivitySnapshot | null,
+  completedMethod: AuthMethodInfo | undefined,
+  loginConfirmed: boolean,
+  status: ReturnType<typeof authSectionStatus>,
+) {
+  const profile = profilePurpose(job?.operation);
+  const configuring = job?.operation.kind === "preparation";
+  const summaryTitle = profile
+    ? job?.operation.title
+    : job?.terminal || configuring
+      ? R.terminal
+      : completedMethod
+        ? methodTitle(completedMethod)
+        : (job?.operation.title ?? R.existing);
+  const summaryStatus = profile
+    ? status
+    : loginConfirmed
+      ? job?.cancelRequested
+        ? S.loginReturnedAfterCancel
+        : completedMethod?.apiKeyProvider
+          ? R.keyConfirmed
+          : R.confirmed
+      : job?.terminal || configuring
+        ? R.terminalChecked
+        : R.checked;
+  return { summaryTitle, summaryStatus };
 }

@@ -33,6 +33,7 @@ import { canUseService } from "../runtime/service_capability";
 import { STRINGS } from "../runtime/strings";
 import { ApiTestPanel } from "./ApiTestPanel";
 import { AgentLogo } from "./AgentLogo";
+import { ComputeSettings, type ComputeDraftActions } from "./ComputeSettings";
 import { availableServices } from "./ServicePicker";
 import { ACCESS_STRINGS as A } from "../runtime/access_strings";
 import { API_EDITOR_STRINGS as E } from "../runtime/api_editor_strings";
@@ -898,15 +899,19 @@ function LegacyGrants({
 
 export function CredentialSettings({
   cards,
+  onManageAgent,
+  onUseService,
+  readyForConversation,
   active = true,
   editService,
   onReturn,
 }: {
   cards: AgentCardModel[];
+  onManageAgent?: (agentId?: string) => void;
   active?: boolean;
   editService?: ServiceEditRequest;
   onReturn?: () => void;
-}) {
+} & ComputeDraftActions) {
   const [items, setItems] = useState<Credential[]>([]);
   const inventoryRead = useRef(false);
   const currentRevision = (id?: string) => {
@@ -1060,19 +1065,36 @@ export function CredentialSettings({
       else compatibleAgents.set(item, [card]);
     }
   }
+  function edit(opener: HTMLElement, item: Credential | null = null) {
+    if (!libraryActive || deleting || (editor && editor.item !== item)) return;
+    if (item && currentRevision(item.id) !== item.revision)
+      return setError(STRINGS.compute.serviceChanged);
+    editorTrigger.current = opener;
+    if (editor) return;
+    setTestId(null);
+    setEditor({ item });
+  }
   const library = (
     <section className="api-settings" hidden={!libraryActive}>
+      {libraryActive && (
+        <ComputeSettings
+          cards={cards}
+          context={cardKey}
+          onManageAgent={onManageAgent}
+          onUseService={editor || deleting ? undefined : onUseService}
+          readyForConversation={readyForConversation}
+          onEditService={edit}
+          onRefreshServices={load}
+        />
+      )}
       <div className="api-page-heading">
         <div>
-          <h1>{S.heading}</h1>
+          <h2>{S.heading}</h2>
         </div>
         <button
           ref={addTrigger}
           className="btn btn-primary"
-          onClick={(event) => {
-            editorTrigger.current = event.currentTarget;
-            setEditor({ item: null });
-          }}
+          onClick={(event) => edit(event.currentTarget)}
         >
           <Plus size={16} />
           {S.add}
@@ -1216,11 +1238,7 @@ export function CredentialSettings({
                     <button
                       className="btn btn-ghost"
                       disabled={item.deleting}
-                      onClick={(event) => {
-                        editorTrigger.current = event.currentTarget;
-                        setTestId(null);
-                        setEditor({ item });
-                      }}
+                      onClick={(event) => edit(event.currentTarget, item)}
                     >
                       {S.edit}
                     </button>

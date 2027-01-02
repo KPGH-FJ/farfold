@@ -8,9 +8,23 @@ import type { ThreadItem, ThreadState, ToolCallView } from "./session_types";
 
 /** A received result is separate from the Agent's reason for ending a request. */
 export type RoundResult =
-  "reply" | "tool" | "pending" | "none" | MaintenanceResult;
+  | "reply"
+  | "tool"
+  | "pending"
+  | "background_unknown"
+  | "none"
+  | MaintenanceResult;
 type Settled = Extract<ThreadItem, { kind: "settled" }>;
 type IndexedCompaction = { order: number; item: CompactionView };
+
+/** A late tool is visible in the thread, never evidence for the new input. */
+export function currentRoundItems(
+  s: Pick<ThreadState, "items" | "roundItemBase">,
+) {
+  return s.items
+    .slice(s.roundItemBase)
+    .filter((item) => item.kind !== "tool" || !item.call.beforePrompt);
+}
 
 export function hasAgentReply(items: readonly ThreadItem[]): boolean {
   return hasReadableMessages(items.filter((item) => item.kind === "agent"));
@@ -64,6 +78,8 @@ export function roundResult(
   connected = true,
   compactions: readonly CompactionView[] = [],
 ): RoundResult {
+  if (tools.some((tool) => tool.resultUnconfirmed === "background"))
+    return "background_unknown";
   if (replyReceived) return "reply";
   if (tools.some(hasToolResult)) return "tool";
   if (connected && tools.some((tool) => activeIds.includes(tool.toolCallId)))
@@ -106,9 +122,8 @@ function settledResult(
   compactions: ReadonlyMap<string, readonly IndexedCompaction[]>,
   state: Pick<ThreadState, "activeToolCallIds" | "connectionLost">,
 ): RoundResult {
-  if (item.replyReceived === true) return "reply";
   const result = roundResult(
-    false,
+    item.replyReceived === true,
     (item.artifactToolItemIds ?? []).flatMap((id) => {
       const tool = tools.get(id);
       return tool ? [tool] : [];

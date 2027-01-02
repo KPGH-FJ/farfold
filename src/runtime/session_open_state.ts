@@ -1,7 +1,10 @@
 import { conversationKey } from "./conversation_key";
 import { applyConfigCheck } from "./config_check";
 import { replacePermissionEffect } from "./permission_effect";
-import { readConversationAccess } from "./conversation_access";
+import {
+  readConversationAccess,
+  ZERO_SEND_STRINGS,
+} from "./conversation_access";
 import { pauseQueue } from "./queue";
 import { sessionOperations } from "./session_fork_types";
 import { workspaceAccessCapability } from "./workspace_access_types";
@@ -20,6 +23,50 @@ import {
 } from "./session_projection";
 import type { ThreadState } from "./session_types";
 import { STRINGS } from "./strings";
+
+function officialWork(result: OpenResult) {
+  const read = result.readOnlyWorkVerified;
+  const write = result.workspaceWriteVerified;
+  if (read === undefined && write === undefined) return;
+  if (result.service == null && result.conversationAccess == null) {
+    if (read === true && write === undefined) return "read";
+    if (write === true && read === undefined) return "write";
+  }
+  return "invalid";
+}
+
+/** A failed or ambiguous receipt must not become an ordinary conversation. */
+export function verifyOpenedAccess(
+  input: OpenInput,
+  result: OpenResult,
+  previous?: ThreadState,
+) {
+  const access = readConversationAccess(result.conversationAccess);
+  const work = officialWork(result);
+  const read =
+    input.openPurpose === "codex-official-readonly-work" ||
+    previous?.readOnlyWorkVerified;
+  const write =
+    input.openPurpose === "codex-official-work" ||
+    previous?.workspaceWriteVerified;
+  if (
+    (input.openPurpose === "codex-official-check" && !access?.receipt) ||
+    (previous?.conversationAccess && !access)
+  )
+    throw new Error(ZERO_SEND_STRINGS.openFailed);
+  if (
+    work === "invalid" ||
+    (read && work !== "read") ||
+    (write && work !== "write") ||
+    (work && !input.nativeSessionId && !read && !write)
+  )
+    throw new Error(
+      read
+        ? ZERO_SEND_STRINGS.openReadOnlyWorkFailed
+        : ZERO_SEND_STRINGS.openWorkFailed,
+    );
+  return access;
+}
 
 /** Shared projection for an acknowledged open or official copied-session load.
  * History is still delivered through its own checked channel, never cloned. */
@@ -90,6 +137,7 @@ export function applyOpeningResult(
   state.nativeSessionId = result.nativeSessionId;
   state.service = result.service ?? undefined;
   state.serviceContext = result.serviceContext ?? undefined;
+  state.serviceBinding = result.serviceBinding;
   state.serviceModelValue = result.serviceModelValue;
   state.connectionId = result.connectionId;
   state.sessionOperations = sessionOperations(result.sessionOperations);
@@ -101,14 +149,14 @@ export function applyOpeningResult(
   state.draftGroup = draftGroup(input);
   state.resumed = result.resumed;
   state.conversationAccess = readConversationAccess(result.conversationAccess);
-  state.workspaceWriteVerified =
-    result.workspaceWriteVerified === true &&
-    !result.conversationAccess &&
-    !result.service
-      ? true
-      : undefined;
+  const work = officialWork(result);
+  state.workspaceWriteVerified = work === "write" ? true : undefined;
+  state.readOnlyWorkVerified = work === "read" ? true : undefined;
   state.identity =
-    result.resumed || state.conversationAccess || state.workspaceWriteVerified
+    result.resumed ||
+    state.conversationAccess ||
+    state.workspaceWriteVerified ||
+    state.readOnlyWorkVerified
       ? "established"
       : "draft";
   state.title = savedTitle?.trim() ? savedTitle : (previousTitle ?? null);

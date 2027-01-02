@@ -62,7 +62,25 @@ pub(crate) fn script_argument<'a>(
     Ok(plain)
 }
 
-pub(super) fn launch(node: PathBuf, entry: PathBuf) -> Result<NpmLaunch, String> {
+/// Used by launchers that must own the socket in the selected image.
+/// A native header is a necessary condition, not proof of the live process.
+pub(crate) fn is_native_program(program: &Path) -> bool {
+    if !program.is_absolute() {
+        return false;
+    }
+    #[cfg(windows)]
+    if !program
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+    {
+        return false;
+    }
+    program.canonicalize().is_ok_and(|path| {
+        crate::process_platform::executable(&path) && matches!(inspect(&path), Ok((_, true)))
+    })
+}
+
+fn inspect(entry: &Path) -> Result<(File, bool), String> {
     // Check before opening so a directory, socket or FIFO is never read as a bin.
     if !entry.symlink_metadata().map_err(|_| INVALID)?.is_file() {
         return Err(INVALID.into());
@@ -73,7 +91,7 @@ pub(super) fn launch(node: PathBuf, entry: PathBuf) -> Result<NpmLaunch, String>
     options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
     #[cfg(windows)]
     options.custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT);
-    let file = options.open(&entry).map_err(|_| INVALID)?;
+    let file = options.open(entry).map_err(|_| INVALID)?;
     let metadata = file.metadata().map_err(|_| INVALID)?;
     if !metadata.is_file() {
         return Err(INVALID.into());
@@ -90,6 +108,13 @@ pub(super) fn launch(node: PathBuf, entry: PathBuf) -> Result<NpmLaunch, String>
     } else {
         is_mach_executable(&file, metadata.len())?
     };
+    Ok((file, native))
+}
+
+pub(super) fn launch(node: PathBuf, entry: PathBuf) -> Result<NpmLaunch, String> {
+    let (file, native) = inspect(&entry)?;
+    #[cfg(unix)]
+    drop(file);
     if native {
         if !crate::process_platform::executable(&entry) {
             return Err("程序入口没有执行权限，请重新安装".into());

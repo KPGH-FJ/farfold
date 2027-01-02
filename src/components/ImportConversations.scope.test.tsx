@@ -128,7 +128,7 @@ const retired: AgentCardModel = {
 };
 const retiredHistory: IndexRow = {
   id: "existing-retired-history",
-  nativeSessionId: "original-retired-history",
+  nativeSessionId: "old-native",
   agentId: retired.id,
   cwd: "/original-retired",
   title: "Already saved",
@@ -200,6 +200,7 @@ beforeEach(() => {
   h.preview.mockReset().mockImplementation(async (agentId, record) => ({
     agentId,
     cwd: record.cwd,
+    requestedCwd: record.cwd,
     nativeSessionId: record.nativeSessionId,
     purpose: "importPreview",
     previewToken: `preview-${record.nativeSessionId}`,
@@ -789,6 +790,7 @@ it("releases a late preview before showing a newly requested Agent", async () =>
   finish({
     agentId: "a",
     cwd: row.cwd,
+    requestedCwd: row.cwd,
     nativeSessionId: row.nativeSessionId,
     previewToken: "late-preview",
     replayComplete: true,

@@ -1,15 +1,7 @@
 import { readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
 import { AGENT_BRANDS, agentBrand } from "./agent_brands";
-
-const included = readFileSync(
-  "src-tauri/src/acp_client/first_release.rs",
-  "utf8",
-)
-  .split("const INCLUDED: &[&str] = &[")[1]
-  .split("];")[0]
-  .match(/"[a-z0-9-]+"/g)!
-  .map((id) => JSON.parse(id) as string);
+import { ids as included } from "./first_release.test-support";
 
 describe("reviewed Agent branding", () => {
   it("covers the current directory and preserves branding for historical conversations", () => {

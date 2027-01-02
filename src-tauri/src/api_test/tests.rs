@@ -2,11 +2,14 @@ use super::*;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 
+mod denial;
+
 fn configuration(api: &str) -> ApiConfiguration {
     ApiConfiguration {
         endpoint: "https://example.test/v1".into(),
         api_type: api.into(),
         secret: "test-secret".into(),
+        saved: None,
     }
 }
 
@@ -150,7 +153,9 @@ async fn local_diagnostic(
     let mut config = configuration(api);
     // Only this test bypasses public HTTPS validation to exercise actual HTTP handling.
     config.endpoint = format!("http://{addr}");
-    let result = perform(config, model).await;
+    let dir = tempfile::tempdir().unwrap();
+    let store = MetaStore::open(&dir.path().join("diagnostic.db")).unwrap();
+    let result = perform(&store, config, model).await;
     worker.join().unwrap();
     result
 }
@@ -330,4 +335,155 @@ async fn cancelled_keychain_worker_keeps_its_slot_until_it_really_finishes() {
     release.send(()).unwrap();
     done.await.unwrap();
     assert!(Job::start(&id).is_ok());
+}
+
+#[test]
+fn explicit_model_tests_respect_hard_limits_and_do_not_resume_after_a_vault_wait() {
+    use crate::compute::{policy::Rule, resources::tests::Fixture};
+    let f = Fixture::new();
+    let saved = ApiSource::Saved {
+        id: "X".into(),
+        revision: "v1".into(),
+    };
+    let draft: ApiSource = serde_json::from_value(json!({
+        "kind": "draft", "input": {
+            "label":"draft", "provider":"Example", "endpoint":"https://service.fixture.test/v1",
+            "apiType":"responses"
+        }
+    }))
+    .unwrap();
+    let usable = |source| {
+        model_test_configuration(&f.store, source, "same-model", || {
+            Ok(configuration("responses"))
+        })
+        .is_ok()
+    };
+    let blocked = |source| {
+        model_test_configuration(&f.store, source, "same-model", || panic!("no key read")).is_err()
+    };
+    assert!(usable(&saved) && usable(&draft));
+    for (paid, external) in [(Rule::Deny, Rule::Allow), (Rule::Allow, Rule::Deny)] {
+        f.global(paid, external);
+        assert!(blocked(&saved) && blocked(&draft));
+    }
+    f.global(Rule::Allow, Rule::Allow);
+    f.pause("X", true);
+    assert!(blocked(&saved) && usable(&draft));
+    f.pause("X", false);
+    assert!(
+        model_test_configuration(&f.store, &saved, "same-model", || {
+            f.global(Rule::Deny, Rule::Allow);
+            f.global(Rule::Allow, Rule::Allow);
+            Ok(configuration("responses"))
+        })
+        .is_err()
+    );
+    assert!(
+        model_test_configuration(&f.store, &saved, "same-model", || {
+            f.pause("X", true);
+            f.pause("X", false);
+            Ok(configuration("responses"))
+        })
+        .is_err()
+    );
+    assert!(
+        model_test_configuration(&f.store, &saved, "same-model", || {
+            f.pause("Y", true);
+            Ok(configuration("responses"))
+        })
+        .is_ok()
+    );
+}
+
+#[test]
+fn diagnostics_cannot_skip_a_known_service_budget_even_when_it_arrives_during_a_vault_read() {
+    use crate::compute::{
+        quota::Limit,
+        resources::{observe, tests::Fixture},
+    };
+    let f = Fixture::new();
+    let saved = |id: &str| ApiSource::Saved {
+        id: id.into(),
+        revision: f.get("opencode", id).service_revision,
+    };
+    let x = saved("X");
+    let y = saved("Y");
+    let mut fact = f.fact("opencode", "X");
+    let time = fact.observed_at_ms;
+    fact.windows.push(Limit {
+        pool: "one".into(),
+        window: "budget".into(),
+        unit: "cents".into(),
+        revision: 1,
+        observed_at_ms: time,
+        expires_at_ms: time + 30_000,
+        reset_at_ms: time + 60_000,
+        remaining: Some(100),
+        limit: None,
+        used: None,
+        reserve: 0,
+        bound: None,
+        enforced: true,
+        reconciled: true,
+    });
+    let delayed = model_test_configuration(&f.store, &x, "same-model", || {
+        observe(&f.store, fact).unwrap();
+        Ok(configuration("responses"))
+    });
+    assert!(delayed.is_err());
+    assert!(
+        model_test_configuration(&f.store, &x, "same-model", || panic!("no key read")).is_err()
+    );
+    assert!(
+        model_test_configuration(&f.store, &y, "same-model", || Ok(configuration(
+            "chat-completions"
+        )))
+        .is_ok()
+    );
+    assert!(model_test_configuration(&f.store, &x, "new-model", || panic!("no key read")).is_err());
+    let draft: ApiSource = serde_json::from_value(json!({
+        "kind":"draft","input":{"id":"X","provider":"Synthetic","label":"Editing",
+        "apiType":"responses","endpoint":"https://service.fixture.test/v1"}
+    }))
+    .unwrap();
+    assert!(
+        model_test_configuration(&f.store, &draft, "same-model", || panic!("no key read")).is_err()
+    );
+}
+
+#[test]
+fn explicit_tests_never_delegate_model_selection_or_add_an_online_operation() {
+    let client = client().unwrap();
+    for api in ["chat-completions", "messages", "responses"] {
+        let mut config = configuration(api);
+        let alias = "openrouter/auto";
+        assert!(request(&client, &config, Some(alias)).is_ok());
+        config.endpoint = "https://openrouter.ai/api/v1/".into();
+        for name in [
+            alias,
+            "@preset/other",
+            "vendor/model:online",
+            "vendor/model:free:online",
+        ] {
+            assert!(request(&client, &config, Some(name)).is_err(), "{name}");
+        }
+        assert!(request(&client, &config, None).is_ok());
+        assert!(request(&client, &config, Some("vendor/model")).is_ok());
+    }
+}
+
+#[test]
+fn adding_a_model_cannot_turn_a_known_key_limit_into_a_test_request() {
+    crate::compute::source::tests::budgets::check_added_model(|store, path| {
+        let saved = ApiSource::Saved {
+            id: path.service_id.clone(),
+            revision: path.service_revision.clone(),
+        };
+        assert!(
+            model_test_configuration(store, &saved, &path.model, || panic!(
+                "must not read the key"
+            ))
+            .is_err()
+        );
+    });
 }

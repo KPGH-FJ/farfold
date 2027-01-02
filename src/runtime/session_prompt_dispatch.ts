@@ -1,3 +1,4 @@
+import { automaticFirstSend, dispatchInput } from "./intent_input";
 import { invoke } from "@tauri-apps/api/core";
 import { beginSuccessDesktopNotification } from "./desktop_notifications";
 import { acceptedSessionIndex } from "./accepted_session_index";
@@ -16,6 +17,8 @@ import {
 import {
   canContinueQueue,
   canDrain,
+  limitBlockedInputs,
+  parkBackgroundWork,
   pauseQueue,
   removeQueued,
   type PromptAdmission,
@@ -50,11 +53,29 @@ export interface PromptHooks {
   routeCurrent(s: ThreadState): boolean;
   pendingRouteChange(s: ThreadState): Promise<void> | undefined;
   retireDraft(s: ThreadState): void;
+  discardDraft(s: ThreadState, connectionId: string): void;
   refreshIndex(): Promise<unknown>;
   finishArchive(s: ThreadState): void;
   drain(key: string): Promise<SendAdmission>;
   ownsContinuation?(): boolean;
 }
+
+// A retained editor owns the cancelled input. Wait for its save and the
+// queue update before retiring only the empty draft for the same connection.
+async function discardWithdrawnDraft(
+  s: ThreadState,
+  connectionId: string,
+  hooks: PromptHooks,
+) {
+  await draftPersistence.flush();
+  if (
+    hooks.thread(s.key) === s &&
+    s.connectionId === connectionId &&
+    s.queuePaused === "stopped"
+  )
+    hooks.discardDraft(s, connectionId);
+}
+
 export async function drainPrompt(
   key: string,
   hooks: PromptHooks,
@@ -81,6 +102,7 @@ export async function drainPrompt(
     return { status: "queued" };
   }
   const blocks = s.queued[0];
+  limitBlockedInputs.delete(blocks);
   const stopped = captureSubmissionStop(s);
   const finishPreparation = hooks.stop.prepare(s);
   const submission = {
@@ -93,10 +115,12 @@ export async function drainPrompt(
   s.submitting = true;
   s.running = false;
   const firstPrompt = s.identity === "draft";
+  // The one-use preparation expires before an unknown result's late stop.
+  const automatic = firstPrompt && automaticFirstSend(blocks);
   const needsTitle =
     !s.title &&
     (firstPrompt ||
-      (s.workspaceWriteVerified === true &&
+      ((s.workspaceWriteVerified === true || s.readOnlyWorkVerified === true) &&
         !s.items.some((entry) => entry.kind === "user")));
   sealStreams(s);
   const text = promptText(blocks);
@@ -160,13 +184,20 @@ export async function drainPrompt(
     s.stopping = false;
     s.stopUnconfirmed = false;
     s.items = s.items.filter((entry) => entry !== item);
+    if (!automatic && result.reason === "compute_limits") {
+      limitBlockedInputs.add(blocks);
+      return;
+    }
     const notice = promptRejectionItem(result, nextItemId);
-    if (notice) {
+    // The unbound editor already reports a definite rejection. Do not
+    // make an otherwise empty temporary conversation non-discardable.
+    if (notice && (returnedToEditor || !automatic)) {
       if (returnedToEditor) notice.message = PROMPT_ADMISSION.cancelledToEditor;
       s.items.push(notice);
     }
   };
   let admitted = false;
+  let restored = false;
   const admit = () => {
     if (admitted) return;
     admitted = true;
@@ -237,6 +268,7 @@ export async function drainPrompt(
       if (!hooks.pendingRouteChange(s)) break;
     }
     const content = wirePromptBlocks(blocks);
+    const input = dispatchInput(blocks);
     const settleEditor = firstPrompt
       ? captureFirstPromptDelivery(s, submission)
       : undefined;
@@ -258,6 +290,37 @@ export async function drainPrompt(
           settleEditor?.();
         }
       },
+      () => {
+        if (
+          restored ||
+          submission.deliveryConfirmed ||
+          !submission.connectionId ||
+          submission.connectionId !== s.connectionId ||
+          s.connectionLost ||
+          hooks.thread(key) !== s ||
+          hooks.owners.get(s) !== owner ||
+          (s.promptSubmission && s.promptSubmission !== submission) ||
+          (s.uncertainPrompt && s.uncertainPrompt !== blocks)
+        )
+          return false;
+        // The local handoff succeeded, but the source refused this input
+        // before starting. Keep it once at the head, even when the final
+        // admission reply comes later or was lost. Never replace the editor.
+        restored = true;
+        const awaiting = s.promptSubmission === submission;
+        s.items = s.items.filter((entry) => entry !== item);
+        s.roundItemBase = s.items.length;
+        admit();
+        if (awaiting) s.promptSubmission = undefined;
+        if (!s.queued.includes(blocks)) s.queued.unshift(blocks);
+        s.running = false;
+        s.stopping = false;
+        s.stopUnconfirmed = false;
+        s.connectionOutcomeUnknown =
+          owner.unconfirmedToolExit || unconfirmedCompactionOutcome(s);
+        if (!awaiting) settleEditor?.();
+        return true;
+      },
     );
     hooks.owners.set(s, owner);
     submission.dispatched = true;
@@ -268,6 +331,7 @@ export async function drainPrompt(
       cwd: s.cwd,
       sessionId: s.nativeSessionId,
       content,
+      ...input,
       connectionId: s.connectionId ?? null,
       expectedCurrent: s.configCheck?.current ?? null,
       promptToken: owner.token,
@@ -277,6 +341,7 @@ export async function drainPrompt(
       reported.status === "unknown" && owner.hasCurrentWaitingCancellation()
         ? { status: "rejected", reason: "send_wait_cancelled" }
         : reported;
+    if (restored) return { status: "accepted" };
     if (hooks.thread(key) !== s) return result;
     if (result.status === "accepted") delete item.deliveryPending;
     if (
@@ -315,23 +380,35 @@ export async function drainPrompt(
           const otherWorkUnknown =
             owner.unconfirmedToolExit || unconfirmedCompactionOutcome(s);
           if (editor && otherWorkUnknown) return;
+          const detached = automatic && editor?.retained();
           withdrawPendingDisplay(
             {
               status: "rejected",
               reason: "send_wait_cancelled",
             },
-            !!editor,
+            !!editor && !detached,
           );
           s.uncertainPrompt = null;
           s.connectionOutcomeUnknown = otherWorkUnknown;
           if (s.queuePaused === "uncertain" && !otherWorkUnknown)
             pauseQueue(s, "stopped");
           editor?.restore();
+          if (detached)
+            void discardWithdrawnDraft(s, submission.connectionId, hooks).catch(
+              () => undefined,
+            );
         };
       } else {
         // Rejected admission proves this prompt never began; no completion
         // can arrive to settle a stop requested while its reply was pending.
         withdrawPendingDisplay(result);
+        if (result.reason === "background_unconfirmed") {
+          // The admission reply can arrive before (or without) the older
+          // launch hint. This request is still queued and was never offered.
+          if (s.connectionId === submission.connectionId) parkBackgroundWork(s);
+          else if (!s.queuePaused) pauseQueue(s, "unavailable");
+          return reject(result.reason);
+        }
         if (
           result.reason === "service_unavailable" &&
           s.connectionId === submission.connectionId &&
@@ -382,6 +459,8 @@ export async function drainPrompt(
             result.reason === "send_wait_limit" ||
             result.reason === "send_wait_payload" ||
             result.reason === "send_wait_timeout" ||
+            result.reason === "compute_review" ||
+            result.reason === "compute_limits" ||
             result.reason === "unavailable" ||
             attachmentRejectionNotice(result.reason) !== null,
         );
@@ -391,6 +470,7 @@ export async function drainPrompt(
   } catch (error) {
     if (hooks.thread(key) !== s) return { status: "unknown" };
     if (!submission.dispatched && !canPrepare()) return rejectPreparation();
+    if (restored) return { status: "accepted" };
     if (submission.dispatched && submission.deliveryConfirmed) {
       admit();
       return { status: "accepted" };

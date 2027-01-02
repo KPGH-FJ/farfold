@@ -17,6 +17,8 @@ export interface Credential {
   revision: string;
   /** Address/format identity from the backend; absent for non-service keys. */
   fingerprint?: string;
+  /** Legacy records have no service revision to compare after a key change. */
+  rotated?: boolean;
   complete: boolean;
   deleting: boolean;
   grants: CredentialGrant[];
@@ -125,10 +127,26 @@ export interface ApiResult {
   responseText?: string;
   latencyMs?: number;
 }
+export const computeChangeEvent = "compute-resources-changed";
+
+async function diagnostic(command: "api_models" | "api_test", input: ApiInput) {
+  const { source } = input;
+  const saved =
+    source.kind === "saved" || (!!source.input.id && !source.input.key.trim());
+  const result = await invoke<ApiResult>(command, { input });
+  // The backend alone interprets a refusal and may have paused this service.
+  // Refresh the local permission snapshot, never the edited credentials.
+  if (
+    saved &&
+    result.status === "failed" &&
+    result.requestId === input.requestId
+  )
+    window.dispatchEvent(new Event(computeChangeEvent));
+  return result;
+}
 export const fetchApiModels = (input: ApiInput) =>
-  invoke<ApiResult>("api_models", { input });
-export const testApi = (input: ApiInput) =>
-  invoke<ApiResult>("api_test", { input });
+  diagnostic("api_models", input);
+export const testApi = (input: ApiInput) => diagnostic("api_test", input);
 export const cancelApiRequest = (requestId: string) =>
   invoke<boolean>("api_test_cancel", { requestId });
 

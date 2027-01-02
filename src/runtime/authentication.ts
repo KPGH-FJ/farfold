@@ -35,7 +35,7 @@ export function pendingProgramAuthenticationChange(
     ? Promise.all(changes).then(() => pendingProgramAuthenticationChange(agent))
     : undefined;
 }
-/** Explicit account/configuration actions invalidate prior model verification. */
+/** Revoke evidence from a previous account, including model and history reads. */
 export function invalidateAuthentication(agentId: string) {
   for (const listener of accountListeners) listener(agentId);
 }
@@ -156,7 +156,9 @@ export function currentAuthenticationRequired(
 
 const activities = new Map<string, AuthActivity>();
 /** Include account actions even when their settings view is no longer mounted. */
-export function hasActiveAuthentication() {
+export function hasActiveAuthentication(agentId?: string) {
+  if (agentId !== undefined)
+    return authActive(activities.get(agentId)?.getSnapshot() ?? null);
   return [...activities.values()].some((activity) =>
     authActive(activity.getSnapshot()),
   );

@@ -1,6 +1,6 @@
 # 智能路由与资源调度
 
-[内测 G4](../../PRODUCT.md#当前内测交付条件)要求用户一次发送就能把新工作交给获准的 Agent、模型和资源。沿用[资源、额度与分发规格](compute-resources.md)、[同一条执行链](../architecture.md#算力与路由的接入边界)和[工作台交互](infra-journeys.md#ac-workbench-01)。**这是目标设计。产品开发暂停，自动派发尚未实测。** 先核[当前状态](../status.md#new-33)与[授权边界](../../AGENTS.md#当前有效的授权与限制)。
+[内测 G4](../../PRODUCT.md#当前内测交付条件)要求用户一次发送就能把新工作交给获准的 Agent、模型和资源。沿用[资源、额度与分发规格](compute-resources.md)、[同一条执行链](../architecture.md#算力与路由的接入边界)和[工作台交互](infra-journeys.md#ac-workbench-01)。**这是目标设计。自动派发尚未实测。** 先核[当前状态](../status.md#new-33)与[授权边界](../../AGENTS.md#当前有效的授权与限制)。
 
 ## AC-ROUTE-01
 

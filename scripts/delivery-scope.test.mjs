@@ -640,6 +640,8 @@ describe("Windows engineering producer requirements", () => {
 });
 
 describe("local pre-push scope", () => {
+  // One fixture builds 20 commits and runs the real CLI 18 times. Bound the
+  // whole integration case separately from individual Vitest unit tests.
   it("compares a common documentation sync and its full PR without skipping conflict resolution or delivery", () => {
     const root = mkdtempSync(join(tmpdir(), "farfold-scope-"));
     const env = { ...process.env };
@@ -788,7 +790,7 @@ describe("local pre-push scope", () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
-  });
+  }, 30_000);
 });
 
 describe("independent workflow coverage", () => {

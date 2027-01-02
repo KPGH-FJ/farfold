@@ -9,6 +9,8 @@ pub struct SessionOpenResult {
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub workspace_write_verified: bool,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub read_only_work_verified: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub history_empty_confirmed: bool,
     pub identity_read: Option<crate::acp_client::identity_read::Capability>,
     pub session_tool_inventory: Option<crate::acp_client::session_tools::Capability>,
@@ -41,6 +43,8 @@ pub struct SessionOpenResult {
     pub warnings: Vec<String>,
     pub service: Option<crate::credentials::ServiceIdentity>,
     pub service_context: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub service_binding: Option<crate::acp_client::compute_dispatch::DisplayBinding>,
     /// The concrete wire model option for the connection's selected service.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub service_model_value: Option<String>,

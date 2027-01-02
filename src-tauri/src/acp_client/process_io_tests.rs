@@ -17,16 +17,6 @@ fn records(path: &Path) -> Vec<Value> {
         .collect()
 }
 
-async fn wait_marker(marker: &Path) {
-    tokio::time::timeout(Duration::from_secs(3), async {
-        while !marker.exists() {
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
-    })
-    .await
-    .expect("controlled peer ready");
-}
-
 async fn final_io(logs: &Path) -> Value {
     tokio::time::timeout(Duration::from_secs(3), async {
         loop {
@@ -156,20 +146,34 @@ async fn witness(source: &str, closed_input: bool) -> (tempfile::TempDir, Value,
         diagnostics: diagnostics.clone(),
     };
     let request_diagnostics = diagnostics.clone();
-    let result = tokio::time::timeout(
-        Duration::from_millis(500),
-        ingress.observe(Client.builder().name("fixture").connect_with(
-            transport,
-            move |cx: ConnectionTo<Agent>| async move {
-                wait_marker(&marker).await;
-                request_diagnostics.phase(Phase::Initialize);
-                let message = UntypedMessage::new("initialize", json!({"protocolVersion":1}))?;
-                let _: Value = cx.send_request(message).block_task().await?;
-                Ok(())
-            },
-        )),
-    )
-    .await;
+    // The peer must close stdin or emit its partial line before the write
+    // observation starts. Interpreter startup is not part of that window.
+    let (begin, ready) = tokio::sync::oneshot::channel();
+    let exchange = ingress.observe(Client.builder().name("fixture").connect_with(
+        transport,
+        move |cx: ConnectionTo<Agent>| async move {
+            while !marker.exists() {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            request_diagnostics.phase(Phase::Initialize);
+            let message = UntypedMessage::new("initialize", json!({"protocolVersion":1}))?;
+            begin.send(tokio::time::Instant::now()).unwrap();
+            let _: Value = cx.send_request(message).block_task().await?;
+            Ok(())
+        },
+    ));
+    let deadline = async {
+        let start = tokio::time::timeout(Duration::from_secs(3), ready)
+            .await
+            .expect("controlled peer ready")
+            .expect("controlled peer disconnected before initialize");
+        tokio::time::sleep_until(start + Duration::from_millis(500)).await;
+    };
+    let result = tokio::select! {
+        biased;
+        result = exchange => Ok(result),
+        () = deadline => Err(()),
+    };
     if closed_input {
         assert!(
             matches!(result, Ok(Err(_))),

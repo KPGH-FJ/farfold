@@ -42,10 +42,13 @@ pub(crate) use windows::{
     EntryMetadata, FullSecurityFailure, FullSecurityObservation, MetadataFailure, MetadataKind,
     PinnedPath, RetiredBackup, WorktreeCheckout, WorktreeMove, WorktreePointer, directory_entries,
     ea_observation, full_security_observation, integrity_observation, metadata_child,
-    metadata_file, replace_worktree_pointers, security_observation, streams_observation,
+    metadata_file, private_metadata, private_owner, protected_program, replace_worktree_pointers,
+    security_observation, streams_observation,
 };
 #[cfg(windows)]
-pub(crate) use windows::{TemporaryExport, absolute, open_directory, open_relative, stamp};
+pub(crate) use windows::{
+    TemporaryExport, absolute, allocated_bytes, open_directory, open_relative, stamp,
+};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Identity {

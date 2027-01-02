@@ -9,16 +9,107 @@ use tauri::{AppHandle, Webview};
 
 #[cfg(target_os = "macos")]
 pub(in crate::acp_client) mod offline;
+#[cfg(windows)]
+#[path = "offline_windows.rs"]
+pub(in crate::acp_client) mod offline;
+#[cfg(windows)]
+pub(crate) use offline::helper_if_requested;
 #[cfg(any(target_os = "macos", test))]
 mod wire;
 
-#[cfg(any(target_os = "macos", test))]
 pub(in crate::acp_client) fn quote(path: &std::path::Path) -> Result<String> {
     let text = path
         .to_str()
         .filter(|text| !text.chars().any(char::is_control))
         .ok_or(Code::InvalidExecutablePath)?;
     serde_json::to_string(text).map_err(|_| Code::InvalidExecutablePath.into())
+}
+
+// Do not pass a second provider, proxy, CA override or Node preload through a
+// case variant. Keep system and user environment including HOME unchanged.
+pub(in crate::acp_client) fn permitted_variable(key: &std::ffi::OsStr) -> bool {
+    let Some(key) = key.to_str() else {
+        return false;
+    };
+    let upper = key.to_ascii_uppercase();
+    ![
+        "CODEX_",
+        "OPENAI_",
+        "CHATGPT_",
+        "NODE_",
+        "ELECTRON_",
+        "SSL_CERT_",
+        "CARGO_HTTP_",
+        "OTEL_",
+        "NPM_CONFIG_",
+        "GIT_CONFIG_",
+        "AWS_",
+        "AZURE_",
+        "ANTHROPIC_",
+        "GOOGLE_",
+    ]
+    .iter()
+    .any(|prefix| upper.starts_with(prefix))
+        && ![
+            "_PROXY",
+            "_API_KEY",
+            "_APIKEY",
+            "_SECRET",
+            "_TOKEN",
+            "_PASSWORD",
+        ]
+        .iter()
+        .any(|suffix| upper.ends_with(suffix))
+        && !matches!(
+            upper.as_str(),
+            "REQUESTS_CA_BUNDLE"
+                | "CURL_CA_BUNDLE"
+                | "SSH_AUTH_SOCK"
+                | "OPENSSL_CONF"
+                | "SSLKEYLOGFILE"
+                | "RUST_LOG"
+                | "RUST_LOG_STYLE"
+                | "RUST_BACKTRACE"
+                | "RUST_LIB_BACKTRACE"
+                | "NODE_OPTIONS"
+                | "NODE_PATH"
+                | "SSL_CERT_FILE"
+                | "RUSTLS_PLATFORM_VERIFIER"
+        )
+}
+
+/// No override means the program bundled with the registered adapter.
+/// A parent process must not silently replace the choice in Program Manager.
+fn registered_program(env: &[(String, String)]) -> Result<Option<&std::path::Path>> {
+    let mut entries = env
+        .iter()
+        .filter(|(name, _)| name.eq_ignore_ascii_case("CODEX_PATH"));
+    let Some((key, value)) = entries.next() else {
+        return Ok(None);
+    };
+    if entries.next().is_some()
+        || (!cfg!(windows) && key != "CODEX_PATH")
+        || value.trim().is_empty()
+    {
+        return Err(Code::EnvironmentUnavailable.into());
+    }
+    Ok(Some(std::path::Path::new(value)))
+}
+
+#[cfg(test)]
+#[test]
+fn a_program_selection_comes_only_from_one_registered_override() {
+    assert!(registered_program(&[]).unwrap().is_none());
+    let mut entries = vec![("CODEX_PATH".to_owned(), "chosen".to_owned())];
+    assert_eq!(
+        registered_program(&entries).unwrap(),
+        Some(std::path::Path::new("chosen"))
+    );
+    entries.push(("codex_path".into(), "other".into()));
+    assert!(registered_program(&entries).is_err());
+    entries[1].0 = "CODEX_PATH".into();
+    assert!(registered_program(&entries).is_err());
+    assert!(registered_program(&[("CODEX_PATH".into(), String::new())]).is_err());
 }
 
 const CHECK: &str = "app-server-readonly";

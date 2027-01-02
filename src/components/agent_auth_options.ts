@@ -5,7 +5,7 @@ import type {
 } from "../runtime/preparation";
 import { authMethodUnavailable } from "../runtime/auth_method";
 import { CONNECTION_STRINGS as R } from "../runtime/r5_auth_strings";
-import { PREPARATION_ACTION_STRINGS as P } from "../runtime/preparation_action_strings";
+import { preparationCopy } from "../runtime/preparation_action_strings";
 import type { ApiConfigurationState } from "../runtime/service_capability";
 import type { AgentConnectionPresentation } from "./agent_auth_types";
 import type { ConnectionOption } from "./AgentConnectionPicker";
@@ -164,13 +164,13 @@ export function authConnectionOptions({
     ...actions.map((action) => ({
       id: JSON.stringify(["action", action.id]),
       title:
-        action.purpose === "account_login"
-          ? P.accountLogin.title
-          : R.serviceTerminal,
+        action.purpose === "service_configuration"
+          ? R.serviceTerminal
+          : preparationCopy(action.purpose).title,
       description:
-        action.purpose === "account_login"
-          ? P.accountLogin.hint
-          : R.serviceTerminalHint,
+        action.purpose === "service_configuration"
+          ? R.serviceTerminalHint
+          : preparationCopy(action.purpose).hint,
       group:
         action.purpose === "service_configuration"
           ? R.groupConfiguration

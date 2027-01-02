@@ -8,12 +8,7 @@ use std::sync::{
 fn descriptor() -> Value {
     json!({"type":"mcp","server":{"type":"http","name":"OwnedBrowser","url":"http://127.0.0.1:0/mcp","headers":[]},"socket":"/owned/temporary.sock"})
 }
-async fn browser(
-    f: &Fixture,
-    c: &ManagedConnection,
-    id: &str,
-    check: Arc<dyn Fn(bool, &str) -> Result<(), ChangeError> + Send + Sync>,
-) -> Reply {
+async fn browser(f: &Fixture, c: &ManagedConnection, id: &str, check: BrowserCompletion) -> Reply {
     f.manager
         .change_start_with_browser(
             &f.store,

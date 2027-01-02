@@ -39,6 +39,32 @@ impl AcpManager {
             &super::manager::next_connection_id(),
             agent,
         );
+        // Tests injecting a configured peer must obtain the real current
+        // grant as well. The pump still verifies this against the ORIGINAL
+        // process, so rotating its key cannot turn the old peer into a new one.
+        let resource = if let Some(launch) = self
+            .session_connection(agent, cwd, session)?
+            .service
+            .as_ref()
+        {
+            let row = store.get_agent(agent)?.ok_or("missing fixture agent")?;
+            let service = crate::credentials::resource::current(&store, &launch.identity)?;
+            let selected = crate::credentials::ServiceSelection {
+                id: service.id,
+                model: launch.identity.model.clone(),
+                revision: Some(service.revision),
+            };
+            Some(Box::new(crate::compute::resources::authorize(
+                &store,
+                &row,
+                &selected,
+                cwd,
+                false,
+                &super::manager::next_connection_id(),
+            )?))
+        } else {
+            None
+        };
         self.admit_prompt(Input {
             agent,
             cwd,
@@ -46,6 +72,10 @@ impl AcpManager {
             blocks,
             store: &store,
             request: Request {
+                resource: resource.map(|permit| super::compute_dispatch::Authorized {
+                    permit,
+                    prepared: None,
+                }),
                 owner,
                 connection_id,
                 expected_current,
@@ -56,6 +86,8 @@ impl AcpManager {
         .await
     }
 }
+#[path = "active_prompt_background_tests.rs"]
+mod background;
 const TEXT_BYTES: usize = 64 * 1024;
 const MAX_EVENTS: usize = 128;
 #[cfg(windows)]
@@ -206,6 +238,11 @@ impl Suite {
             created_at: 0,
             updated_at: 0,
         };
+        self.open_row(row, fence).await
+    }
+
+    async fn open_row(&mut self, row: AgentRow, fence: PathBuf) -> Conversation {
+        let agent = row.id.as_str();
         if self.store.get_agent(agent).unwrap().is_none() {
             self.store.insert_agent(&row).unwrap();
         }
@@ -264,6 +301,7 @@ impl Suite {
         let (send, receive) = mpsc::unbounded_channel();
         (
             Request {
+                resource: None,
                 owner,
                 connection_id: c.connection.clone(),
                 expected_current: c.current.clone(),

@@ -88,40 +88,7 @@ fn merge_sdk_draft_config(config: &mut Vec<(String, Value)>, draft: Value) -> Re
 }
 
 #[cfg(test)]
-mod sdk_draft_config_tests {
-    use super::merge_sdk_draft_config;
-    use serde_json::json;
-
-    #[test]
-    fn draft_only_fills_config_ids_not_supplied_explicitly() {
-        let mut config = vec![("model".to_owned(), json!("provider/selected"))];
-        merge_sdk_draft_config(
-            &mut config,
-            json!({"model":"provider/draft","thought_level":"medium"}),
-        )
-        .unwrap();
-        assert_eq!(
-            config,
-            vec![
-                ("model".to_owned(), json!("provider/selected")),
-                ("thought_level".to_owned(), json!("medium")),
-            ]
-        );
-    }
-
-    #[test]
-    fn invalid_draft_options_do_not_modify_the_launch_config() {
-        let mut config = Vec::new();
-        for draft in [
-            json!({"model":"provider/selected","thought_level":["medium"]}),
-            json!({"model":"provider/selected","transport":"sdk"}),
-            json!({"model":"provider/selected\n"}),
-        ] {
-            assert!(merge_sdk_draft_config(&mut config, draft).is_err());
-            assert!(config.is_empty());
-        }
-    }
-}
+mod sdk_draft_config_tests;
 
 #[cfg(target_os = "macos")]
 pub(super) async fn prepare_official_history(
@@ -164,10 +131,21 @@ pub async fn session_open(
     process_ended_channel: Channel<ProcessEndedReceipt>,
     admission_channel: Channel<super::history_admission_commands::HistoryAdmissionPhase>,
     draft_wait_channel: Option<JavaScriptChannelId>,
+    prepared_intent: Option<String>,
 ) -> Result<SessionOpenResult, String> {
     // An empty native id means "create", never "load".
     let native_session_id = native_session_id.filter(|id| !id.is_empty());
     let resumed = native_session_id.is_some();
+    if prepared_intent.is_some()
+        && (resumed
+            || service.is_none()
+            || draft_wait_channel.is_none()
+            || config_options.is_some()
+            || draft_config_options.is_some()
+            || !matches!(open_purpose.as_deref(), None | Some("conversation")))
+    {
+        return Err("无法确认新稿设置，请检查后重试。".into());
+    }
     let intent = match open_purpose.as_deref() {
         Some("preparation") => SessionOpenIntent::Preparation,
         Some("service-reconnect") => SessionOpenIntent::ServiceReconnect,
@@ -234,14 +212,16 @@ pub async fn session_open(
         .map(|id| store.codex_app_server_owner_for(&agent_id, id, &cwd.to_string_lossy()))
         .transpose()?
         .flatten();
-    let explicit_work = open_purpose.as_deref() == Some(super::codex_work::PURPOSE);
-    let stored_work = previous.as_ref().is_some_and(|owner| owner.workspace_write);
-    let workspace_write = explicit_work || stored_work;
-    if workspace_write {
+    use crate::meta_store::codex_app_server::WorkScope;
+    let explicit_work = super::codex_work::requested_scope(open_purpose.as_deref());
+    let work = explicit_work.or_else(|| previous.as_ref()?.work_scope());
+    if let Some(scope) = work {
         if !crate::browser_workspace::caller_allowed(&webview)
             || service.is_some()
             || explicit_check
-            || (explicit_work && resumed)
+            || (explicit_work.is_some() && resumed)
+            || super::codex_daily::descriptor(&row, manager.data_directory(), &store)?
+                .is_none_or(|check| !check.permits(scope))
         {
             return Err("无法确认这段对话的账号来源".into());
         }
@@ -305,9 +285,8 @@ pub async fn session_open(
             return Ok(opened);
         }
     }
-    #[cfg(target_os = "macos")]
     if !resumed
-        && !workspace_write
+        && work.is_none()
         && service.is_none()
         && intent != SessionOpenIntent::Preparation
         && super::extension_inventory::launch::codex_registration(&row.id)
@@ -326,6 +305,20 @@ pub async fn session_open(
             .owner(&window, &open_token, &agent_id)
             .map_err(super::cold_history_open::error)?;
         let wait = manager.draft_waits.register(&open_token, owner)?;
+        if let Some(reference) = prepared_intent {
+            let selected = super::compute_dispatch::preparation::claim(
+                &manager,
+                &store,
+                &window,
+                &reference,
+                &row,
+                &cwd,
+                service.as_ref(),
+            )?;
+            wait.preparation
+                .set(selected)
+                .map_err(|_| "请重新打开草稿")?;
+        }
         channel
             .channel_on(webview)
             .send(DraftWaitReceipt {
@@ -364,7 +357,7 @@ pub async fn session_open(
                 if let Some(preparation) = &mut preparation {
                     preparation.ready();
                 }
-                if workspace_write {
+                if work.is_some() {
                     (None, Some(McpUnavailable::NotEnabledForConversation))
                 } else if intent == SessionOpenIntent::Regular
                     && super::recipes::public_sdk_package(&row).is_some()
@@ -409,11 +402,7 @@ pub async fn session_open(
                 history,
                 Some(open_token.clone()),
                 draft_wait.as_deref(),
-                if workspace_write {
-                    SessionOpenIntent::WorkspaceWrite
-                } else {
-                    intent
-                },
+                work.map(SessionOpenIntent::OfficialWork).unwrap_or(intent),
             )
             .await
     };
@@ -445,7 +434,7 @@ pub async fn session_open(
         ),
     );
     let connection = manager.session_connection(&agent_id, &cwd, &opened.session_id)?;
-    if workspace_write != connection.single_session_worker {
+    if work.is_some() != connection.single_session_worker {
         return Err("无法确认这段对话的账号来源".into());
     }
     {
@@ -496,6 +485,7 @@ pub async fn session_open(
     } else {
         None
     };
+    super::compute_dispatch::observe_settings(&store, &row.id, &connection, &opened.config_check);
     let source = connection.service;
     let cwd_string = cwd.to_string_lossy().into_owned();
     if resumed {
@@ -508,7 +498,8 @@ pub async fn session_open(
     }
     Ok(SessionOpenResult {
         conversation_access: None,
-        workspace_write_verified: workspace_write,
+        workspace_write_verified: work == Some(WorkScope::WorkspaceWrite),
+        read_only_work_verified: work == Some(WorkScope::ReadOnly),
         history_empty_confirmed: opened.history_empty_confirmed,
         identity_read,
         session_tool_inventory,
@@ -518,6 +509,11 @@ pub async fn session_open(
         service: source.as_ref().map(|s| s.identity.clone()),
         service_model_value: source.as_ref().map(|s| s.model_id.clone()),
         service_context: source.map(|s| s.revision),
+        service_binding: connection
+            .life
+            .resource
+            .get()
+            .map(|binding| binding.display()),
         native_session_id: opened.session_id,
         cwd: cwd_string,
         config_options: opened.config_options.unwrap_or(Value::Null),
@@ -600,6 +596,7 @@ fn prompt_failure_admission(error: &str) -> PromptAdmission {
         "FAILED: PROMPT_QUEUE_PAYLOAD" => "send_wait_payload",
         "FAILED: PROMPT_QUEUE_CANCELLED" => "send_wait_cancelled",
         "FAILED: PROMPT_QUEUE_TIMEOUT" => "send_wait_timeout",
+        "FAILED: PROMPT_BACKGROUND_UNCONFIRMED" => "background_unconfirmed",
         "FAILED: PROMPT_ATTACHMENT_UNAVAILABLE" => "attachment_unavailable",
         "FAILED: PROMPT_QUEUE_UNAVAILABLE" => "unavailable",
         "UNAVAILABLE" | "FAILED: SESSION_UNAVAILABLE" => "unavailable",
@@ -616,6 +613,8 @@ fn prompt_failure_admission(error: &str) -> PromptAdmission {
         "FAILED: PROMPT_IMAGE_DISABLED_BY_SETTINGS" => "image_disabled_by_settings",
         "FAILED: PROMPT_PERMISSION_SCOPE_UNVERIFIED" => "permission_scope_unverified",
         "FAILED: SERVICE_UNAVAILABLE" => "service_unavailable",
+        "FAILED: PROMPT_COMPUTE_REVIEW" => "compute_review",
+        "FAILED: PROMPT_COMPUTE_LIMITS" => "compute_limits",
         error if error.starts_with("FAILED: CONFIG_") => {
             if error.contains("RECORD_FAILED") {
                 "config_record_failed"
@@ -641,60 +640,7 @@ fn prompt_failure_admission(error: &str) -> PromptAdmission {
 }
 
 #[cfg(test)]
-#[test]
-fn permission_scope_rejection_is_definite_only_with_pre_dispatch_failure_prefix() {
-    let rejected = serde_json::to_value(prompt_failure_admission(
-        "FAILED: PROMPT_PERMISSION_SCOPE_UNVERIFIED",
-    ))
-    .unwrap();
-    assert_eq!(
-        rejected,
-        serde_json::json!({"status":"rejected","reason":"permission_scope_unverified"})
-    );
-    for unknown in [
-        "PROMPT_PERMISSION_SCOPE_UNVERIFIED",
-        "lost reply",
-        "timeout",
-    ] {
-        let unknown = serde_json::to_value(prompt_failure_admission(unknown)).unwrap();
-        assert_eq!(
-            unknown,
-            serde_json::json!({"status":"unknown","reason":"uncertain"})
-        );
-    }
-}
-
-#[cfg(test)]
-#[test]
-fn send_wait_timeout_serialization_requires_exact_unsent_native_code() {
-    assert_eq!(
-        serde_json::to_value(prompt_failure_admission("FAILED: PROMPT_QUEUE_TIMEOUT")).unwrap(),
-        serde_json::json!({"status":"rejected","reason":"send_wait_timeout"})
-    );
-    assert_eq!(
-        serde_json::to_value(prompt_failure_admission("FAILED: PROMPT_QUEUE_CANCELLED")).unwrap(),
-        serde_json::json!({"status":"rejected","reason":"send_wait_cancelled"})
-    );
-    assert_eq!(
-        serde_json::to_value(prompt_failure_admission(
-            "FAILED: PROMPT_ATTACHMENT_UNAVAILABLE"
-        ))
-        .unwrap(),
-        serde_json::json!({"status":"rejected","reason":"attachment_unavailable"})
-    );
-    for error in [
-        "PROMPT_ATTACHMENT_UNAVAILABLE",
-        "PROMPT_QUEUE_TIMEOUT",
-        "session prompt deadline elapsed",
-        "lost reply",
-        "cancel unconfirmed",
-    ] {
-        assert_eq!(
-            serde_json::to_value(prompt_failure_admission(error)).unwrap(),
-            serde_json::json!({"status":"unknown","reason":"uncertain"})
-        );
-    }
-}
+mod admission_tests;
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
@@ -705,6 +651,9 @@ pub async fn session_prompt(
     cwd: String,
     session_id: String,
     content: Value,
+    draft_input: Option<Value>,
+    manual_authorization: Option<String>,
+    prepared_intent: Option<String>,
     connection_id: Option<String>,
     expected_current: Value,
     prompt_token: String,
@@ -716,7 +665,7 @@ pub async fn session_prompt(
     if let Some(owner) =
         store.codex_app_server_owner_for(&agent_id, &session_id, &cwd.to_string_lossy())?
     {
-        if !owner.workspace_write {
+        if owner.work_scope().is_none() {
             return Err("这段对话目前只可核对连接，发送尚未开放".into());
         }
         let connection =
@@ -728,6 +677,35 @@ pub async fn session_prompt(
             return Err("无法确认这段对话的账号来源".into());
         }
     }
+    let manager = app.state::<AcpManager>();
+    let resource = match super::compute_dispatch::check(
+        &manager,
+        &store,
+        super::compute_dispatch::Submission {
+            agent: &agent_id,
+            cwd: &cwd,
+            session: &session_id,
+            current: &expected_current,
+            token: &prompt_token,
+            content: &content,
+            draft: draft_input,
+            authorization: manual_authorization.as_deref(),
+            reference: prepared_intent.as_deref(),
+            caller: prepared_intent.as_deref().and_then(|reference| {
+                super::compute_dispatch::preparation::owner(&manager, &window, reference).ok()
+            }),
+            connection: connection_id.as_deref(),
+        },
+    ) {
+        Ok(resource) => resource,
+        Err(error) => {
+            return Ok(prompt_failure_admission(match error.as_str() {
+                super::compute_dispatch::RECONNECT => "FAILED: SERVICE_UNAVAILABLE",
+                super::compute_dispatch::LIMITS => "FAILED: PROMPT_COMPUTE_LIMITS",
+                _ => "FAILED: PROMPT_COMPUTE_REVIEW",
+            }));
+        }
+    };
     let blocks: Vec<ContentBlock> = serde_json::from_value(content)
         .map_err(|error| format!("invalid prompt content: {error}"))?;
     if blocks.is_empty() {
@@ -740,7 +718,6 @@ pub async fn session_prompt(
         .run(move |s| Ok(lifemodel::context_blocks_for_prompt(s, &context_agent)))
         .await?;
     prompt.extend(blocks);
-    let manager = app.state::<AcpManager>();
     let owner = manager
         .prompt_admission
         .owner(&window, &prompt_token, &agent_id)
@@ -756,6 +733,7 @@ pub async fn session_prompt(
                     blocks: prompt,
                     store: &store,
                     request: super::active_prompt::Request {
+                        resource,
                         owner,
                         connection_id,
                         expected_current,
@@ -1052,7 +1030,7 @@ pub async fn session_close(
             &cwd.to_string_lossy(),
             &session_id,
         ))?
-        .is_some_and(|owner| !owner.workspace_write)
+        .is_some_and(|owner| owner.work_scope().is_none())
     {
         return Ok(());
     }

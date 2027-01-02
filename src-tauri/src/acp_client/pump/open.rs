@@ -31,15 +31,52 @@ impl Drop for OpeningRoute {
 }
 
 // Authority comes from the existing official connection, never a peer field.
-fn allows_stopped_history(
+fn allows_worker_history(
     pi_sdk: bool,
     copilot_sdk: bool,
+    official_work: bool,
     purpose: crate::acp_client::open_purpose::OpenPurpose,
     preview_token: Option<&str>,
 ) -> bool {
-    (pi_sdk || copilot_sdk)
+    (pi_sdk || copilot_sdk || official_work)
         && purpose == crate::acp_client::open_purpose::OpenPurpose::Conversation
         && preview_token.is_none()
+}
+
+// The load reply can win the select while replay notifications are queued.
+// Saved settings do not turn those history-only outcomes into live results.
+fn drain_load_tail(
+    purpose: crate::acp_client::open_purpose::OpenPurpose,
+    preview: Option<&str>,
+    recorded: Option<&Value>,
+    worker: bool,
+    source: crate::acp_client::live_status::ToolOutcomeSource,
+) -> bool {
+    use crate::acp_client::live_status::ToolOutcomeSource;
+    if purpose.preview_name().is_some() {
+        // Only an authorized read-only Cursor replay needs its pending
+        // command outcomes projected before the initial history snapshot.
+        return preview.is_some_and(|token| !token.is_empty())
+            && matches!(source, ToolOutcomeSource::CursorReplay);
+    }
+    preview.is_none()
+        && (recorded.is_none()
+            || worker
+            || matches!(
+                source,
+                ToolOutcomeSource::Devin | ToolOutcomeSource::CursorReplay
+            ))
+}
+
+fn worker_confirmed_empty(
+    official_work: bool,
+    original_load: bool,
+    session_id: &str,
+    response: &serde_json::Value,
+) -> bool {
+    official_work
+        && original_load
+        && response.get("_meta") == Some(&serde_json::json!({"farfoldVerifiedEmpty": session_id}))
 }
 
 /// Open a session inside the connection task: send `session/new` (or
@@ -75,6 +112,14 @@ pub(crate) async fn open_session_on_connection(
         mcp.is_some(),
     )?;
     if let Some(id) = &native_session_id {
+        // Loading a pre-guard MiniMax session can resume work on its own.
+        // Keep its local history intact. Never ask the agent to reopen it.
+        if !ops
+            .configuration_dialect
+            .accepts_history(recorded_config.as_ref())
+        {
+            return Err("无法确认旧对话中的后台工作已结束。记录已保留，请新建文字对话。".into());
+        }
         super::super::session_tool_recovery::require_ready(&config_store, id).await?;
         let map = sessions.lock().map_err(|_| "session map lock poisoned")?;
         if map.contains_key(id) {
@@ -142,12 +187,16 @@ pub(crate) async fn open_session_on_connection(
     let resumed = native_session_id.is_some();
     let mut received =
         load_notifications::Opening::new(native_session_id.as_deref(), &ops, pending);
-    if allows_stopped_history(pi_sdk, copilot_sdk, purpose, preview_token.as_deref())
-        && let Some(prefix) = received.as_mut()
-    {
-        // Both official workers use the existing Pi history notification.
-        // Limit its interpretation to this original load, never a live update.
-        prefix.pi_sdk_history = true;
+    let worker_history = allows_worker_history(
+        pi_sdk,
+        copilot_sdk,
+        ops.official_work,
+        purpose,
+        preview_token.as_deref(),
+    );
+    if worker_history && let Some(prefix) = received.as_mut() {
+        // Interpret a worker outcome only in its original load, never live.
+        prefix.worker_history = true;
     }
     let wire_cwd = ops.configuration_dialect.wire_cwd(cwd)?;
     let mut set_starting_title = false;
@@ -288,7 +337,12 @@ pub(crate) async fn open_session_on_connection(
         drop(mcp.take());
         browser_unavailable = Some(super::super::transient_mcp::McpUnavailable::PreparationFailed);
     }
-    let mut history_empty_confirmed = false;
+    let mut history_empty_confirmed = worker_confirmed_empty(
+        ops.official_work,
+        resumed && worker_history,
+        &session_id,
+        &response,
+    );
     if resumed
         && purpose == super::super::open_purpose::OpenPurpose::Conversation
         && ops.live_status_enabled
@@ -449,11 +503,12 @@ pub(crate) async fn open_session_on_connection(
     let dialect = ops.configuration_dialect;
     let mut configuration =
         super::super::session_config::SessionConfig::from_connection(&response, dialect);
+    configuration.bind_models(&config_store).await?;
     if resumed {
         configuration.mark_loaded();
     }
     let mut config_state = configuration.options();
-    config_store.validate_goose_provider(configuration.modern_options())?;
+    config_store.validate_provider(configuration.modern_options())?;
     if config_options
         .iter()
         .any(|(id, _)| config_store.protects_provider_option(id))
@@ -545,6 +600,13 @@ pub(crate) async fn open_session_on_connection(
         }
     }
 
+    if !resumed
+        && dialect == super::super::session_config::Dialect::OpenCodeService
+        && config_options.iter().any(|(name, _)| name == "model")
+        && !configuration.model_applied(config_store.expected_model.as_deref())
+    {
+        return Err("Agent 未确认所选模型，请检查后重试".into());
+    }
     if !resumed || config_store.is_goose_relay() {
         config_store.validate_model(config_state.as_ref().unwrap_or(&Value::Null))?;
     }
@@ -565,14 +627,13 @@ pub(crate) async fn open_session_on_connection(
     if let Some(received) = received.as_mut() {
         // The reply can arrive while the last history notifications are still
         // in the route inbox. Their projection belongs to this open only.
-        if purpose == super::super::open_purpose::OpenPurpose::Conversation
-            && (recorded_config.is_none()
-                || received.pi_sdk_history
-                || matches!(
-                    ops.tool_outcome_source,
-                    super::super::live_status::ToolOutcomeSource::Devin
-                ))
-        {
+        if drain_load_tail(
+            purpose,
+            preview_token.as_deref(),
+            recorded_config.as_ref(),
+            received.worker_history,
+            ops.tool_outcome_source,
+        ) {
             let presentation = super::super::live_status::Owner::loading(
                 &ops,
                 &session_id,
@@ -588,7 +649,7 @@ pub(crate) async fn open_session_on_connection(
                 (&ops, &presentation),
             );
         }
-        received.pi_sdk_history = false;
+        received.worker_history = false;
         let (models, invalid) = std::mem::take(&mut received.deferred).apply(&mut configuration);
         deferred_models.extend(models);
         config_state = configuration.options();
@@ -600,7 +661,7 @@ pub(crate) async fn open_session_on_connection(
             model_guard.change_unknown();
         }
     }
-    config_store.validate_goose_provider(configuration.modern_options())?;
+    config_store.validate_provider(configuration.modern_options())?;
     let prompt_snapshot = Arc::new(Mutex::new(model_guard.current_value()));
     let events = super::super::active_prompt::observed_sink(events, prompt_snapshot.clone());
     let (ready_tx, ready_rx) = oneshot::channel();
@@ -639,6 +700,7 @@ pub(crate) async fn open_session_on_connection(
                 connection_id: ops.connection_id.clone(),
                 purpose,
                 preview_token,
+                import_context: None,
                 // A loaded conversation can resolve to a persisted location
                 // different from cwd. The rules response has no location echo.
                 permission_rules_scope_verified: !resumed
@@ -753,28 +815,154 @@ async fn set_draft_title(
 
 #[cfg(test)]
 mod tests {
-    use super::allows_stopped_history;
+    use super::{allows_worker_history, worker_confirmed_empty};
+
+    #[tokio::test]
+    async fn saved_cursor_load_keeps_a_queued_command_when_the_reply_wins() {
+        use crate::acp_client::open_purpose::OpenPurpose;
+        queued_cursor_command(OpenPurpose::Conversation).await;
+    }
+
+    #[tokio::test]
+    async fn preview_cursor_load_keeps_a_queued_command_when_the_reply_wins() {
+        use crate::acp_client::open_purpose::OpenPurpose;
+        for purpose in [OpenPurpose::ImportPreview, OpenPurpose::SearchReadOnly] {
+            queued_cursor_command(purpose).await;
+        }
+    }
+
+    async fn queued_cursor_command(purpose: crate::acp_client::open_purpose::OpenPurpose) {
+        use super::*;
+        use crate::acp_client::{
+            live_status::{Owner, ToolOutcomeSource},
+            open_purpose::OpenPurpose,
+        };
+        use serde_json::json;
+
+        let id = "saved";
+        let recorded = json!({"model":"auto"});
+        let life = ConnectionLife::new();
+        life.ready().unwrap();
+        let forms: PendingElicitations = Default::default();
+        let ops = SessionOps {
+            configuration_dialect: Default::default(),
+            session_title_supported: false,
+            live_status_enabled: false,
+            official_work: false,
+            tool_outcome_source: ToolOutcomeSource::CursorReplay,
+            tool_media_enabled: false,
+            history_supplement_source: None,
+            session_tools: crate::acp_client::session_tools::Availability::unavailable(),
+            workspace_access: crate::acp_client::workspace_access::Availability::new(None),
+            async_task_protocol: Default::default(),
+            opening: None,
+            connection_id: "test-route".into(),
+            verify_identity: Arc::new(|_, _, _| Ok(None)),
+            elicitations: forms.clone(),
+            inquiries: crate::acp_client::elicitation::ConnectionElicitations::new(
+                forms,
+                life.clone(),
+                "test-route".into(),
+            ),
+            life: life.clone(),
+            prompt_escrow: Default::default(),
+        };
+        let pending = Default::default();
+        let operation = Operation::new();
+        let token = purpose.preview_name().map(|_| "test-preview");
+        let owner = Owner::loading(&ops, id, purpose, token, &operation);
+        let mut prefix = load_notifications::State::new(id, &ops);
+        let (sender, mut inbox) = life.routes.channel();
+        let command = json!({"sessionId":id,"update":{"sessionUpdate":"tool_call","toolCallId":"replay-0-1","kind":"execute","status":"completed","title":"Example"}});
+        sender
+            .send(Dispatch::Notification(
+                UntypedMessage::new("session/update", command.clone()).unwrap(),
+            ))
+            .unwrap();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let received = seen.clone();
+        let sink: SessionSink = Arc::new(move |event| received.lock().unwrap().push(event));
+        prefix
+            .while_loading(
+                id,
+                &mut inbox,
+                &sink,
+                &pending,
+                (&ops, &owner),
+                std::future::ready(()),
+            )
+            .await;
+        assert_eq!(inbox.queued_len(), 1);
+        if drain_load_tail(
+            purpose,
+            token,
+            Some(&recorded),
+            prefix.worker_history,
+            ops.tool_outcome_source,
+        ) {
+            prefix.drain(id, &mut inbox, &sink, &pending, (&ops, &owner));
+        }
+        assert_eq!(inbox.queued_len(), 0);
+        let events = seen.lock().unwrap();
+        assert_eq!(events[0], command);
+        assert_eq!(
+            events[1],
+            json!({"kind":"toolResultUnconfirmed","connectionId":ops.connection_id,"sessionId":id,"toolCallId":"replay-0-1"})
+        );
+        assert!(!drain_load_tail(
+            OpenPurpose::SearchReadOnly,
+            None,
+            Some(&recorded),
+            false,
+            ops.tool_outcome_source
+        ));
+        assert!(!drain_load_tail(
+            purpose,
+            token,
+            Some(&recorded),
+            false,
+            ToolOutcomeSource::Unavailable
+        ));
+    }
+
+    #[test]
+    fn worker_empty_requires_matching_original_load_and_official_owner() {
+        let matched = serde_json::json!({"_meta":{"farfoldVerifiedEmpty":"original"}});
+        assert!(worker_confirmed_empty(true, true, "original", &matched));
+        assert!(!worker_confirmed_empty(false, true, "original", &matched));
+        assert!(!worker_confirmed_empty(true, false, "original", &matched));
+        assert!(!worker_confirmed_empty(true, true, "other", &matched));
+        for reply in [
+            serde_json::json!({}),
+            serde_json::json!({"_meta":{"farfoldVerifiedEmpty":true}}),
+            serde_json::json!({"_meta":{"farfoldVerifiedEmpty":"original","messageCount":1}}),
+        ] {
+            assert!(!worker_confirmed_empty(true, true, "original", &reply));
+        }
+    }
 
     #[test]
     fn stopped_history_requires_the_original_sdk_conversation_prefix() {
         use crate::acp_client::open_purpose::OpenPurpose::*;
-        for (pi, copilot, allowed) in [
-            (true, false, true),
-            (false, true, true),
-            (false, false, false),
+        for (pi, copilot, work, allowed) in [
+            (true, false, false, true),
+            (false, true, false, true),
+            (false, false, true, true),
+            (false, false, false, false),
         ] {
             assert_eq!(
-                allows_stopped_history(pi, copilot, Conversation, None),
+                allows_worker_history(pi, copilot, work, Conversation, None),
                 allowed
             );
-            assert!(!allows_stopped_history(
+            assert!(!allows_worker_history(
                 pi,
                 copilot,
+                work,
                 Conversation,
                 Some("preview")
             ));
             for purpose in [ImportPreview, SearchReadOnly] {
-                assert!(!allows_stopped_history(pi, copilot, purpose, None));
+                assert!(!allows_worker_history(pi, copilot, work, purpose, None));
             }
         }
     }

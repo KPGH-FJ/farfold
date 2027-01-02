@@ -1,17 +1,34 @@
+#[cfg(target_os = "macos")]
+use super::configure_short_text_tls;
 use super::work_network::WorkNetwork;
-use super::{LaunchIdentity, Selection, configure_short_text_tls, selection};
+use super::{LaunchIdentity, Selection, selection};
 use crate::acp_client::extension_inventory::{Code, Result, launch::Directory};
-use crate::acp_client::official_preflight::offline::{self, quote};
-use crate::meta_store::AgentRow;
-use std::fs::{OpenOptions, Permissions};
+use crate::acp_client::official_preflight::{offline, quote};
+use crate::meta_store::{AgentRow, codex_app_server::WorkScope};
+use std::fs::OpenOptions;
+#[cfg(unix)]
+use std::fs::Permissions;
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+// The CLI reads .env during arg0 setup, before any protocol response.
+// Only proven absence is safe. Never open either file or follow a link.
+pub(super) fn clean_profile(profile: &Path) -> bool {
+    [".env", "environments.toml"].iter().all(|leaf| {
+        profile
+            .join(leaf)
+            .symlink_metadata()
+            .is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+    })
+}
+
 pub(in crate::acp_client) struct WorkLaunch {
     command: Option<Command>,
     identity: LaunchIdentity,
+    pub(in crate::acp_client) original: PathBuf,
     cwd: PathBuf,
     network: WorkNetwork,
     scratch: Option<tempfile::TempDir>,
@@ -28,9 +45,11 @@ impl WorkLaunch {
             .ok_or(Code::CwdUnavailable)?
             .path()
             .join(name);
-        OpenOptions::new()
+        let mut options = OpenOptions::new();
+        #[cfg(unix)]
+        options.mode(0o600);
+        options
             .write(true)
-            .mode(0o600)
             .create_new(true)
             .open(&path)
             .and_then(|mut file| file.write_all(bytes))
@@ -50,11 +69,18 @@ impl WorkLaunch {
         self.identity.current()
     }
 
-    pub(in crate::acp_client) fn enable_network(&self) -> Result<()> {
-        if !self.current() {
+    pub(in crate::acp_client) fn enable_network(&mut self) -> Result<()> {
+        #[cfg(windows)]
+        self.identity.profile.admit_children()?;
+        if !self.current() || !self.identity.profile.auth_file_present() {
             return Err(Code::ConfigurationChanged.into());
         }
-        self.network.enable()
+        self.network.enable()?;
+        if !self.current() || !self.identity.profile.auth_file_present() {
+            self.close_network();
+            return Err(Code::ConfigurationChanged.into());
+        }
+        Ok(())
     }
 
     pub(in crate::acp_client) fn close_network(&self) {
@@ -84,7 +110,12 @@ pub(in crate::acp_client) fn launch_work(
     cwd: &Path,
     model: &str,
     effort: &str,
+    scope: WorkScope,
 ) -> Result<WorkLaunch> {
+    #[cfg(windows)]
+    if scope != WorkScope::ReadOnly {
+        return Err(Code::PlatformUnsupported.into());
+    }
     let Selection {
         profile,
         program,
@@ -92,21 +123,28 @@ pub(in crate::acp_client) fn launch_work(
         environment,
     } = selection(row, app_data)?;
     if !profile.auth_file_present() {
-        return Err(Code::Unavailable.into());
+        return Err(if profile
+            .root
+            .join("auth.json")
+            .symlink_metadata()
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+        {
+            Code::PreferenceNotConfigured
+        } else {
+            Code::ConfigurationReadOnly
+        }
+        .into());
     }
     let cwd = cwd.canonicalize().map_err(|_| Code::CwdUnavailable)?;
+    #[cfg(windows)]
+    let cwd = offline::ordinary(&cwd)?;
     if cwd.starts_with(&profile.root) || cwd.starts_with(&original) {
         return Err(Code::CwdUnavailable.into());
     }
     if !disjoint(&cwd, app_data) || !disjoint(&cwd, &original) {
         return Err(Code::CwdUnavailable.into());
     }
-    if !profile
-        .root
-        .join("environments.toml")
-        .symlink_metadata()
-        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-    {
+    if !profile.current() {
         return Err(Code::ConfigurationChanged.into());
     }
     let workspace = Directory::open(cwd.to_str().ok_or(Code::CwdUnavailable)?)?;
@@ -116,15 +154,19 @@ pub(in crate::acp_client) fn launch_work(
     if tmp.starts_with(&profile.root) {
         return Err(Code::CwdUnavailable.into());
     }
-    let scratch = tempfile::Builder::new()
+    let mut builder = tempfile::Builder::new();
+    #[cfg(unix)]
+    builder.permissions(Permissions::from_mode(0o700));
+    let scratch = builder
         .prefix("farfold-codex-conversation-")
-        .permissions(Permissions::from_mode(0o700))
         .tempdir_in(tmp)
         .map_err(|_| Code::CwdUnavailable)?;
     let root = scratch.path();
     if !disjoint(&cwd, root) {
         return Err(Code::CwdUnavailable.into());
     }
+    #[cfg(windows)]
+    let pins = profile.check_workspace(&cwd, root)?;
     // The reviewed native client applies its workspace tools policy itself.
     let mut command = Command::new(program.path());
     command.current_dir(root).envs(&environment);
@@ -194,9 +236,12 @@ pub(in crate::acp_client) fn launch_work(
     ] {
         command.args(["-c", option]);
     }
-    configure_work_tools(&mut command, &cwd, &profile.root, &original)?;
+    configure_work_tools(&mut command, &cwd, &profile.root, &original, scope)?;
     let network = WorkNetwork::hold()?;
+    #[cfg(target_os = "macos")]
     configure_short_text_tls(&mut command)?;
+    #[cfg(windows)]
+    command.env("TEMP", root).env("TMP", root);
     let proxy = network.proxy_url();
     command.env("HTTPS_PROXY", &proxy).env("HTTP_PROXY", proxy);
     command.args([
@@ -210,14 +255,18 @@ pub(in crate::acp_client) fn launch_work(
         "features.code_mode_prewarm=false",
     ]);
     command.args(["app-server", "--listen", "stdio://"]);
+    #[cfg(target_os = "macos")]
     offline::prevent_inherited_connections(&mut command)?;
 
     let launch = WorkLaunch {
         command: Some(command),
+        original,
         identity: LaunchIdentity {
             profile,
             program,
             workspace,
+            #[cfg(windows)]
+            pins,
         },
         cwd,
         network,
@@ -234,21 +283,30 @@ fn configure_work_tools(
     cwd: &Path,
     profile: &Path,
     original: &Path,
+    scope: WorkScope,
 ) -> Result<()> {
     command.arg("-c").arg(format!(
         "projects={{{}={{trust_level=\"untrusted\"}}}}",
         quote(cwd)?
     ));
-    command.arg("-c").arg(format!(
-        concat!(
-            "permissions.farfold_work.filesystem={{\":minimal\"=\"read\",",
-            "\":workspace_roots\"={{\".\"=\"write\",\".git\"=\"read\",",
-            "\".agents\"=\"read\",\".codex\"=\"read\",\".aws\"=\"read\"}},",
-            "{}=\"deny\",{}=\"deny\"}}"
+    let (name, roots) = match scope {
+        WorkScope::WorkspaceWrite => (
+            "farfold_work",
+            r#""."="write",".git"="read",".agents"="read",".codex"="read",".aws"="read""#,
         ),
+        WorkScope::ReadOnly => ("farfold_readonly_work", r#""."="read""#),
+    };
+    command.arg("-c").arg(format!(
+        "permissions.{name}.filesystem={{\":minimal\"=\"read\",\":workspace_roots\"={{{roots}}},{}=\"deny\",{}=\"deny\"}}",
         quote(profile)?,
         quote(original)?
     ));
+    command
+        .arg("-c")
+        .arg(format!("default_permissions=\"{name}\""));
+    command
+        .arg("-c")
+        .arg(format!("permissions.{name}.network.enabled=false"));
     for option in [
         "project_root_markers=[]",
         "notify=[]",
@@ -261,8 +319,6 @@ fn configure_work_tools(
         "features.multi_agent=false",
         "features.multi_agent_v2=false",
         "features.runtime_agent_instances=false",
-        "default_permissions=\"farfold_work\"",
-        "permissions.farfold_work.network.enabled=false",
     ] {
         command.args(["-c", option]);
     }
@@ -274,14 +330,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn read_only_work_leaves_no_write_root_or_network_grant() {
+        let mut command = Command::new("/bin/native");
+        configure_work_tools(
+            &mut command,
+            Path::new("/project"),
+            Path::new("/data/official"),
+            Path::new("/sample/.codex"),
+            WorkScope::ReadOnly,
+        )
+        .unwrap();
+        let args: Vec<_> = command
+            .get_args()
+            .map(|arg| arg.to_str().unwrap())
+            .collect();
+        assert!(args.contains(&"default_permissions=\"farfold_readonly_work\""));
+        assert!(args.contains(&"permissions.farfold_readonly_work.network.enabled=false"));
+        assert!(args.contains(&concat!(
+            "permissions.farfold_readonly_work.filesystem={\":minimal\"=\"read\",",
+            "\":workspace_roots\"={\".\"=\"read\"},",
+            "\"/data/official\"=\"deny\",\"/sample/.codex\"=\"deny\"}"
+        )));
+        assert!(
+            !args
+                .iter()
+                .any(|a| a.contains("\"write\"") || a.contains("farfold_work"))
+        );
+    }
+
+    #[test]
     fn work_uses_native_tool_isolation_and_ignores_project_launch_configuration() {
-        let workspace = Path::new("/home/user/TR");
+        let workspace = Path::new("/sample/work");
         let mut command = Command::new("/bin/native");
         configure_work_tools(
             &mut command,
             workspace,
             Path::new("/app/isolated"),
-            Path::new("/home/user/.codex"),
+            Path::new("/sample/.codex"),
+            WorkScope::WorkspaceWrite,
         )
         .unwrap();
         let args: Vec<_> = command
@@ -289,7 +375,7 @@ mod tests {
             .map(|arg| arg.to_str().unwrap())
             .collect();
         for expected in [
-            "projects={\"/home/user/TR\"={trust_level=\"untrusted\"}}",
+            "projects={\"/sample/work\"={trust_level=\"untrusted\"}}",
             "features.hooks=false",
             "default_permissions=\"farfold_work\"",
             "permissions.farfold_work.network.enabled=false",
@@ -297,13 +383,13 @@ mod tests {
                 "permissions.farfold_work.filesystem={\":minimal\"=\"read\",",
                 "\":workspace_roots\"={\".\"=\"write\",\".git\"=\"read\",",
                 "\".agents\"=\"read\",\".codex\"=\"read\",\".aws\"=\"read\"},",
-                "\"/app/isolated\"=\"deny\",\"/home/user/.codex\"=\"deny\"}"
+                "\"/app/isolated\"=\"deny\",\"/sample/.codex\"=\"deny\"}"
             ),
         ] {
             assert!(args.contains(&expected));
         }
-        assert!(!disjoint(workspace, Path::new("/home/user")));
-        assert!(!disjoint(workspace, Path::new("/home/user/TR/result")));
-        assert!(disjoint(workspace, Path::new("/home/user/.codex")));
+        assert!(!disjoint(workspace, Path::new("/sample")));
+        assert!(!disjoint(workspace, Path::new("/sample/work/result")));
+        assert!(disjoint(workspace, Path::new("/sample/.codex")));
     }
 }

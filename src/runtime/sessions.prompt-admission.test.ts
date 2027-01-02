@@ -1,3 +1,4 @@
+import { promptOfferEvent } from "./session_open_test_fixture";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { ThreadState, PromptBlock } from "./session_types";
 import type { PromptAdmission } from "./queue";
@@ -95,7 +96,7 @@ beforeEach(async () => {
     "owned-prompt-wait",
     "owned",
     "/owned",
-    "owned-session",
+    "owned-chat",
     "fixture",
   );
   state.openError = null;
@@ -138,6 +139,77 @@ function event(value: unknown) {
 const calls = (name: string) =>
   h.invoke.mock.calls.filter(([command]) => command === name);
 
+it.each(["before", "after", "lost", "late"])(
+  "pauses the owned unsubmitted input before newer work and retires its connection proof, admission %s",
+  async (order) => {
+    state.readOnlyWorkVerified = true;
+    const { request, args, resolve } = await send();
+    progress(args, "offered");
+    const following: PromptBlock[] = [{ type: "text", text: "keep next" }];
+    await threads.send(state.key, following);
+    const refused = {
+      kind: "turnEnd",
+      promptReceiptId: 11,
+      error: "SERVICE_UNAVAILABLE",
+      rejectedBeforeStart: true,
+    };
+    event({ ...refused, promptReceiptId: 12 });
+    expect(state.running).toBe(true);
+    expect(state.sourceError).toBeFalsy();
+    if (order === "before" || order === "lost") event(refused);
+    resolve({
+      status: order === "lost" || order === "late" ? "unknown" : "accepted",
+    });
+    await request;
+    if (order === "after" || order === "late") event(refused);
+    expect(state.sourceError).toBe(true);
+    expect(state.openError).toContain("尚未发送");
+    expect(state.connectionOutcomeUnknown).toBe(false);
+    expect(state.running).toBe(false);
+    expect(state.uncertainPrompt).toBeNull();
+    expect(state.queued).toEqual([blocks, following]);
+    expect(state.queuePaused).toBe("unavailable");
+    expect(state.items.some((x) => x.kind === "user")).toBe(false);
+    expect(drafts.composerDrafts.read("session:" + state.key).text).toBe(
+      "keep local draft",
+    );
+    event(refused);
+    expect(state.queued).toEqual([blocks, following]);
+    expect(calls("session_prompt")).toHaveLength(1);
+    await drafts.draftPersistence.flush();
+    const saved = drafts.draftQueues.read(state.key);
+    expect(saved?.blocks).toEqual([blocks, following]);
+    expect(saved?.uncertainIndex).toBeNull();
+    expect(saved?.outcomeUnknown).toBeFalsy();
+    const { restoreQueue } = await import("./session_recovery");
+    const cold = { ...state, queued: [] as PromptBlock[][], queuePaused: null };
+    restoreQueue(cold, saved);
+    expect(cold.queued).toEqual([blocks, following]);
+    expect(cold.queuePaused).toBe("stopped");
+    expect(cold.uncertainPrompt).toBeNull();
+  },
+);
+
+it("does not requeue an ordinary wire error, a lookalike string or a foreign session event", async () => {
+  const { request, args, resolve } = await send();
+  progress(args, "offered");
+  resolve({ status: "accepted" });
+  await request;
+  event({
+    kind: "turnEnd",
+    sessionId: state.nativeSessionId,
+    promptReceiptId: 11,
+    error: "SERVICE_UNAVAILABLE",
+    rejectedBeforeStart: true,
+  });
+  expect(state.running).toBe(true);
+  event({ kind: "turnEnd", promptReceiptId: 11, error: "SERVICE_UNAVAILABLE" });
+  expect(state.connectionOutcomeUnknown).toBe(true);
+  expect(state.queued).toEqual([]);
+  expect(state.sourceError).toBeFalsy();
+  expect(calls("session_prompt")).toHaveLength(1);
+});
+
 it.each([false, true])(
   "keeps the original service recovery action when its private notice arrived first: %s",
   async (receiveNotice) => {
@@ -148,7 +220,7 @@ it.each([false, true])(
     await request;
     expect(state.sourceError).toBe(true);
     expect(state.openError).toBe(
-      receiveNotice ? message : "请检查 API 配置，再重新连接此对话",
+      receiveNotice ? message : "请检查账号与服务，再重新连接此对话",
     );
     expect(state.queued).toEqual([blocks]);
     expect(state.queuePaused).toBe("unavailable");
@@ -194,7 +266,7 @@ it.each([true, false])(
     const target = failedWorkTarget(state)!;
     expect(target).toMatchObject({
       connectionId: "owned-connection",
-      sessionId: "owned-session",
+      sessionId: "owned-chat",
     });
     const other = threads.markOpenFailed(
       "neighbor",
@@ -343,7 +415,7 @@ it("real send waits without claiming Agent work and keeps the exact queue/draft 
   expect(calls("session_prompt_cancel")[0][1]).toMatchObject({
     agentId: "owned",
     cwd: "/owned",
-    sessionId: "owned-session",
+    sessionId: "owned-chat",
     connectionId: "owned-connection",
     receiptId: 11,
     promptToken: args.promptToken,
@@ -383,7 +455,7 @@ it("reports an unconfirmed early stop while keeping the original request eligibl
     await vi.advanceTimersByTimeAsync(0);
     expect(calls("session_prompt_cancel")).toHaveLength(1);
     expect(calls("session_prompt_cancel")[0][1]).toMatchObject({
-      sessionId: "owned-session",
+      sessionId: "owned-chat",
       receiptId: 11,
       promptToken: args.promptToken,
     });
@@ -493,7 +565,7 @@ it("reissues only an explicitly retried owned stop after the previous reply is l
       Array(3).fill({
         agentId: state.agentId,
         cwd: state.cwd,
-        sessionId: "owned-session",
+        sessionId: "owned-chat",
         connectionId: "owned-connection",
         promptToken: args.promptToken,
         receiptId: 11,
@@ -615,7 +687,7 @@ it("raw Agent envelopes and a foreign receipt cannot forge an offer/ending", asy
   const { request, args, resolve } = await send();
   progress(args, "waiting");
   event({
-    sessionId: "owned-session",
+    sessionId: "owned-chat",
     kind: "turnEnd",
     promptReceiptId: 11,
     stopReason: "cancelled",
@@ -780,7 +852,7 @@ it("an Agent ending envelope during first preflight stays raw without a notifica
   const noOwner = state.promptAdmission == null;
   const noDispatch = calls("session_prompt").length;
   const foreign = {
-    sessionId: "owned-session",
+    sessionId: "owned-chat",
     kind: "turnEnd",
     promptReceiptId: 11,
     error: "controlled preflight raw envelope",
@@ -819,7 +891,7 @@ it.each([
   { kind: "turnEnd", promptReceiptId: 999, stopReason: "end_turn" },
   { kind: "turnEnd", promptReceiptId: 999, error: "controlled foreign error" },
   {
-    sessionId: "owned-session",
+    sessionId: "owned-chat",
     kind: "turnEnd",
     promptReceiptId: 11,
     error: "controlled raw envelope",
@@ -831,11 +903,17 @@ it.each([
     progress(args, "offered");
     resolve({ status: "accepted" });
     await request;
+    event(
+      promptOfferEvent(
+        { sessionId: args.sessionId, connectionId: args.connectionId },
+        11,
+      ),
+    );
     if (foreign) event(foreign);
     await Promise.resolve();
     const beforeOwnedEnding = h.submitNotification.mock.calls.length;
     event({
-      sessionId: "owned-session",
+      sessionId: "owned-chat",
       update: {
         sessionUpdate: "agent_message_chunk",
         content: { type: "text", text: "controlled public reply" },

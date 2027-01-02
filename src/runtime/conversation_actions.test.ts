@@ -20,6 +20,7 @@ const credential = (id: string, revision = "r1"): Credential => ({
   models: ["m"],
   revision,
   fingerprint: "same-source",
+  rotated: false,
   complete: true,
   deleting: false,
   grants: [],
@@ -113,22 +114,25 @@ it("keeps an unverified old service record visible without adopting its current 
   });
 });
 
-it("accepts key rotation and label changes when the service identity and model are unchanged", () => {
-  const saved = {
+it("separates a rename from key rotation even with the same model and address", () => {
+  const identity = { id: "svc", model: "m", fingerprint: "same-source" };
+  const saved = (revision?: string) => ({
     _farfoldService: {
       kind: "configured",
-      identity: { id: "svc", model: "m", fingerprint: "same-source" },
+      identity,
+      ...(revision && { binding: { revision } }),
     },
-  };
-  const current = {
-    ...credential("svc", "rotated-key-revision"),
-    label: "Renamed",
-  };
-  expect(storedConversationSelection(saved, [current]).service).toEqual({
-    id: "svc",
-    model: "m",
-    revision: "rotated-key-revision",
   });
+  const renamed = { ...credential("svc"), label: "Renamed" };
+  const rotated = { ...renamed, rotated: true, revision: "r2" };
+  const revision = (record: unknown, c: Credential) =>
+    storedConversationSelection(record, [c]).service?.revision;
+  expect(revision(saved(), renamed)).toBe("r1");
+  expect(revision(saved("r1"), renamed)).toBe("r1");
+  expect(revision(saved(), rotated)).toBe("");
+  expect(revision(saved("r1"), rotated)).toBe("");
+  expect(revision(saved("r2"), rotated)).toBe("r2");
+  expect(revision(saved(), { ...renamed, rotated: undefined })).toBe("");
 });
 
 it("treats an existing-settings record and unknown shapes as plain selections", () => {

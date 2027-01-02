@@ -42,6 +42,7 @@ enum WirePrompt {
     Sent(RequestId),
     Answered {
         error: bool,
+        preflight_declined: bool,
         result_unconfirmed: bool,
     },
 }
@@ -188,6 +189,8 @@ impl PromptEscrow {
                 {
                     resource.wire = WirePrompt::Answered {
                         error: matches!(response, Response::Error { .. }),
+                        preflight_declined: matches!(response, Response::Error { error, .. }
+                            if super::super::codex_work::preflight_declined(error)),
                         result_unconfirmed: matches!(response, Response::Result { result, .. }
                             if resource.copilot_byok_outcome.unconfirmed(result)),
                     };
@@ -340,20 +343,50 @@ impl PromptObservation {
         }) {
             return;
         }
+        self.finish_when(|_| true);
+    }
+
+    /// A verified official worker can explicitly decline before starting
+    /// its turn. The first wire reply and the SDK callback must agree for
+    /// this receipt. No other error or local observation ends the lease.
+    pub(in crate::acp_client) fn finish_preflight_decline(
+        &self,
+        official_work: bool,
+        error: &agent_client_protocol::Error,
+    ) -> bool {
+        official_work
+            && super::super::codex_work::preflight_declined(error)
+            && self.finish_when(|wire| {
+                matches!(
+                    wire,
+                    WirePrompt::Answered {
+                        error: true,
+                        preflight_declined: true,
+                        ..
+                    }
+                )
+            })
+    }
+
+    fn finish_when(&self, confirmed: impl Fn(&WirePrompt) -> bool) -> bool {
         let Some(cell) = self.cell.upgrade() else {
-            return;
+            return false;
         };
         let resource = {
-            let Ok(mut state) = cell.lock() else { return };
+            let Ok(mut state) = cell.lock() else {
+                return false;
+            };
             state
                 .resources
                 .iter()
-                .position(|r| r.id == self.id)
+                .position(|r| r.id == self.id && confirmed(&r.wire))
                 .map(|index| state.resources.swap_remove(index))
         };
-        if let Some(resource) = resource {
-            resource.finish();
-        }
+        let Some(resource) = resource else {
+            return false;
+        };
+        resource.finish();
+        true
     }
 
     /// Only an explicit finish sets this fact. Weak/missing/poisoned is not

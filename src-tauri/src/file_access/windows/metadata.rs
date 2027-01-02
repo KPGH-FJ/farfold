@@ -108,6 +108,14 @@ impl MetadataFailure {
 }
 
 fn open(parent: &File, component: &OsStr) -> Result<Option<File>, MetadataFailure> {
+    open_inner(parent, component, false)
+}
+
+fn open_inner(
+    parent: &File,
+    component: &OsStr,
+    ownership: bool,
+) -> Result<Option<File>, MetadataFailure> {
     let mut encoded = name(component).map_err(|e| MetadataFailure::io("name", e))?;
     let unicode = UNICODE_STRING {
         Length: (encoded.len() * 2) as u16,
@@ -128,7 +136,7 @@ fn open(parent: &File, component: &OsStr) -> Result<Option<File>, MetadataFailur
     let code = unsafe {
         NtCreateFile(
             &mut result,
-            FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+            FILE_READ_ATTRIBUTES | SYNCHRONIZE | if ownership { READ_CONTROL } else { 0 },
             &object,
             &mut status,
             ptr::null(),
@@ -272,10 +280,46 @@ pub(crate) fn metadata_child(
     Ok(Some(value))
 }
 
+// The official client may keep its own writable handle. Never request
+// FILE_READ_DATA, deny writes or follow a junction to inspect its metadata.
+pub(crate) fn private_metadata(parent: &File, name: &OsStr) -> io::Result<Option<Stamp>> {
+    let Some(file) = open_inner(parent, name, true).map_err(|_| denied())? else {
+        return Ok(None);
+    };
+    let before = stamp(&file)?;
+    if !before.regular || before.links != 1 || before.identity.inode == 0 {
+        return Err(denied());
+    }
+    exact_name(&file, name).map_err(|_| denied())?;
+    private_owner(&file)?;
+    if stamp(&file)? != before {
+        return Err(denied());
+    }
+    Ok(Some(before))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::io::Read;
+
+    #[test]
+    fn owner_query_cannot_read_file_contents_or_admit_an_alias() {
+        let root = crate::test_support::tempdir().unwrap();
+        let name = OsStr::new("sample");
+        let path = root.path().join(name);
+        std::fs::write(&path, "sample").unwrap();
+        let parent = PinnedPath::directory(root.path()).unwrap();
+        let mut file = open_inner(parent.file(), name, true).unwrap().unwrap();
+        assert!(file.read(&mut [0u8; 1]).is_err());
+        assert_eq!(stamp(&file).unwrap().links, 1);
+        std::fs::hard_link(&path, root.path().join("alias")).unwrap();
+        assert!(private_metadata(parent.file(), name).is_err());
+        assert_eq!(
+            private_metadata(parent.file(), OsStr::new("absent")).unwrap(),
+            None
+        );
+    }
 
     #[test]
     fn metadata_handle_cannot_read_body_and_observation_retains_full_identity() {

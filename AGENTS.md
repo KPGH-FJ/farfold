@@ -6,7 +6,7 @@
 
 原库执行者在开工、恢复、换项和交付前从[已核主线入口](docs/maintenance/task-context.md#跨树入口)运行 `node "$entry/scripts/read-agent-task.mjs" --flow brief --live`。按[会话协作](docs/maintenance/task-context.md#会话协作)查原编号、实际差异和已有处置。获准的新工作在自己的树用 `--flow enter --live` 登记，已有工作先查原主责。按需自动接替协调，不让用户指定主 Agent。离线、旧入口、归属不明或未关联项只查证，不据此派工。
 
-**产品开发暂停。** 本轮仅调整研发规则、任务查询和[验收范围](docs/development-delivery.md#首版阻断条件)，验证这些指引与工具。禁止据旧计划、历史许可、PR、到期提示或查询结果启动产品开发、实测、安装、派单或发包。等负责人明确恢复相应范围，再在[活动计划](plans/agent-access.md#当前可做)同步获准项，按[执行与接回规则](docs/maintenance/spec-and-execution.md#任务级执行计划结构)推进。
+**已恢复邀请内测 G1–G4 的研发、工程验证与研发分工。** 按[活动计划](plans/agent-access.md#当前可做)、[执行与接回规则](docs/maintenance/spec-and-execution.md#任务级执行计划结构)和[验收范围](docs/development-delivery.md#首版阻断条件)推进。限获准的源码、测试、文档、本地提交、隔离验证和独审。云端仅限可公开源码及合成样本。正式安装更新、真实调用、账号与费用、历史暂停项、公开送审、合入、发包及邀请仍须另核授权。旧许可、PR、到期提示或查询结果均不增加权限。
 
 ## 按问题查原件
 
@@ -30,7 +30,7 @@
 - CodeBuddy 的独立测试草稿限 Hy4 / On。MiniMax 可用已有小米 MiMo 新建及同配置续答。Mistral Vibe 沿已选服务和模型。OpenCode 可用已配置的小米 MiMo v2.6 Flash。
 - fast-agent 的已核 ACP 工具终端按[契约 §11](PRODUCT.md#11-共享网页与真实文件交付2026-10-03-新授权)逐命令审批，显示实际程序、逐项参数和工作目录。指定原对话先核原 Agent、位置与服务，只能用同一已选安装的 `fast-agent export <原对话ID> --agent <原角色> --format codex --output <临时文件>` 补只读历史。读完清理本次临时文件，不改原记录、不记正文账本、不借此发送。[原 CLI 带入样本仍暂停发送](docs/status.md#p33)。公开网页许可及撤回同见 §11。
 - Codex 新对话获准按[契约 §8](PRODUCT.md#8-架构边界开发者约束)用官方 App Server 和独立 Codex 目录。同一账号和工作区，保留原目录、历史与系统 HOME。零发送核查限已有正式准备页只读回执、正常新建与按原 ID 冷开时同一官方连接的文件范围、工具网络和审批，逐连接核账号、服务、模型与推理。
-- **NEW-24 受影响的新真实发送仍暂停**。三次单项许可均已用，失败尝试的厂商接纳与用量未知。恢复须有当前授权和同一官方连接的真实权限及恢复条件。运行 `corepack pnpm docs:task NEW-24 --package B,C,K` 核[原件](docs/status.md#arch-08)与[限制](docs/status.md#能力与验证范围)。
+- **NEW-24 仅恢复本轮获准范围**。三次历史单项许可均已用，失败尝试的厂商接纳与用量未知，旧请求不补发。本轮新请求仅限主责在已独审的冻结正式候选按[受限批准](plans/active/alpha-integration.md#当前执行位置)执行，须逐次核同一官方连接的实际权限与恢复条件。运行 `corepack pnpm docs:task NEW-24 --package B,C,K` 核[原件](docs/status.md#arch-08)与[限制](docs/status.md#能力与验证范围)。
 
 ### 应用、数据与候选
 

@@ -500,7 +500,9 @@ export function ToolStep({
             </>
           )}
           {activity === "unknown"
-            ? STRINGS.thread.toolResultUnknown
+            ? call.resultUnconfirmed === "background"
+              ? STRINGS.thread.backgroundPending
+              : STRINGS.thread.toolResultUnknown
             : call.status === "in_progress"
               ? "…"
               : (duration ?? "")}
@@ -528,12 +530,16 @@ export function ToolOutcomeChips({
   items: readonly ThreadItem[];
   activity: (call: ToolCallView) => "active" | "finished" | "unknown";
 }) {
+  let background = false;
+  let unknown = false;
   let interrupted = false;
   let rejected = false;
   let failed = false;
   for (const item of items) {
     if (item.kind !== "tool") continue;
     const { call } = item;
+    if (call.resultUnconfirmed === "background") background = true;
+    else if (activity(call) === "unknown") unknown = true;
     if (call.historyOutcome === "interrupted") interrupted = true;
     else if (call.historyOutcome === "user-rejected") rejected = true;
     else if (call.status === "failed" && activity(call) === "finished")
@@ -541,6 +547,8 @@ export function ToolOutcomeChips({
   }
   return (
     <>
+      {background && <span>{STRINGS.thread.backgroundPending}</span>}
+      {unknown && <span>{STRINGS.thread.toolResultUnknown}</span>}
       {interrupted && (
         <span className="workspace-step-failed">{W.stepsInterrupted}</span>
       )}

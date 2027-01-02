@@ -166,6 +166,7 @@ impl ManagedConnection {
                 if let Some(origin) = &self.copilot_sdk_origin {
                     ServiceRecord::Configured {
                         identity: service.identity.clone(),
+                        binding: None,
                         copilot_sdk: Some(origin.clone()),
                     }
                 } else {

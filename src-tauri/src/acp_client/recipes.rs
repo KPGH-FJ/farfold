@@ -22,6 +22,8 @@ pub(crate) fn goose_acp(agent: &AgentRow) -> bool {
 /// Supplement scope only, never an Agent installation/connection version gate.
 /// Releases 1.0.89 and 1.0.112 use matching published package.json/npm-loader.js.
 /// The 1.0.112 macOS ARM64 ACP handshake advertises the same native login invocation.
+/// On Windows x64, 1.0.129 resolves @github/copilot-win32-x64 and forwards argv.
+/// Require its matching runtime declaration and the installer-verified Node path.
 /// Login is documented at
 /// https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/authenticate-copilot-cli
 pub(crate) struct PackageLoginDeclaration {
@@ -40,6 +42,8 @@ pub(crate) const COPILOT_LOGIN: PackageLoginDeclaration = PackageLoginDeclaratio
         "1.0.89",
         #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
         "1.0.112",
+        #[cfg(all(windows, target_arch = "x86_64"))]
+        "1.0.129",
     ],
     package: "@github/copilot",
     platform_package: if cfg!(windows) {

@@ -122,10 +122,7 @@ import { configurationPauseRevision } from "./configuration_pause";
 export type { PaneCard };
 export { paneCards };
 import type { OpenResult } from "./session_open_types";
-import {
-  readConversationAccess,
-  ZERO_SEND_STRINGS,
-} from "./conversation_access";
+import { verifyOpenedAccess } from "./session_open_state";
 export type { OpenResult } from "./session_open_types";
 
 import type {
@@ -436,19 +433,20 @@ class ThreadsStore {
     recheck?: ConfigurationRecheck,
   ): Promise<ThreadState> {
     const draftRevision = this.draftRoutes.opening(input);
-    // Wait before sharing an opening. A caller that left during a program
-    // change must not retire a later request that has not been offered yet.
+    // Wait before sharing. Official drafts have no route revision but
+    // can still be withdrawn during an account change.
+    const { agentId } = input;
+    const waitingDraft =
+      !input.nativeSessionId && (input.cancelWaitingDraft || input.draftIntent);
+    const route =
+      draftRevision !== undefined && this.draftRoutes.pending(agentId);
     const changing =
-      draftRevision === undefined
-        ? undefined
-        : (this.draftRoutes.pending(input.agentId) ??
-          (input.cancelWaitingDraft
-            ? Auth.pendingProgramAuthenticationChange(input.agentId)
-            : undefined));
+      route ||
+      (waitingDraft && Auth.pendingProgramAuthenticationChange(agentId));
     if (changing)
       return changing.then(() => {
         if (
-          input.cancelWaitingDraft &&
+          waitingDraft &&
           (input.inquirySignal?.aborted || input.inquiryCurrent?.() === false)
         )
           throw new Error(STRINGS.repair.reconnectFailed);
@@ -638,6 +636,7 @@ class ThreadsStore {
         configOptions: input.configOptions ?? null,
         ...(draftConfigOptions && { draftConfigOptions }),
         ...(openPurpose && { openPurpose }),
+        ...(input.preparedIntent && { preparedIntent: input.preparedIntent }),
         service: input.service
           ? {
               ...input.service,
@@ -652,20 +651,7 @@ class ThreadsStore {
         channel,
       });
       opened = result;
-      const access = readConversationAccess(result.conversationAccess);
-      if (
-        (input.openPurpose === "codex-official-check" && !access?.receipt) ||
-        (retryState?.conversationAccess && !access)
-      )
-        throw new Error(ZERO_SEND_STRINGS.openFailed);
-      if (
-        (input.openPurpose === "codex-official-work" ||
-          retryState?.workspaceWriteVerified) &&
-        (result.workspaceWriteVerified !== true ||
-          result.conversationAccess != null ||
-          result.service != null)
-      )
-        throw new Error(ZERO_SEND_STRINGS.openWorkFailed);
+      const access = verifyOpenedAccess(input, result, retryState);
       recheck?.validateResult(result);
       // The hidden state receives the prefix once; its marker is acknowledged
       // before pull pauses. The command can return without any further body.
@@ -768,6 +754,7 @@ class ThreadsStore {
           (!input.nativeSessionId || previous) &&
           input.openPurpose !== "codex-official-check" &&
           input.openPurpose !== "codex-official-work" &&
+          input.openPurpose !== "codex-official-readonly-work" &&
           !previous?.conversationAccess
         )
           authentication?.observe(
@@ -1007,6 +994,10 @@ class ThreadsStore {
       routeCurrent: this.draftRoutes.canUse,
       pendingRouteChange: this.draftRoutes.pendingFor,
       retireDraft: (state) => this.unlinkDraft(state),
+      discardDraft: (state, connectionId) => {
+        if (this.thread(state.key) === state)
+          void this.discardDraft(state.key, false, connectionId);
+      },
       refreshIndex: () => this.refreshIndex(),
       finishArchive: (state) => this.finishArchiveActivity(state),
       drain: (key) => this.drainQueue(key),
@@ -1304,6 +1295,19 @@ class ThreadsStore {
     );
   }
 
+  requireServiceReconnect(s: ThreadState, connection: string): void {
+    if (
+      this.thread(s.key) !== s ||
+      s.connectionId !== connection ||
+      s.sourceError
+    )
+      return;
+    this.applyChannelEvent(s.key, {
+      kind: "serviceUnavailable",
+      message: STRINGS.service.reconnect,
+    });
+  }
+
   async reconnect(
     key: string,
     interest?: Pick<OpenInput, "inquiryCurrent" | "inquirySignal">,
@@ -1415,12 +1419,17 @@ class ThreadsStore {
     this.emit(s.key);
     return true;
   }
-  discardDraft(key: string, strict = false): Promise<void> {
+  discardDraft(
+    key: string,
+    strict = false,
+    submittedConnection?: string,
+  ): Promise<void> {
     return discardEmptyDraft(
       this.thread(key),
       (s) => this.forgetDraft(s),
       strict,
       (s) => this.unlinkDraft(s),
+      submittedConnection,
     );
   }
 

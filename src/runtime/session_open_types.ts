@@ -25,12 +25,14 @@ export interface OpenResult {
   historyEmptyConfirmed?: boolean;
   conversationAccess?: import("./conversation_access").ZeroSendAccess;
   workspaceWriteVerified?: boolean;
+  readOnlyWorkVerified?: boolean;
   warnings: string[];
   configCheck?: ConfigCheck;
   permissionConfigId?: string;
   permissionState?: ThreadState["permissionState"];
   permissionEffect?: unknown;
   service?: import("./credentials").ServiceIdentity | null;
+  serviceBinding?: { revision: string; source?: string; confirm?: true };
   serviceContext?: string | null;
   serviceModelValue?: string;
 }

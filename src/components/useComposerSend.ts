@@ -1,4 +1,4 @@
-import { useEffect, useRef, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import {
   captureDraftConfiguration,
   SendConfigurationChanged,
@@ -26,9 +26,20 @@ import {
   type ThreadState,
 } from "../runtime/sessions";
 import { captureSubmissionStop } from "../runtime/stop_confirmation";
-import type { UiNotice } from "../runtime/ui_error";
+import { uiError, type UiNotice } from "../runtime/ui_error";
+import { STRINGS } from "../runtime/strings";
 
-import type { QueueContinuation } from "../runtime/queue";
+import {
+  limitBlockedInputs,
+  ownsQueueContinuation,
+  type QueueContinuation,
+} from "../runtime/queue";
+import {
+  ComputeHold,
+  confirmManualTask,
+  reviewQueuedTask,
+} from "../runtime/task_intent";
+import { useComputeConsent } from "./useComputeConsent";
 
 export type ComposerSend = (
   blocks: PromptBlock[],
@@ -38,6 +49,9 @@ export type ComposerSend = (
 
 export function useComposerSend({
   input,
+  consentAgents,
+  areaRef,
+  active = true,
   draftKey,
   errorContext,
   thread,
@@ -57,6 +71,9 @@ export function useComposerSend({
   setSendFailure,
 }: {
   input: ComposerDraft;
+  consentAgents?: import("../runtime/agents").AgentCardModel[];
+  areaRef?: RefObject<HTMLTextAreaElement | null>;
+  active?: boolean;
   draftKey: string;
   errorContext: string;
   thread: ThreadState | null;
@@ -94,9 +111,67 @@ export function useComposerSend({
   const reading = useRef<{ attempt: object; input: ComposerDraft } | null>(
     null,
   );
+  const consent = useComputeConsent(consentAgents ?? [], areaRef);
+  const approving = useRef<AbortController | null>(null);
+  useEffect(
+    () => () => approving.current?.abort(),
+    [active, thread, draftKey, errorContext],
+  );
+  // The paused head can be unrelated to the text and files in the editor.
+  const [reviewFailure, setReviewFailure] = useState<{
+    target: QueueContinuation;
+    connection: ThreadState["connectionId"];
+    message: string;
+  } | null>(null);
+  const queueError =
+    active &&
+    thread &&
+    reviewFailure &&
+    thread.connectionId === reviewFailure.connection &&
+    ownsQueueContinuation(thread, reviewFailure.target) &&
+    !thread.connectionOutcomeUnknown &&
+    !thread.uncertainPrompt
+      ? reviewFailure.message
+      : null;
+  useEffect(() => {
+    if (reviewFailure && !queueError) setReviewFailure(null);
+  }, [reviewFailure, queueError]);
+  const continueQueue = async (target: QueueContinuation) => {
+    if (
+      !active ||
+      target.thread !== thread ||
+      !ownsQueueContinuation(thread, target) ||
+      approving.current ||
+      busy.current
+    )
+      return;
+    const connection = thread.connectionId;
+    const controller = new AbortController();
+    approving.current = controller;
+    setReviewFailure(null);
+    try {
+      await reviewQueuedTask(target, controller, consent.askQueued);
+    } catch (error) {
+      if (
+        !controller.signal.aborted &&
+        thread.connectionId === connection &&
+        ownsQueueContinuation(thread, target)
+      )
+        setReviewFailure({
+          target,
+          connection,
+          message:
+            error instanceof ComputeHold && error.action === "access"
+              ? SENDING_STRINGS.reviewQueue
+              : uiError(error, STRINGS.repair.sendFailed),
+        });
+    } finally {
+      if (approving.current === controller) approving.current = null;
+    }
+  };
   const configChanged = useSendConfigNotice(input, errorContext);
   const send = async () => {
-    if (!canSend || busy.current) return;
+    if (!canSend || busy.current || approving.current) return;
     const attempt =
       onSend && draftKey === "new" ? { cancelled: false, thread } : null;
     checking.current = attempt;
@@ -196,6 +271,31 @@ export function useComposerSend({
         }
         return;
       }
+      if (!queueEditing && thread?.serviceBinding) {
+        const controller = new AbortController();
+        approving.current = controller;
+        const current = () =>
+          active &&
+          !submissionInterrupted() &&
+          isCurrentSelection() &&
+          isCurrentDraft() &&
+          !controller.signal.aborted &&
+          composerDrafts.generation(draftKey) === generation &&
+          composerDrafts.read(draftKey) === submitted;
+        try {
+          await confirmManualTask(
+            thread,
+            payload,
+            controller.signal,
+            current,
+            (request, signal) =>
+              consent.ask(request, signal, submitted, current, draftKey),
+          );
+          if (!current()) throw new Error(SENDING_STRINGS.inputChanged);
+        } finally {
+          if (approving.current === controller) approving.current = null;
+        }
+      }
       // The owner now decides whether the target can still accept this send.
       checking.current = null;
       let sent: void | boolean = true;
@@ -290,5 +390,19 @@ export function useComposerSend({
     }
     return send();
   };
-  return { send: submit, configChanged };
+  return {
+    send: submit,
+    continueQueue,
+    queueError:
+      queueError ??
+      (active &&
+      thread?.queuePaused &&
+      !thread.uncertainPrompt &&
+      !thread.connectionOutcomeUnknown &&
+      limitBlockedInputs.has(thread.queued[0])
+        ? SENDING_STRINGS.computeHold.limits
+        : null),
+    configChanged,
+    consentDialog: consent.dialog,
+  };
 }

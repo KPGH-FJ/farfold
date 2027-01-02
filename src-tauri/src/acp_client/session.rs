@@ -35,7 +35,7 @@ pub(super) enum SessionOpenIntent {
     Regular,
     Preparation,
     ServiceReconnect,
-    WorkspaceWrite,
+    OfficialWork(crate::meta_store::codex_app_server::WorkScope),
 }
 
 #[cfg(test)]
@@ -57,61 +57,7 @@ async fn open_reply<T>(
 }
 
 #[cfg(test)]
-mod open_reply_tests {
-    use super::*;
-    use std::sync::atomic::AtomicUsize;
-    use std::time::Duration;
-
-    #[derive(Debug)]
-    struct Receipt(Arc<AtomicUsize>);
-    impl Drop for Receipt {
-        fn drop(&mut self) {
-            self.0.fetch_add(1, Ordering::SeqCst);
-        }
-    }
-
-    #[tokio::test]
-    async fn open_reply_timeout_is_fixed_and_late_receipt_returns_to_sender() {
-        let (send, receive) = oneshot::channel::<Result<Receipt, String>>();
-        let failure = open_reply(receive, Duration::from_millis(1))
-            .await
-            .unwrap_err();
-        assert_eq!(failure, "AGENT_OPEN_TIMEOUT");
-        let drops = Arc::new(AtomicUsize::new(0));
-        let receipt = send.send(Ok(Receipt(drops.clone()))).unwrap_err().unwrap();
-        assert!(Arc::ptr_eq(&receipt.0, &drops));
-        assert_eq!(drops.load(Ordering::SeqCst), 0);
-        drop(receipt);
-        assert_eq!(drops.load(Ordering::SeqCst), 1);
-    }
-
-    #[tokio::test]
-    async fn open_reply_closed_is_fixed_without_a_remote_error() {
-        let (send, receive) = oneshot::channel::<()>();
-        drop(send);
-        assert_eq!(
-            open_reply(receive, Duration::from_secs(1)).await,
-            Err("AGENT_OPEN_CLOSED".to_owned())
-        );
-    }
-
-    #[tokio::test]
-    async fn open_reply_keeps_delayed_success_and_inner_manager_errors() {
-        for outcome in [Ok(7), Err("controlled Manager/SDK failure".to_owned())] {
-            let (send, receive) = oneshot::channel();
-            let expected = outcome.clone();
-            let sending = tokio::spawn(async move {
-                tokio::task::yield_now().await;
-                send.send(outcome).unwrap();
-            });
-            assert_eq!(
-                open_reply(receive, Duration::from_secs(1)).await.unwrap(),
-                expected
-            );
-            sending.await.unwrap();
-        }
-    }
-}
+mod open_reply_tests;
 
 fn session_control(
     connection: &ManagedConnection,
@@ -592,8 +538,16 @@ impl AcpManager {
         intent: SessionOpenIntent,
     ) -> Result<OpenedSession, String> {
         use super::service_connection::{ServiceRecord, recorded_service};
-        let workspace_write = intent == SessionOpenIntent::WorkspaceWrite;
+        let official_work = matches!(intent, SessionOpenIntent::OfficialWork(_));
         let service_reconnect = intent == SessionOpenIntent::ServiceReconnect;
+        let profile_check = (matches!(
+            intent,
+            SessionOpenIntent::Preparation | SessionOpenIntent::Regular
+        ) && native_session_id.is_none()
+            && selection.is_none()
+            && super::extension_inventory::launch::codex_registration(&agent.id))
+        .then(|| super::codex_daily::Preparation::new(agent, self.data_directory(), store))
+        .transpose()?;
         let existing_settings_preparation = intent == SessionOpenIntent::Preparation
             && native_session_id.is_none()
             && selection.is_none()
@@ -618,7 +572,7 @@ impl AcpManager {
                     }
                 })?,
         });
-        if (can_continue_unknown_history(agent) || workspace_write)
+        if (can_continue_unknown_history(agent) || official_work)
             && let Some(id) = &native_session_id
         {
             let cwd = cwd.to_str().ok_or(UNSAFE_HISTORY_CONTINUATION)?.to_owned();
@@ -647,7 +601,7 @@ impl AcpManager {
                 return Err("此对话已打开，请返回正在查看的对话".into());
             }
         }
-        let recorded_config = if let Some(id) = &native_session_id {
+        let mut recorded_config = if let Some(id) = &native_session_id {
             let sdk_agent = super::recipes::public_sdk_package(agent).is_some();
             let scope = (
                 agent.id.clone(),
@@ -663,7 +617,7 @@ impl AcpManager {
             None
         };
         let recorded = recorded_service(recorded_config.as_ref())?;
-        let (command_tx, working_owner) = if workspace_write {
+        let (command_tx, working_owner) = if let SessionOpenIntent::OfficialWork(scope) = intent {
             if selection.is_some()
                 || !matches!(recorded.as_ref(), None | Some(ServiceRecord::Existing))
             {
@@ -685,18 +639,26 @@ impl AcpManager {
                 store,
                 native_session_id.as_deref(),
                 &config_options,
+                scope,
                 history.clone(),
             )
             .await?;
             (connection, Some(owner))
         } else {
-            let route = super::service_connection::session_open_route(
+            let mut route = super::service_connection::session_open_route(
                 agent,
                 native_session_id.as_deref(),
                 recorded.as_ref(),
                 selection,
                 intent == SessionOpenIntent::Regular
                     && purpose == super::open_purpose::OpenPurpose::Conversation,
+            )?;
+            let restored = super::compute_dispatch::restore(
+                store,
+                agent,
+                cwd,
+                recorded.as_ref(),
+                &mut route.selection,
             )?;
             let (_, connection) = self
                 .connect_selected_route(
@@ -710,10 +672,18 @@ impl AcpManager {
                     draft_wait,
                     None,
                     route.sdk,
+                    restored,
                 )
                 .await?;
             (connection, None)
         };
+        if let Some(check) = profile_check {
+            command_tx
+                .life
+                .profile_check
+                .set(check)
+                .map_err(|_| "无法确认这段对话的账号来源")?;
+        }
         let mut working_open = working_owner
             .as_ref()
             .map(|_| super::codex_work::Opening::own(&command_tx));
@@ -777,6 +747,19 @@ impl AcpManager {
             recorded
         };
         let (result_tx, result_rx) = oneshot::channel();
+        let service_record = super::compute_dispatch::bind_record(
+            store,
+            &command_tx,
+            service_record,
+            recorded_config.as_mut(),
+        )?;
+        let config_options = super::service_config::opencode::for_open(
+            &agent.id,
+            command_tx.service.as_ref().map(|s| s.model_id.as_str()),
+            new_session,
+            intent,
+            config_options,
+        )?;
         let _history_delivery = history.clone();
         command_tx.send_reserved_with_history(
             ManagerCommand::OpenSession {
@@ -792,7 +775,7 @@ impl AcpManager {
                     cwd: cwd.to_string_lossy().into_owned(),
                     service_record,
                     expected_model: command_tx.service.as_ref().map(|s| s.model_id.clone()),
-                    verified_permission_option: !workspace_write
+                    verified_permission_option: !official_work
                         && super::service_config::verified_permission_option(agent),
                 }),
                 config_options,

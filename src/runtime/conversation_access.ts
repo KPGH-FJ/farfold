@@ -16,12 +16,21 @@ export interface ZeroSendAccess {
 }
 
 export const ZERO_SEND_STRINGS = {
-  open: "打开对话",
-  opening: "正在打开对话…",
+  open: "打开核对对话",
+  opening: "正在打开核对对话…",
   openFailed: "未能确认新对话，可以重试。",
-  openLimits: "工作对话可以修改所选文件夹。只读核对对话会保留只读权限。",
-  openWork: "打开工作对话",
-  openingWork: "正在核对工作对话…",
+  writableScope: "可写工作对话可以修改工作文件夹中的文件。",
+  checkScope: "打开核对对话时不发送消息。",
+  openReadOnlyWork: "打开只读工作对话",
+  openingReadOnlyWork: "正在核对只读工作对话…",
+  openReadOnlyWorkFailed: "未能确认官方账号、所选模型或只读权限，草稿已保留。",
+  readOnlyWorkLimits:
+    "只读工作对话中，文件只读，工具网络关闭。超出你批准范围的请求会自动拒绝。费用请另行确认。",
+  readOnlyWorkConfirmed:
+    "已核对官方账号和当前模型。文件只读，工具网络关闭。超出你批准范围的请求会自动拒绝。费用请另行确认。",
+  workAccessConflict: "这条对话的权限信息不一致，请重新连接并核对。",
+  openWork: "打开可写工作对话",
+  openingWork: "正在核对可写工作对话…",
   openWorkFailed: "未能确认账号、所选模型和文件夹写入权限，草稿已保留。",
   workConfirmed: "已核对官方账号和当前模型。可修改此工作文件夹中的文件。",
   modelReadFailed: "未能读取 Agent 已有设置的模型，请重试。",

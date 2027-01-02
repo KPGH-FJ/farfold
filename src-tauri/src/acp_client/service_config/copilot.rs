@@ -25,6 +25,18 @@ pub(in crate::acp_client) fn registered(agent: &AgentRow) -> bool {
     agent.source == "registry" && agent.id == AGENT_ID
 }
 
+// The SDK prefixes the raw wire model with the exact service identity.
+// Matching only the suffix would accept a different saved service.
+pub(in crate::acp_client) fn registered_text_model(
+    identity: &crate::credentials::ServiceIdentity,
+) -> String {
+    format!(
+        "farfold-{}/{}",
+        super::provider_suffix(identity),
+        identity.model
+    )
+}
+
 fn reviewed_api_types(name: Option<&str>, version: Option<&str>) -> &'static [&'static str] {
     if name != Some("Copilot") {
         return &[];
@@ -91,6 +103,32 @@ pub(super) fn capability(agent: &AgentRow) -> ServiceCapability {
             .then_some(MESSAGES_ENDPOINT)
             .into_iter()
             .collect(),
+    }
+}
+
+// The endpoint rules are currently populated only by Copilot. Keep the
+// predicate next to their declaration so authorization and the picker agree.
+impl ServiceCapability {
+    /// Apply the very same constraints exposed to the service picker. A model
+    /// advertised by a service does not relax the selected adapter's rules.
+    pub(crate) fn supports(&self, api_type: &str, endpoint: &str) -> bool {
+        if !self.api_types.contains(&api_type) || self.unavailable_reason.is_some() {
+            return false;
+        }
+        let Ok(endpoint) = crate::credentials::validate_endpoint(endpoint) else {
+            return false;
+        };
+        let mut rules = self
+            .endpoint_rules
+            .iter()
+            .filter(|r| r.api_type == api_type)
+            .peekable();
+        rules.peek().is_none()
+            || rules.any(|rule| {
+                (rule.required_path_suffix.starts_with('/')
+                    && endpoint.ends_with(rule.required_path_suffix))
+                    || rule.allowed_exact_endpoints.contains(&endpoint.as_str())
+            })
     }
 }
 
@@ -640,5 +678,39 @@ mod tests {
             selected.endpoint = endpoint.into();
             assert!(compile(&selected, &HashMap::new()).is_err(), "{endpoint}");
         }
+    }
+}
+
+#[cfg(test)]
+mod resource_compatibility {
+    use super::*;
+
+    #[test]
+    fn endpoint_rules_constrain_only_the_corresponding_format() {
+        let mut capability = ServiceCapability {
+            api_types: vec!["messages", "chat-completions"],
+            validated_api_types: vec![],
+            selection_scope: "connection",
+            unavailable_reason: None,
+            endpoint_rules: vec![ServiceEndpointRule {
+                api_type: "messages",
+                required_path_suffix: "/v1",
+                allowed_exact_endpoints: &["https://api.anthropic.com"],
+            }],
+        };
+        assert!(capability.supports("messages", "https://api.anthropic.com/"));
+        assert!(capability.supports("messages", "https://service.test/prefix/v1/"));
+        assert!(capability.supports("chat-completions", "https://service.test"));
+        assert!(!capability.supports("responses", "https://service.test/v1"));
+        for address in [
+            "https://api.anthropic.com.test",
+            "https://service.test/v11",
+            "http://service.test/v1",
+            "https://service.test/?key=/v1",
+        ] {
+            assert!(!capability.supports("messages", address));
+        }
+        capability.unavailable_reason = Some("unavailable");
+        assert!(!capability.supports("messages", "https://service.test/v1"));
     }
 }

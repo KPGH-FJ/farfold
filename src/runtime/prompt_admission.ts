@@ -4,7 +4,7 @@ import { hasActiveCompaction } from "./compaction_activity";
 import { canReceiveConnectionTail } from "./connection_close";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import type { ThreadState } from "./session_types";
-import { composerDrafts } from "./drafts";
+import { composerDrafts, type ComposerDraft } from "./drafts";
 import type { PendingAttempt } from "./pending_conversation";
 import { pauseQueue, removeQueued } from "./queue";
 import { STOP_CONFIRMATION_TIMEOUT_MS } from "./stop_confirmation";
@@ -13,6 +13,8 @@ import { PROMPT_ADMISSION as S } from "./prompt_admission_strings";
 export interface PromptAdmissionView {
   phase: "waiting" | "preparing" | "offered";
   cancelling: boolean;
+  offeredOn?: string;
+  processing?: true;
   notice?: string;
 }
 type CancelReply = { receiptId: number; outcome: string };
@@ -39,6 +41,30 @@ export function holdFirstPromptDraft(owner: FirstPromptDraft): () => void {
   return () => {
     if (firstPromptDrafts.get(state) === owner) firstPromptDrafts.delete(state);
   };
+}
+
+/** A movable first input has already reached the queue and has not been
+ * edited. The next independent draft must not acquire its receipts. */
+export function firstPromptOwner(thread: ThreadState, draft: ComposerDraft) {
+  const owner = firstPromptDrafts.get(thread);
+  const submitted = currentSubmission(thread);
+  if (
+    !owner ||
+    !thread.submitting ||
+    !submitted?.dispatched ||
+    owner.blocks !== submitted.blocks ||
+    thread.queued[0] !== owner.blocks ||
+    !owner.attempt.unchangedAtTarget ||
+    owner.attempt.connectionId !== thread.connectionId ||
+    owner.attempt.snapshot !== draft ||
+    owner.attempt.target !== draft.pendingConversation ||
+    composerDrafts.read(owner.attempt.draftKey) !== draft
+  )
+    return;
+  return owner.attempt;
+}
+function firstEditor(key: string) {
+  return key === "new" || key.startsWith("saved-new:");
 }
 
 /** Capture only the original offer. The editor can outlive the IPC reply,
@@ -153,7 +179,7 @@ export function returnFirstPromptDraft(
   const { attempt } = owner;
   const editor = composerDrafts.read(attempt.draftKey);
   if (
-    attempt.draftKey !== "new" ||
+    !firstEditor(attempt.draftKey) ||
     attempt.connectionId !== submission.connectionId ||
     editor.pendingConversation !== attempt.target
   )
@@ -191,8 +217,9 @@ export function captureWaitingEditor(
   if (!owner || owner.blocks !== blocks) return;
   const { attempt } = owner;
   return {
+    retained: () => attempt.draftKey.startsWith("saved-new:"),
     current: () =>
-      attempt.draftKey === "new" &&
+      firstEditor(attempt.draftKey) &&
       attempt.connectionId === thread.connectionId &&
       composerDrafts.read(attempt.draftKey).pendingConversation ===
         attempt.target &&
@@ -366,6 +393,7 @@ export class PromptRequestOwner {
     private onOffer: () => void,
     private onEnd: () => void,
     readonly confirmDelivery: () => void,
+    readonly restoreUnsubmitted: () => boolean,
   ) {
     this.connectionId = thread.connectionId;
     this.submission = currentSubmission(thread);
@@ -434,11 +462,38 @@ export class PromptRequestOwner {
   accepted(): void {
     if (this.ended || this.endingObserved || !this.current()) return;
     this.offered = true;
-    this.thread.promptAdmission = { phase: "offered", cancelling: false };
+    if (this.thread.promptAdmission?.phase !== "offered")
+      this.thread.promptAdmission = {
+        phase: "offered",
+        offeredOn: this.connectionId,
+        cancelling: false,
+      };
     this.thread.running = true;
     if (this.unconfirmedWaitingStop) this.preserveUnconfirmedWaitingStop();
     this.onOffer();
     this.emit();
+  }
+  /** Presentation only. A live update cannot retire the input or its stop owner. */
+  observeProcessing(): void {
+    const s = this.thread;
+    const view = s.promptAdmission;
+    if (
+      !this.ended &&
+      !this.endingObserved &&
+      this.current() &&
+      this.offered &&
+      this.receipt !== null &&
+      this.connectionId &&
+      this.connectionId === s.connectionId &&
+      view?.phase === "offered" &&
+      view.offeredOn === this.connectionId &&
+      s.running &&
+      !s.connectionLost &&
+      !s.historyUnavailable &&
+      this.submission?.item &&
+      this.submission.item === s.items[s.roundItemBase - 1]
+    )
+      view.processing = true;
   }
   private preserveUnconfirmedWaitingStop(): void {
     // A waiting prompt can still be definitively rejected. Only promote the
@@ -490,6 +545,48 @@ export class PromptRequestOwner {
     // An ending can be the first receipt, before any progress message.
     if (this.cancelRequested && !this.cancelling) void this.cancel(false);
     return true;
+  }
+  /** The progress channel may overtake older updates, or be overtaken
+   * by the first reply. Only a boundary in that same stream orders them. */
+  observeStreamOffer(receipt: unknown): boolean {
+    const previous = this.thread.replyStream;
+    if (
+      this.ended ||
+      this.endingObserved ||
+      !this.current() ||
+      !this.connectionId ||
+      this.connectionId !== this.thread.connectionId ||
+      !Number.isSafeInteger(receipt) ||
+      Number(receipt) <= 0 ||
+      (this.receipt !== null && this.receipt !== receipt) ||
+      (previous?.connectionId === this.connectionId &&
+        previous.receipt >= Number(receipt))
+    )
+      return false;
+    if (this.cancelledBeforeOffer) {
+      this.conflict();
+      return false;
+    }
+    this.receipt = Number(receipt);
+    this.thread.replyStream = {
+      connectionId: this.connectionId,
+      receipt: this.receipt,
+    };
+    if (!this.offered)
+      this.receive({ receiptId: this.receipt, phase: "offered" });
+    return true;
+  }
+  hasPendingPreparation(): boolean {
+    if (this.ended || !this.current()) return false;
+    // Progress can overtake buffered updates even on a fresh or reopened
+    // connection. Only the marker ordered with the reply starts this turn.
+    const stream = this.thread.replyStream;
+    return (
+      !this.offered ||
+      !stream ||
+      stream.connectionId !== this.connectionId ||
+      stream.receipt !== this.receipt
+    );
   }
   isOffered(): boolean {
     return this.offered;

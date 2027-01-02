@@ -205,6 +205,7 @@ async fn cancellation_with_backlog(order: QueueOrder) {
             .unwrap();
         let receipt_id = waiting.receipt_id();
         Some(super::active_prompt::Granted {
+            resource: None,
             permit: waiting.acquire().await.unwrap(),
             owner,
             connection_id,

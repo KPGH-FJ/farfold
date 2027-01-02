@@ -1,9 +1,6 @@
 //! `AcpManager`: owns each ACP process by Agent, project and selected service.
 //!
-//! Each connection is a spawned agent process running `initialize` once, then
-//! idling on a command channel for `authenticate`/shutdown and session work
-//! (`crate::acp_client::session`). All agent differences come through
-//! protocol data; this module holds no agent-specific logic.
+//! Each process initializes once before accepting session commands.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -199,6 +196,7 @@ pub struct AcpManager {
     pub(crate) shutting_down: Arc<AtomicBool>,
     pub(crate) opening_sessions: super::lifecycle::OpenReservations,
     pub(super) draft_waits: super::draft_wait::DraftWaits,
+    pub(super) preparations: Arc<super::compute_dispatch::preparation::Pool>,
     pub(super) history_admission: Arc<super::history_admission::Admission>,
     pub(super) delivery_observations: Arc<super::delivery_observation::Registry>,
     pub(super) prompt_admission: Arc<super::history_admission::Admission>,
@@ -244,6 +242,7 @@ impl AcpManager {
             shutting_down: Arc::new(AtomicBool::new(false)),
             opening_sessions: super::lifecycle::OpenReservations::default(),
             draft_waits: super::draft_wait::DraftWaits::default(),
+            preparations: Default::default(),
             history_admission: super::history_admission::Admission::production(),
             delivery_observations: Arc::new(super::delivery_observation::Registry::default()),
             prompt_admission: super::active_prompt::production(),
@@ -531,12 +530,12 @@ impl AcpManager {
             super::service_connection::ServiceContext,
             super::copilot_sdk::launch::Launch,
         )>,
-        selected: Option<&AgentRow>,
+        selected: Option<(&AgentRow, Option<&super::compute_dispatch::Launch>)>,
     ) -> Result<AgentConnectionStatus, String> {
         // Environment, identity and spawn must use the same executable.
         // Keep the exact registration separately for the handshake transaction.
         let pinned = selected
-            .and_then(|row| super::service_connection::selected_alias_target(row, agent))
+            .and_then(|(row, _)| super::service_connection::selected_alias_target(row, agent))
             .map(|target| {
                 let mut launch = agent.clone();
                 launch.command = target.to_owned();
@@ -556,11 +555,11 @@ impl AcpManager {
             sdk,
             copilot,
             None,
+            selected.and_then(|(_, launch)| launch),
         )
         .await
     }
 
-    #[cfg(target_os = "macos")]
     pub(super) async fn connect_codex_work(
         &self,
         agent: &AgentRow,
@@ -584,6 +583,7 @@ impl AcpManager {
             None,
             None,
             Some(launch),
+            None,
         )
         .await
     }
@@ -607,6 +607,7 @@ impl AcpManager {
             super::copilot_sdk::launch::Launch,
         )>,
         mut work: Option<super::codex_work::Launch>,
+        resource: Option<&super::compute_dispatch::Launch>,
     ) -> Result<AgentConnectionStatus, String> {
         let admission = crate::managed_update::activity()?;
         let launch_identity = LaunchIdentity::from_launch(&agent.command, &agent.args);
@@ -635,14 +636,31 @@ impl AcpManager {
             previous.life.closed().await?;
         }
         let single_session_worker = work.is_some();
+        // Only the registered launch may receive a legacy grant. An
+        // installation probe has no authority for an existing conversation.
+        let pooled = sdk.is_none() && !single_session_worker;
+        let existing = (service.is_none() && !candidate)
+            .then(|| crate::compute::resources::existing(store, registered, cwd, pooled))
+            .transpose()?;
         let (environment, service_delivery, service_relay) = if let Some(launch) = work.as_mut() {
             (std::mem::take(&mut launch.environment), None, None)
         } else if let Some((_, launch)) = copilot.as_mut() {
             (std::mem::take(&mut launch.environment), None, None)
         } else {
-            launch_environment::resolve(agent, cwd, store, prepared, sdk.is_some()).await?
+            launch_environment::resolve(
+                agent,
+                cwd,
+                store,
+                prepared,
+                sdk.is_some(),
+                existing.clone(),
+            )
+            .await?
         };
-        let copilot_api_type = super::service_config::copilot::launched_api_type(&environment);
+        use super::service_config::{copilot, goose, goose_relay::Relay};
+        let goose_version = (service.is_some() && goose::registered(agent))
+            .then(|| agent.version.clone().unwrap_or_default());
+        let copilot_api_type = copilot::launched_api_type(&environment);
         // Reusing a READY entry above is not a new startup. Candidate callers
         // keep their observer through directory cleanup; ordinary connections
         // open one only after a new launch has actually been admitted.
@@ -690,7 +708,6 @@ impl AcpManager {
         } else {
             process
         };
-        #[cfg(target_os = "macos")]
         let process = process.restrict_inherited_connections(single_session_worker);
         let sessions: SessionMap = SessionMap::default();
         let sessions_for_task = sessions.clone();
@@ -714,13 +731,18 @@ impl AcpManager {
         } else {
             None
         };
+        let selected_opencode = agent.id == "opencode" && service.is_some();
+        let opencode_owner = selected_opencode
+            .then(|| Relay::require_opencode(service_relay.as_ref()))
+            .transpose()?;
         let cline = super::session_config::registered_cline(agent);
         let cline_image_package = if sdk.is_none() && !managed_copilot {
             super::handshake::cline_text_only_image_package(agent)
         } else {
             None
         };
-        let minimax = super::session_config::Dialect::is_registered_minimax(agent);
+        let minimax = super::session_config::Dialect::minimax_launch(agent)?;
+        let process = process.with_minimax_protection(minimax);
         let codebuddy_conversation = !candidate
             && key.conversation_id.is_some()
             && account_query == Some(super::account_query::AccountQuery::CodeBuddy)
@@ -750,33 +772,8 @@ impl AcpManager {
         let identity_read = super::identity_read::Availability::new(account_query);
         let session_tools = super::session_tools::Availability::new(agent);
         let live_status_enabled = super::recipes::goose_acp(agent);
-        let opencode_tool_outcomes = super::browser_capability::reviewed_opencode_launch(agent);
-        let kilo_shell_exit = if agent.id == "registry:kilo" {
-            let row = agent.clone();
-            let data = self.data_dir.clone();
-            store
-                .run(move |store| Ok(super::auth_route::managed_kilo(&row, store, &data)))
-                .await
-                .unwrap_or(false)
-        } else {
-            false
-        };
-        let devin_tool_outcomes = if cfg!(all(target_os = "macos", target_arch = "aarch64"))
-            && agent.id == "registry:devin"
-            && agent.source == "registry"
-            && agent.args == ["acp"]
-        {
-            let row = agent.clone();
-            let data = self.data_dir.clone();
-            store
-                .run(move |store| {
-                    super::preparation_actions::has_registry_installation(store, &row, &data)
-                })
-                .await
-                .unwrap_or(false)
-        } else {
-            false
-        };
+        let tool_launch =
+            super::live_status::ToolLaunch::review(agent, store, &self.data_dir).await;
         let receive_session_tools = session_tools.clone();
         let receive_workspace_access = workspace_access.clone();
         let receive_identity_read = identity_read.clone();
@@ -785,6 +782,7 @@ impl AcpManager {
             configuration_dialect: Default::default(),
             session_title_supported: false,
             live_status_enabled,
+            official_work: single_session_worker,
             tool_outcome_source: Default::default(),
             tool_media_enabled: super::tool_media::enabled(agent),
             history_supplement_source: super::history_supplement::OpeningSource::capture(
@@ -807,6 +805,35 @@ impl AcpManager {
         let agent_label_for_task = agent_label.clone();
         let handshake = Arc::new(std::sync::OnceLock::<Handshake>::new());
         let account = Arc::new(Mutex::new(None));
+
+        // The store, runtime and previous owner may all have awaited work
+        // since the credential was read. Drop the private launch on change.
+        if let Some(launch) = work.take() {
+            work = Some(launch.before_start().await?);
+        }
+        if let Some(resource) = resource {
+            resource.before_start(store, registered, cwd, service.as_ref())?;
+        }
+        if let Some(relay) = service_relay
+            .as_ref()
+            .or_else(|| copilot.as_ref().map(|(_, launch)| &launch.relay))
+        {
+            let authority = resource.ok_or("无法核对模型服务的连接授权")?;
+            authority.watch_relay(relay.observe_denial(
+                store,
+                &authority.service_id,
+                &authority.binding.revision,
+            )?)?;
+        }
+        if let Some(existing) = existing {
+            let checked = crate::compute::resources::existing(store, registered, cwd, pooled)?;
+            if existing.revision() != checked.revision() {
+                return Err("连接权限已改变，请重新核实".into());
+            }
+            life.existing
+                .set(existing)
+                .map_err(|_| "无法核实原连接权限")?;
+        }
 
         // Reserve the key before spawning: a concurrent connect() waits on
         // this CONNECTING entry instead of starting a duplicate process.
@@ -900,7 +927,7 @@ impl AcpManager {
         );
         let receive_observer = observer.clone();
         let published_observer = observer.clone();
-        let receive_routes = life.routes.clone();
+        let receive_life = life.clone();
         let ingress_probe = life.ingress.clone();
         let task_agent_id = agent.id.clone();
         let closing_sessions = sessions.clone();
@@ -927,7 +954,7 @@ impl AcpManager {
                             Handled::Yes => return Ok(Handled::Yes),
                             Handled::No { message, .. } => message,
                         };
-                        receive_routes.dispatch(dispatch)
+                        receive_life.routes.dispatch_with_resource(dispatch, receive_life.resource.get().map(Arc::as_ref))
                     },
                     agent_client_protocol::on_receive_dispatch!(),
                 )
@@ -976,7 +1003,7 @@ impl AcpManager {
                         .map(move |value| {
                             let decoded = Handshake::decode(value)
                                 .map(|handshake| handshake.with_vibe_public_auth(vibe_public_auth)
-                                    .with_reviewed_image_transport(cline_image_package));
+                                    .with_reviewed_image_transport(cline_image_package, minimax.is_some()));
                             if decoded.is_ok() { decode_diagnostics.accepted(); }
                             decoded
                         }).block_task().await {
@@ -989,15 +1016,19 @@ impl AcpManager {
                     let mut ops = ops;
                     ops.session_title_supported = init_response.session_title_supported;
                     ops.tool_outcome_source = super::live_status::ToolOutcomeSource::from_initialize(
-                        kilo_shell_exit, opencode_tool_outcomes, devin_tool_outcomes, &init_response,
+                        tool_launch, &init_response,
                     );
                     ops.configuration_dialect = if codebuddy_conversation {
                         super::session_config::Dialect::CodeBuddy
+                    } else if selected_opencode {
+                        super::session_config::Dialect::OpenCodeService
                     } else if cline {
                         super::session_config::Dialect::Cline
-                    } else if minimax
-                        && super::session_config::Dialect::is_minimax_handshake(&init_response)
-                    {
+                    } else if let Some(version) = minimax {
+                        if !super::session_config::Dialect::is_minimax_handshake(&init_response, version) {
+                            let _ = init_tx.send(Err(InitializeFailure::ServiceRuntimeUnverified));
+                            return Err(agent_client_protocol::Error::internal_error());
+                        }
                         super::session_config::Dialect::MiniMax
                     } else {
                         super::session_config::Dialect::for_connection(managed_vibe, &init_response)
@@ -1009,10 +1040,12 @@ impl AcpManager {
                     ops.async_task_protocol = super::async_tasks::Protocol::from_initialize(
                         &task_agent_id, &init_response.public_json(), codebuddy_conversation,
                     );
-                    // A configured service owns this fresh process. Do not
-                    // publish ready or admit session work until the official
-                    // route has been declared, applied and read back. Failure
-                    // cannot fall through to the Agent's saved account.
+                    // Never fall back to the saved account when a selected service fails.
+                    if let Some(version) = goose_version
+                        && !goose::verify_runtime(&cx, &ops.session_tools, &version, &init_response).await {
+                        let _ = init_tx.send(Err(InitializeFailure::ServiceRuntimeUnverified));
+                        return Err(agent_client_protocol::Error::internal_error());
+                    }
                     if let Some(delivery) = service_delivery
                         && delivery.apply(&cx, &init_response).await.is_err()
                     {
@@ -1136,6 +1169,9 @@ impl AcpManager {
                 };
                 diagnostics.outcome(match failure {
                     InitializeFailure::Failed => Outcome::Failed,
+                    InitializeFailure::ServiceRuntimeUnverified => {
+                        Outcome::ServiceRuntimeUnverified
+                    }
                     InitializeFailure::Timeout => Outcome::Timeout,
                     InitializeFailure::Ended => Outcome::Ended,
                     InitializeFailure::StartFailed => Outcome::StartFailed,
@@ -1160,7 +1196,6 @@ impl AcpManager {
                 return Err("无法核对原对话的位置，请检查所选程序".into());
             }
         }
-        use super::service_config::{copilot, goose};
         let verified_text_worker = init_response
             .typed
             .agent_info
@@ -1168,13 +1203,20 @@ impl AcpManager {
             .is_some_and(|worker| worker.name == "farfold-copilot-sdk-text")
             && init_response.typed.agent_capabilities.load_session
             && init_response.auth_ids().is_empty();
-        if (managed_copilot && !verified_text_worker)
+        let verified_caller = match opencode_owner {
+            Some(owner) => {
+                owner
+                    .bind(&startup_process, &agent.command, &init_response)
+                    .await
+            }
+            None => true,
+        };
+        if !verified_caller
+            || (managed_copilot && !verified_text_worker)
             || (!managed_copilot
                 && service.is_some()
-                && ((copilot::registered(agent)
-                    && copilot::verify_runtime(&init_response, copilot_api_type).is_err())
-                    || (goose::registered(agent)
-                        && goose::verify_runtime(&init_response).is_err())))
+                && copilot::registered(agent)
+                && copilot::verify_runtime(&init_response, copilot_api_type).is_err())
         {
             diagnostics.outcome(Outcome::ServiceRuntimeUnverified);
             return Err("AGENT_OPEN_SERVICE_RUNTIME_UNVERIFIED".into());

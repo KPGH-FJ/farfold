@@ -1,0 +1,4 @@
+[env]
+# Compile the Windows isolation SDK without its optional diagnostic component.
+# Fixed build input. No application or user setting can enable the component.
+MXC_TELEMETRY_COMPONENT_PATH = { value = "", force = true }

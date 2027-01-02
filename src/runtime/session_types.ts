@@ -109,8 +109,12 @@ export interface ToolCallView extends ReportedDetailsOwner {
   status: string;
   /** Exact official outcome evidence from a live stop or history. */
   historyOutcome?: import("./history_tool_outcomes").HistoryToolOutcome;
+  /** An omitted category is different from an explicitly reported "other". */
+  kindOmitted?: true;
+  /** First observed before the current input's ordered handoff. Display only. */
+  beforePrompt?: true;
   /** A structured result conflicts with the reported command status. */
-  resultUnconfirmed?: true;
+  resultUnconfirmed?: true | "background";
   locations: ToolLocation[];
   content: ToolContent[];
   /** Local observation time; 0 means the start was not observed (e.g. replay). */
@@ -179,6 +183,8 @@ export type ThreadItem = (
       label?: string;
       /** In-memory marker set only by the ordinary notification route. */
       streamNeutral?: true;
+      /** Only an owned reply observed before this turn's handoff can set this. */
+      earlierReplyId?: string;
       time: number;
     }
   | { kind: "notice"; id: string; message: string; time: number }
@@ -308,6 +314,7 @@ export interface ThreadState extends ReportedDetailsOwner {
   cwd: string;
   nativeSessionId: string;
   service?: import("./credentials").ServiceIdentity;
+  serviceBinding?: { revision: string; source?: string; confirm?: true };
   serviceContext?: string;
   /** Exact wire model option for the connection's selected service. */
   serviceModelValue?: string;
@@ -351,6 +358,8 @@ export interface ThreadState extends ReportedDetailsOwner {
     dispatched: boolean;
     deliveryConfirmed: boolean;
   };
+  /** Latest local offer on this session's ordered update stream. Live only. */
+  replyStream?: { connectionId: string; receipt: number };
   promptAdmission?: import("./prompt_admission").PromptAdmissionView | null;
   configuring: boolean;
   /** Only this conversation has a tool change awaiting official recheck. */
@@ -386,6 +395,8 @@ export interface ThreadState extends ReportedDetailsOwner {
   conversationAccess?: import("./conversation_access").ZeroSendAccess;
   /** Write access confirmed for this official connection. */
   workspaceWriteVerified?: true;
+  /** Read-only working conversation, distinct from a zero-send check. */
+  readOnlyWorkVerified?: true;
   usage: import("./session_usage").ReportedUsage | null;
   sessionTokens: import("./session_usage").ReportedTokens | null;
   availableCommands: AvailableCommand[];

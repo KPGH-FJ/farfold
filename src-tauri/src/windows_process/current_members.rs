@@ -315,6 +315,32 @@ impl Current {
         }
     }
 }
+/// Disposable, read-only handles for service initialization. Never modify
+/// the retirement counters or adopt an object from outside the original Job.
+pub(super) fn service_members(job: HANDLE) -> Option<Vec<(u32, Handle)>> {
+    #[cfg(test)]
+    let snapshot = list(job, &mut None).ok()?;
+    #[cfg(not(test))]
+    let snapshot = list(job).ok()?;
+    let mut members = Vec::new();
+    for &pid in snapshot.ids() {
+        let Lookup::Object(handle) = native_lookup(pid).ok()? else {
+            continue;
+        };
+        let mut belongs = 0;
+        // SAFETY: both owned handles stay open through these calls.
+        if unsafe { IsProcessInJob(handle.0, job, &mut belongs) } == 0 || belongs == 0 {
+            return None;
+        }
+        match unsafe { WaitForSingleObject(handle.0, 0) } {
+            WAIT_TIMEOUT => members.push((pid, handle)),
+            WAIT_OBJECT_0 => continue,
+            _ => return None,
+        }
+    }
+    Some(members)
+}
+
 fn native_lookup(pid: u32) -> io::Result<Lookup> {
     // Only validated, nonzero DWORD process IDs from this Job reach here.
     // No TERMINATE rights and no privilege adjustment for a listed candidate.

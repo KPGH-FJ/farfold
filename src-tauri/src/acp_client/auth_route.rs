@@ -15,7 +15,7 @@ mod copilot;
 pub(crate) use super::api_key_auth::ProtocolApiKey;
 
 pub(super) fn verified_copilot_package(row: &AgentRow, store: &MetaStore, data: &Path) -> bool {
-    copilot::verify(row, store, data).is_some()
+    copilot::verify(row, store, data, None).is_some()
 }
 
 #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
@@ -25,8 +25,7 @@ pub(super) fn copilot_sdk_program(
     data: &Path,
     installation: &str,
 ) -> Option<PathBuf> {
-    let target = copilot::verify(row, store, data)?;
-    (target.installation_id == installation).then_some(target.platform)
+    Some(copilot::verify(row, store, data, Some(installation))?.platform)
 }
 
 #[cfg(test)]
@@ -45,7 +44,7 @@ pub(crate) fn managed_terminal_proof(
 ) -> ManagedTerminalProof {
     ManagedTerminalProof {
         kilo: managed_kilo(row, store, data),
-        copilot: copilot::verify(row, store, data),
+        copilot: copilot::verify(row, store, data, None),
     }
 }
 

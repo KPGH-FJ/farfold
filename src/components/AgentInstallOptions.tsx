@@ -15,7 +15,11 @@ import type { AgentSetupProgress } from "./AgentSetup";
 export function useInstallationReview(
   progress: AgentSetupProgress,
   onProgress: (next: AgentSetupProgress) => void,
-  card?: { localScanComplete?: boolean; programEnv?: string | null },
+  card?: {
+    localScanComplete?: boolean;
+    programEnv?: string | null;
+    registryVersion?: string | null;
+  },
 ) {
   const [info, setInfo] = useState<PreparationInfo | null>(null);
   const [valid, setValid] = useState(true);
@@ -25,6 +29,9 @@ export function useInstallationReview(
     const current = live.current;
     return !current.info ||
       !current.valid ||
+      current.info.installationPlan?.blocked ||
+      (card?.registryVersion &&
+        current.info.installationPlan?.version !== card.registryVersion) ||
       (card?.localScanComplete &&
         card.programEnv &&
         current.info.dependencies.some((item) => item.status === "failed")) ||
@@ -37,6 +44,8 @@ export function useInstallationReview(
   };
   return {
     ready: read() !== null,
+    plan: info?.installationPlan,
+    officialConversationCheck: info?.officialConversationCheck,
     read,
     onInfoChange: (next: PreparationInfo | null) => {
       live.current.info = next;

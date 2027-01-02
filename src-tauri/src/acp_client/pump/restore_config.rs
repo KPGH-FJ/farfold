@@ -92,11 +92,12 @@ impl Plan {
             return Ok(None);
         };
         let object = record.as_object().ok_or(UNCONFIRMED)?;
-        if object.keys().any(|key| {
-            !matches!(
-                key.as_str(),
-                "choices" | "_farfoldConfig" | "_farfoldService"
-            )
+        if object.keys().any(|key| match key.as_str() {
+            "choices" | "_farfoldConfig" | "_farfoldService" => false,
+            super::super::session_config::minimax::TEXT_ONLY => {
+                dialect != super::super::session_config::Dialect::MiniMax
+            }
+            _ => true,
         }) {
             return Err(UNCONFIRMED.into());
         }

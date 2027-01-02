@@ -264,6 +264,7 @@ async function show(status = "completed", complete = true) {
   h.preview.mockResolvedValue({
     agentId: "a",
     cwd: row.cwd,
+    requestedCwd: row.cwd,
     nativeSessionId: row.nativeSessionId,
     purpose: "searchReadOnly",
     previewToken: "owned-token",

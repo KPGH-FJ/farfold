@@ -22,6 +22,7 @@ import { SETTINGS_REDESIGN as R } from "../runtime/settings_redesign_strings";
 import "../settings-library-redesign.css";
 import {
   historyEmptyMessage,
+  isTextOnlyHistoryError,
   IMPORT_STRINGS as S,
 } from "../runtime/import_strings";
 import { LIBRARY } from "../runtime/library_strings";
@@ -31,10 +32,12 @@ import { AgentLogo } from "./AgentLogo";
 import { chooseDirectory } from "../runtime/dialogs";
 import {
   captureProgramAuthentication,
+  hasActiveAuthentication,
   hasPendingProgramAuthenticationChange,
   pendingProgramAuthenticationChange,
   subscribeAuthenticationChanges,
 } from "../runtime/authentication";
+import { AUTH_ACTIVITY_STRINGS } from "../runtime/auth_strings";
 import { subscribeCredentialChanges } from "../runtime/credentials";
 import {
   historyPreviewAgentKey,
@@ -57,41 +60,14 @@ import {
 } from "../runtime/history_saved_rows";
 import { agentOpenError } from "../runtime/ui_error";
 import { importConversationBatch } from "./ImportConversations.batch";
+import {
+  matchesListedPreview,
+  mergeLookupPage,
+  useHistoryLookups,
+} from "./ImportConversations.lookup";
 import { listedHistoryIndex } from "../runtime/listed_history_index";
 
 export { importConversationBatch } from "./ImportConversations.batch";
-
-interface LookupPagination {
-  cursor: string | null;
-  requested: ReadonlySet<string>;
-  repeated: boolean;
-}
-
-const EMPTY_PAGINATION: LookupPagination = {
-  cursor: null,
-  requested: new Set(),
-  repeated: false,
-};
-
-interface KnownReadSupport {
-  agentKey: string;
-  context: object;
-}
-
-interface LookupDraft {
-  rows: DiscoveredConversation[];
-  pagination: LookupPagination;
-  missingLocationCount: number;
-  searched: boolean;
-  choosing: boolean;
-  unsupported: boolean;
-  knownReadSupport: KnownReadSupport | null;
-  query: string;
-  selected: Set<string>;
-  previewId: string | null;
-  added: Record<string, AddedConversation>;
-  failed: Set<string>;
-}
 
 export function ImportConversations({
   agents,
@@ -142,25 +118,36 @@ export function ImportConversations({
   const requestedContext = `${requestRevision}\0${initialAgentId ?? ""}`;
   const requestedContextRef = useRef(requestedContext);
   requestedContextRef.current = requestedContext;
-  const [rows, setRows] = useState<DiscoveredConversation[]>([]);
-  const [pagination, setPagination] = useState(EMPTY_PAGINATION);
+  const lookup = useHistoryLookups(agents, agentId, lookupCwd);
+  const { source, draft, update } = lookup;
+  const {
+    rows,
+    pagination,
+    missingLocationCount,
+    searched,
+    unsupported,
+    query,
+    selected,
+    previewId,
+    added,
+    failed,
+    textOnly,
+    stale,
+  } = draft;
   const { cursor } = pagination;
-  const [missingLocationCount, setMissingLocationCount] = useState(0);
-  const [searched, setSearched] = useState(false);
   const [choosing, setChoosing] = useState(true);
   const [knownMode, setKnownMode] = useState(false),
     [knownFooter, setKnownFooter] = useState<HTMLDivElement | null>(null);
-  const [unsupported, setUnsupported] = useState(false);
-  const [knownReadSupport, setKnownReadSupport] =
-    useState<KnownReadSupport | null>(null);
-  const knownReadContexts = useRef(new Map<string, object>());
-  const [query, setQuery] = useState("");
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const setSelected = (
+    change: Set<string> | ((previous: Set<string>) => Set<string>),
+  ) =>
+    update(({ selected }) => ({
+      selected: typeof change === "function" ? change(selected) : change,
+    }));
   const [receivedPreview, setPreview] = useState<HistoryPreview | null>(null);
   const previewRef = useRef<HistoryPreview | null>(null);
   const previewInterest = useRef<PreviewInterest | null>(null);
   const pendingImports = useRef(new Set<PreviewInterest>());
-  const [previewId, setPreviewId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [listing, setListing] = useState(false);
   const inFlight = useRef(false);
@@ -179,69 +166,22 @@ export function ImportConversations({
     { cwd: string | null } | undefined
   >();
   const [message, setMessage] = useState<string | null>(null);
-  const [added, setAdded] = useState<Record<string, AddedConversation>>({});
-  const [failed, setFailed] = useState<Set<string>>(new Set());
-  const lookupDrafts = useRef(new Map<string, LookupDraft>());
   const agentLocations = useRef(new Map<string, string | null>());
-  useEffect(() => {
-    lookupDrafts.current.set(JSON.stringify([agentId, lookupCwd]), {
-      rows,
-      pagination,
-      missingLocationCount,
-      searched,
-      choosing,
-      unsupported,
-      knownReadSupport,
-      query,
-      selected,
-      previewId,
-      added,
-      failed,
-    });
-    agentLocations.current.set(agentId, lookupCwd);
-  }, [
-    agentId,
-    lookupCwd,
-    rows,
-    pagination,
-    missingLocationCount,
-    searched,
-    choosing,
-    unsupported,
-    knownReadSupport,
-    query,
-    selected,
-    previewId,
-    added,
-    failed,
-  ]);
   const restoreDiscovery = (nextAgent: string, nextCwd: string | null) => {
     lookupRevision.current++;
     known.reset();
-    const saved = lookupDrafts.current.get(
-      JSON.stringify([nextAgent, nextCwd]),
-    );
+    agentLocations.current.set(nextAgent, nextCwd);
     setAgentId(nextAgent);
     setLookupCwd(nextCwd);
-    setRows(saved?.rows ?? []);
-    setMissingLocationCount(saved?.missingLocationCount ?? 0);
-    setSearched(saved?.searched ?? false);
-    setChoosing(!saved?.searched);
+    setChoosing(!lookup.searched(nextAgent, nextCwd));
     setKnownMode(false);
-    setUnsupported(saved?.unsupported ?? false);
-    setKnownReadSupport(saved?.knownReadSupport ?? null);
-    setQuery(saved?.query ?? "");
-    setPagination(saved?.pagination ?? EMPTY_PAGINATION);
-    setPreviewId(saved?.previewId ?? null);
-    setSelected(new Set(saved?.selected));
-    setAdded(saved?.added ?? {});
-    setFailed(new Set(saved?.failed));
     setError(null);
     setPreparationCwd(undefined);
     setMessage(null);
   };
   const currentLookup = (revision: number, context: string) =>
     mounted.current &&
+    lookup.current() &&
     lookupRevision.current === revision &&
     requestedContextRef.current === context;
   const selectedAgentId = available.find((card) => card.id === agentId)?.id;
@@ -250,9 +190,7 @@ export function ImportConversations({
   );
   const selectedAgentKey = historyPreviewAgentKey(selectedAgent);
   const canReadKnown = () =>
-    !!knownReadSupport &&
-    knownReadSupport.agentKey === selectedAgentKey &&
-    knownReadSupport.context === knownReadContexts.current.get(agentId);
+    !!selectedAgent && draft.knownReadSupport && lookup.current();
   const newConversationAgentId =
     selectedAgent && isAgentPresentable(selectedAgent)
       ? selectedAgent.id
@@ -267,8 +205,9 @@ export function ImportConversations({
     selectedAgentKey,
     newConversationAgentId,
   ]);
-  const viewScope = useRef({ key: viewKey });
-  if (viewScope.current.key !== viewKey) viewScope.current = { key: viewKey };
+  const viewScope = useRef({ key: viewKey, source });
+  if (viewScope.current.key !== viewKey || viewScope.current.source !== source)
+    viewScope.current = { key: viewKey, source };
   const latestView = useRef({ rows, agentId, lookupCwd });
   latestView.current = { rows, agentId, lookupCwd };
   const currentListedRow = (
@@ -316,6 +255,7 @@ export function ImportConversations({
           active =
             !controller.signal.aborted &&
             openRef.current &&
+            !hasPendingProgramAuthenticationChange(agentId) &&
             currentLookup(revision, context) &&
             viewScope.current === scope &&
             latestView.current.agentId === agentId &&
@@ -340,15 +280,11 @@ export function ImportConversations({
     if (owner && !owner.inquiryCurrent()) owner.retire();
     for (const pending of pendingImports.current)
       if (!pending.inquiryCurrent()) pending.retire();
-  }, [viewKey, rows, index]);
+  }, [viewKey, rows, index, source]);
   useEffect(() => {
     const retire = (agent?: string) => {
-      if (agent) knownReadContexts.current.delete(agent);
-      else knownReadContexts.current.clear();
-      if (!agent || agent === agentIdRef.current) {
-        known.retire();
-        if (mounted.current) setKnownReadSupport(null);
-      }
+      lookup.invalidate(agent);
+      if (!agent || agent === agentIdRef.current) known.retire();
       const owner = previewInterest.current;
       if (owner && (!agent || owner.agentId === agent)) {
         owner.retire();
@@ -405,6 +341,7 @@ export function ImportConversations({
       .includes(query.trim().toLocaleLowerCase());
   });
   const canAdd = (r: DiscoveredConversation) =>
+    !textOnly.has(r.nativeSessionId) &&
     !r.locationConflict &&
     savedIndex.accepts(r, added[r.nativeSessionId]?.saved.id) &&
     r.canLoad &&
@@ -439,7 +376,7 @@ export function ImportConversations({
     if (mounted.current) setPreview(null);
   };
   const work = async (fn: () => Promise<void>) => {
-    if (inFlight.current) return;
+    if (inFlight.current || !lookup.current()) return;
     const revision = lookupRevision.current;
     const context = requestedContextRef.current;
     const scope = viewScope.current;
@@ -465,6 +402,22 @@ export function ImportConversations({
       if (mounted.current) setBusy(false);
     }
   };
+  const prior = useRef({ agentId, source });
+  useEffect(() => {
+    if (prior.current.agentId === agentId && prior.current.source !== source) {
+      known.reset();
+      setPreview(null);
+      setKnownMode(false);
+      setError(null);
+      setPreparationCwd(undefined);
+      setMessage(null);
+      // An idle preview still owns a native read. Close that exact receipt
+      // now; an in-flight job remains responsible for its own late result.
+      if (openRef.current && (previewRef.current || known.needsClose))
+        void work(release);
+    }
+    prior.current = { agentId, source };
+  }, [agentId, source]);
   useEffect(() => {
     if (!open) void work(release);
   }, [open]);
@@ -573,12 +526,12 @@ export function ImportConversations({
         viewScope.current !== scope
       )
         return;
-      setPreviewId(null);
-      setKnownReadSupport(null);
+      // A fresh list during login could still belong to the old account.
+      if (hasActiveAuthentication(agentId))
+        throw new Error(AUTH_ACTIVITY_STRINGS.busyOther);
+      update({ previewId: null, knownReadSupport: false });
       setListing(true);
       const authentication = captureProgramAuthentication(agentId);
-      const knownReadContext = knownReadContexts.current.get(agentId) ?? {};
-      knownReadContexts.current.set(agentId, knownReadContext);
       const page = await discoverHistory(
         agentId,
         requestedCursor ?? undefined,
@@ -606,68 +559,27 @@ export function ImportConversations({
         viewScope.current !== scope
       )
         return;
-      const previousRows = new Map(
-        rows.map((row) => [row.nativeSessionId, row]),
+      update((previous) =>
+        mergeLookupPage(previous, page, requestedCursor, canAdd),
       );
-      const merged = more
-        ? new Map(previousRows)
-        : new Map<string, DiscoveredConversation>();
-      for (const row of page.sessions) {
-        const existing = merged.get(row.nativeSessionId);
-        if (existing?.locationConflict) continue;
-        merged.set(
-          row.nativeSessionId,
-          existing && existing.cwd !== row.cwd
-            ? { ...existing, locationConflict: true }
-            : row,
-        );
-      }
-      const nextRows = [...merged.values()];
-      setRows(nextRows);
-      const retainEligible = (previous: Set<string>) =>
-        new Set(
-          nextRows
-            .filter((row) => {
-              const original = previousRows.get(row.nativeSessionId);
-              return (
-                canAdd(row) &&
-                previous.has(row.nativeSessionId) &&
-                !!original &&
-                !original.locationConflict &&
-                historyPreviewRowKey(original) === historyPreviewRowKey(row)
-              );
-            })
-            .map((row) => row.nativeSessionId),
-        );
-      setSelected(retainEligible);
-      setFailed(retainEligible);
-      const requested = new Set(requestedCursor ? pagination.requested : []);
-      if (requestedCursor) requested.add(requestedCursor);
-      const nextCursor = page.nextCursor || null;
-      const repeated = nextCursor !== null && requested.has(nextCursor);
-      setPagination({
-        cursor: repeated ? null : nextCursor,
-        requested,
-        repeated,
-      });
-      setMissingLocationCount(
-        (count) => (more ? count : 0) + (page.missingLocationCount ?? 0),
-      );
-      setSearched(true);
       setChoosing(false);
-      setUnsupported(page.status === "unsupported");
-      if (
-        page.canLoad === true &&
-        knownReadContexts.current.get(agentId) === knownReadContext
-      )
-        setKnownReadSupport({
-          agentKey: selectedAgentKey,
-          context: knownReadContext,
-        });
+    });
+  const restrictHistory = (id: string) =>
+    update((previous) => {
+      const selected = new Set(previous.selected);
+      const failed = new Set(previous.failed);
+      selected.delete(id);
+      failed.delete(id);
+      return { textOnly: new Set(previous.textOnly).add(id), selected, failed };
     });
   const view = (row: DiscoveredConversation) =>
     work(async () => {
-      if (!selectedAgent || !currentListedRow(row)) return;
+      if (
+        !selectedAgent ||
+        textOnly.has(row.nativeSessionId) ||
+        !currentListedRow(row)
+      )
+        return;
       const revision = lookupRevision.current;
       const context = requestedContextRef.current;
       const scope = viewScope.current;
@@ -681,7 +593,7 @@ export function ImportConversations({
         !currentListedRow(row)
       )
         return;
-      setPreviewId(row.nativeSessionId);
+      update({ previewId: row.nativeSessionId });
       if (row.alreadyAddedId || added[row.nativeSessionId]) return;
       if (!row.locationAvailable) throw new Error(S.locationHint);
       if (!row.canLoad) throw new Error(S.noLoad);
@@ -693,6 +605,10 @@ export function ImportConversations({
       const loaded = await readHistoryPreview(agentId, row, owner).catch(
         (reason) => {
           if (!owner.inquiryCurrent()) return null;
+          if (isTextOnlyHistoryError(reason)) {
+            restrictHistory(row.nativeSessionId);
+            return null;
+          }
           throw new Error(
             preparationFailure(reason, row.cwd, authentication)
               ? S.authRequired
@@ -708,6 +624,10 @@ export function ImportConversations({
         await release();
         return;
       }
+      if (!matchesListedPreview(loaded, agentId, row, "searchReadOnly")) {
+        await release();
+        throw new Error(S.loadFailed);
+      }
       setPreview(loaded);
       if (!loaded.replayComplete) throw new Error(S.loadFailed);
       if (!hasPreviewContent(loaded)) throw new Error(S.noContent);
@@ -719,21 +639,7 @@ export function ImportConversations({
       const context = requestedContextRef.current;
       const scope = viewScope.current;
       const eligible = targets.filter(canAdd);
-      const resultKey = JSON.stringify([agentId, lookupCwd]);
-      const originalDraft: LookupDraft = {
-        rows,
-        pagination,
-        missingLocationCount,
-        searched,
-        choosing,
-        unsupported,
-        knownReadSupport,
-        query,
-        selected,
-        previewId,
-        added,
-        failed,
-      };
+      const restricted = new Set<string>();
       const owners = new Map(
         eligible.map((row) => [row, createPreviewInterest(row)]),
       );
@@ -750,37 +656,53 @@ export function ImportConversations({
         if (!currentAction()) return;
         const completed = new Set<string>();
         const receipts: Record<string, AddedConversation> = {};
-        const { count, failures, cleanupFailed } =
-          await importConversationBatch(eligible, {
-            save: async (row) => {
-              const owner = owners.get(row);
-              if (!owner || !currentAction() || !owner.inquiryCurrent())
-                return null;
-              previewInterest.current = owner;
-              const current = await previewHistory(agentId, row, owner);
-              previewRef.current = current;
-              if (!owner.inquiryCurrent()) {
-                await release();
-                return null;
-              }
-              return commitHistoryPreview(current, row.title);
-            },
-            release,
-            onAdded: (nativeSessionId, saved) => {
-              completed.add(nativeSessionId);
-              receipts[nativeSessionId] = {
-                saved,
-                index: threads.getSnapshot().index,
-              };
-            },
-          });
+        const {
+          count,
+          failures: unsuccessful,
+          cleanupFailed,
+        } = await importConversationBatch(eligible, {
+          save: async (row) => {
+            const owner = owners.get(row);
+            if (!owner || !currentAction() || !owner.inquiryCurrent())
+              return null;
+            previewInterest.current = owner;
+            const current = await previewHistory(agentId, row, owner).catch(
+              (reason) => {
+                if (owner.inquiryCurrent() && isTextOnlyHistoryError(reason)) {
+                  restricted.add(row.nativeSessionId);
+                  restrictHistory(row.nativeSessionId);
+                }
+                throw reason;
+              },
+            );
+            previewRef.current = current;
+            if (!owner.inquiryCurrent()) {
+              await release();
+              return null;
+            }
+            if (!matchesListedPreview(current, agentId, row, "importPreview"))
+              throw new Error(S.loadFailed);
+            return commitHistoryPreview(current, row.title);
+          },
+          release,
+          onAdded: (nativeSessionId, saved) => {
+            completed.add(nativeSessionId);
+            receipts[nativeSessionId] = {
+              saved,
+              index: threads.getSnapshot().index,
+            };
+          },
+        });
         // Interest controls further reads and writes, not the outcome of a
         // commit already dispatched for this lookup. Retain its exact saved
         // receipt and explicit failures without publishing to another lookup.
-        const previous = lookupDrafts.current.get(resultKey) ?? originalDraft;
+        if (!lookup.current()) {
+          if (completed.size) await threads.refreshIndex();
+          return;
+        }
+        const failures = unsuccessful.filter((id) => !restricted.has(id));
         const settled = new Set([...completed, ...failures]);
-        const result: LookupDraft = {
-          ...previous,
+        update((previous) => ({
           added: { ...previous.added, ...receipts },
           selected: new Set([
             ...[...previous.selected].filter((id) => !completed.has(id)),
@@ -790,8 +712,11 @@ export function ImportConversations({
             ...[...previous.failed].filter((id) => !settled.has(id)),
             ...failures,
           ]),
-        };
-        lookupDrafts.current.set(resultKey, result);
+          previewId:
+            completed.size && !completed.has(previewId ?? "")
+              ? [...completed][0]
+              : previous.previewId,
+        }));
         if (
           !mounted.current ||
           lookupRevision.current !== revision ||
@@ -799,11 +724,6 @@ export function ImportConversations({
           latestView.current.lookupCwd !== lookupCwd
         )
           return;
-        setAdded(result.added);
-        setSelected(result.selected);
-        setFailed(result.failed);
-        if (completed.size && !completed.has(previewId ?? ""))
-          setPreviewId([...completed][0]);
         setMessage(count > 0 ? S.addedCount(count) : null);
         if (cleanupFailed) setError(S.cleanupFailed);
         else if (failures.length) setError(S.addFailed);
@@ -858,9 +778,17 @@ export function ImportConversations({
   const findSaved = (id: string, expected?: IndexRow) =>
     findSavedHistory(threads.getSnapshot().index, agentId, id, expected);
   const draftScope = JSON.stringify([agentId, requestedContext, open]);
-  const knownIdDraft = useRef({ scope: draftScope, value: "" });
-  if (knownIdDraft.current.scope !== draftScope)
-    knownIdDraft.current = { scope: draftScope, value: "" };
+  const knownIdDraft = useRef({ scope: draftScope, value: "", source, key: 0 });
+  if (
+    knownIdDraft.current.scope !== draftScope ||
+    knownIdDraft.current.source !== source
+  )
+    knownIdDraft.current = {
+      scope: draftScope,
+      value: "",
+      source,
+      key: knownIdDraft.current.key + 1,
+    };
   const canReadOfficial = !choosing && canReadKnown();
   const showingKnown = knownMode && !listing && canReadOfficial;
   const switchMode = (next: boolean) =>
@@ -900,7 +828,9 @@ export function ImportConversations({
       () => preparationFailure("AUTH_REQUIRED", cwd, authentication),
     );
   };
-  const previewRow = visible.find((r) => r.nativeSessionId === previewId);
+  const previewRow = visible.find(
+    (r) => r.nativeSessionId === previewId && !textOnly.has(r.nativeSessionId),
+  );
   const nextAdded =
     !selectedRows.length && message
       ? (rows.find(
@@ -915,23 +845,24 @@ export function ImportConversations({
     if (open && nextAdded && !busy && !showingKnown)
       nextPrimary.current?.focus();
   }, [open, nextAdded, busy, showingKnown]);
-  // Exactly three user-visible results: joined, nothing to join, or an
-  // incomplete/uncertain outcome whose technical detail stays collapsed.
+  // A retired lookup has no current result, including an empty result.
   const failedRows = rows.filter((r) => failed.has(r.nativeSessionId));
   const omittedAllLocations = rows.length === 0 && missingLocationCount > 0;
   const outcome =
     error || failed.size
       ? "incomplete"
-      : message
-        ? "imported"
-        : searched &&
-            !listing &&
-            !choosing &&
-            !pagination.repeated &&
-            !omittedAllLocations &&
-            (unsupported || !visible.length)
-          ? "none"
-          : null;
+      : stale
+        ? "changed"
+        : message
+          ? "imported"
+          : searched &&
+              !listing &&
+              !choosing &&
+              !pagination.repeated &&
+              !omittedAllLocations &&
+              (unsupported || !visible.length)
+            ? "none"
+            : null;
   const chooseAgent = (nextAgent: string) => {
     if (nextAgent === agentId) {
       if (searched) setChoosing(false);
@@ -998,7 +929,12 @@ export function ImportConversations({
   };
   const knownEntry = (
     <KnownHistoryImport
-      key={JSON.stringify([agentId, lookupCwd, requestRevision])}
+      key={JSON.stringify([
+        agentId,
+        lookupCwd,
+        requestRevision,
+        knownIdDraft.current.key,
+      ])}
       reader={known}
       idDraft={knownIdDraft.current}
       canReadOfficial={canReadOfficial}
@@ -1191,6 +1127,11 @@ export function ImportConversations({
               {knownEntry}
             </details>
           ))}
+        {!showingKnown && stale && !listing && (
+          <p className="history-hint" role="status">
+            {S.sourceChanged}
+          </p>
+        )}
         {!showingKnown && outcome === "incomplete" && (
           <div className="history-outcome partial" role="alert">
             <WarningCircleIcon size={20} />
@@ -1244,12 +1185,14 @@ export function ImportConversations({
         )}
         {!showingKnown && !choosing && !listing && searched && (
           <div className="history-search">
-            <input
-              aria-label={S.query}
-              placeholder={S.query}
-              value={query}
-              onChange={(e) => setQuery(e.target.value)}
-            />
+            {!stale && (
+              <input
+                aria-label={S.query}
+                placeholder={S.query}
+                value={query}
+                onChange={(e) => update({ query: e.target.value })}
+              />
+            )}
             <button
               type="button"
               className="btn btn-ghost"
@@ -1263,6 +1206,7 @@ export function ImportConversations({
         {!showingKnown &&
           !choosing &&
           !listing &&
+          !stale &&
           (outcome === "none" ? (
             <div className="history-empty">
               <ChatCircleTextIcon size={27} />
@@ -1282,7 +1226,7 @@ export function ImportConversations({
                 <button
                   type="button"
                   className="btn btn-ghost"
-                  onClick={() => setQuery("")}
+                  onClick={() => update({ query: "" })}
                 >
                   {S.clearQuery}
                 </button>
@@ -1339,7 +1283,11 @@ export function ImportConversations({
                       />
                       <button
                         type="button"
-                        disabled={busy || row.locationConflict}
+                        disabled={
+                          busy ||
+                          row.locationConflict ||
+                          textOnly.has(row.nativeSessionId)
+                        }
                         onClick={() => void view(row)}
                       >
                         <strong>{row.title ?? S.unknownTitle}</strong>
@@ -1382,6 +1330,11 @@ export function ImportConversations({
                           </>
                         )}
                       </button>
+                      {textOnly.has(row.nativeSessionId) && (
+                        <div className="history-row-failure" role="status">
+                          <small>{S.textOnlyHistory}</small>
+                        </div>
+                      )}
                       {failed.has(row.nativeSessionId) && canAdd(row) && (
                         <div className="history-row-failure">
                           <small>{S.rowFailed}</small>

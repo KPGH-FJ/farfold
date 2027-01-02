@@ -55,10 +55,9 @@ import {
   BookOpenIcon,
   CaretRightIcon,
 } from "@phosphor-icons/react";
-import type { AgentCardModel } from "../runtime/agents";
-import { promptCapabilities } from "../runtime/agents";
+import { promptCapabilities, type AgentCardModel } from "../runtime/agents";
 import { useConnectionHold } from "../runtime/connection_hold";
-import { ZERO_SEND_STRINGS } from "../runtime/conversation_access";
+import { ZERO_SEND_STRINGS as ACCESS } from "../runtime/conversation_access";
 import { ConversationAccessNotice } from "./ConversationAccessNotice";
 import { AgentLogo } from "./AgentLogo";
 import {
@@ -133,7 +132,7 @@ import { SessionOptionsList, sessionOptions } from "./SessionOptionsMenu";
 import { ReasoningControl } from "./ReasoningControl";
 import { useAuthenticationActivity } from "../runtime/authentication";
 import { PermissionControl } from "./PermissionControl";
-import { listCredentials } from "../runtime/credentials";
+import { useThreadServiceLabel } from "./useThreadServiceLabel";
 import { WORKSPACE_STRINGS as W } from "../runtime/workspace_strings";
 import { THREAD_VIEW_STRINGS as T } from "../runtime/thread_view_strings";
 import { ElicitationCard } from "./ElicitationCard";
@@ -264,7 +263,12 @@ export function ThreadView({
   const queueInput = useComposerDraft(`queue-edit:${thread.key}`);
   const readRequired = pendingPreparationRead(thread);
   const draftReadRequired = thread.identity === "draft" && readRequired;
-  const checkedTextReady = canSendConversationText(thread);
+  const readOnly = thread.readOnlyWorkVerified === true;
+  const writable = thread.workspaceWriteVerified === true;
+  const workAccess = readOnly || writable;
+  const mixedAccess =
+    workAccess &&
+    (readOnly === writable || !!thread.service || !!thread.conversationAccess);
   const artifactReturnFocus =
     artifactReturnFocusRef ?? localArtifactReturnFocus;
   const ownsContent = useContentOwner(thread, active);
@@ -425,24 +429,7 @@ export function ThreadView({
     if (!activeRef.current) return;
     onNewFromMessage?.(item);
   };
-  const [sourceLabel, setSourceLabel] = useState<string>(W.savedSource);
-  useEffect(() => {
-    let current = true;
-    if (!thread.service) return;
-    setSourceLabel(W.savedSource);
-    void listCredentials()
-      .then((items) => {
-        if (current)
-          setSourceLabel(
-            items.find((item) => item.id === thread.service?.id)?.label ??
-              STRINGS.service.unavailable,
-          );
-      })
-      .catch(() => undefined);
-    return () => {
-      current = false;
-    };
-  }, [thread.service?.id]);
+  const sourceLabel = useThreadServiceLabel(thread);
   const agent = useMemo(
     () => agents.find((a) => a.id === thread.agentId) ?? null,
     [agents, thread.agentId],
@@ -642,10 +629,34 @@ export function ThreadView({
     (openingDirectoryError ||
       work.error === ERROR_STRINGS.workDirectoryUnavailable ||
       folderCheck.rechecking);
+  const historyBlocked = thread.unrecoverable || thread.historyUnavailable;
   const recoveryNotice =
-    !thread.unrecoverable &&
-    !thread.historyUnavailable &&
+    !historyBlocked &&
     Boolean(thread.openError || thread.connectionLost || thread.sourceError);
+  let accessNotice;
+  if (mixedAccess) accessNotice = ACCESS.workAccessConflict;
+  else if (thread.conversationAccess)
+    accessNotice = thread.submitting
+      ? ACCESS.shortTextSending
+      : canSendConversationText(thread)
+        ? ACCESS.shortTextReady
+        : ACCESS.sendingUnavailable;
+  else if (draftReadRequired) accessNotice = C.readRequired;
+  else if (
+    workAccess &&
+    workDirectory &&
+    thread.connectionId &&
+    !recoveryBusy &&
+    !recoveryNotice &&
+    !historyBlocked &&
+    !choicesUnchecked &&
+    !thread.configuring &&
+    !thread.configError
+  )
+    accessNotice = readOnly
+      ? ACCESS.readOnlyWorkConfirmed
+      : ACCESS.workConfirmed;
+
   const recoveryDetails = (
     <>
       {thread.sourceError && <span>{STRINGS.service.reconnect}</span>}
@@ -718,10 +729,7 @@ export function ThreadView({
                 </span>
               </ErrorNotice>
             )}
-            {(thread.modelDrift ||
-              thread.configError ||
-              thread.unrecoverable ||
-              thread.historyUnavailable) && (
+            {(thread.modelDrift || thread.configError || historyBlocked) && (
               <div className="banner config-guard" role="status">
                 {thread.configError && (
                   <span className="config-guard-message">
@@ -762,8 +770,7 @@ export function ThreadView({
                     </button>
                   )}
                 {(thread.modelDrift || thread.configError) &&
-                  !thread.unrecoverable &&
-                  !thread.historyUnavailable && (
+                  !historyBlocked && (
                     <button
                       type="button"
                       className="btn btn-ghost"
@@ -779,9 +786,7 @@ export function ThreadView({
                         : STRINGS.repair.recheckConfig}
                     </button>
                   )}
-                {(thread.modelDrift ||
-                  thread.unrecoverable ||
-                  thread.historyUnavailable) && (
+                {(thread.modelDrift || historyBlocked) && (
                   <>
                     <span className="config-guard-message">
                       {readRequired
@@ -894,11 +899,6 @@ export function ThreadView({
                           {W.stepsPending}
                         </span>
                       )}
-                      {block.some(
-                        (item) =>
-                          item.kind === "tool" &&
-                          stepActivity(item.call) === "unknown",
-                      ) && <span>{STRINGS.thread.toolResultUnknown}</span>}
                       <ToolOutcomeChips items={block} activity={stepActivity} />
                       <CaretRightIcon
                         className="workspace-step-caret"
@@ -1184,7 +1184,7 @@ export function ThreadView({
           {active && (
             <StoppedWorkClose thread={thread} ownsView={ownsContent} failed />
           )}
-          {thread.conversationAccess && (
+          {thread.conversationAccess && !mixedAccess && (
             <ConversationAccessNotice access={thread.conversationAccess} />
           )}
           {active && showLatest && (
@@ -1260,6 +1260,7 @@ export function ThreadView({
             <div className="prepared-composer-host" ref={draftComposerRef} />
           ) : (
             <Composer
+              consentAgents={agents}
               contextChips={
                 browserPage?.taskKey === thread.key &&
                 browserPage.phase === "ready" ? (
@@ -1292,22 +1293,8 @@ export function ThreadView({
               suppressThreadOpenError={
                 recoveryNotice || Boolean(thread.openError)
               }
-              disabled={draftReadRequired}
-              note={
-                thread.conversationAccess
-                  ? thread.submitting
-                    ? ZERO_SEND_STRINGS.shortTextSending
-                    : checkedTextReady
-                      ? ZERO_SEND_STRINGS.shortTextReady
-                      : ZERO_SEND_STRINGS.sendingUnavailable
-                  : draftReadRequired
-                    ? C.readRequired
-                    : thread.workspaceWriteVerified &&
-                        !thread.connectionLost &&
-                        !thread.openError
-                      ? ZERO_SEND_STRINGS.workConfirmed
-                      : undefined
-              }
+              disabled={draftReadRequired || mixedAccess}
+              note={accessNotice}
               prepareAction={draftReadRequired ? onGoSettings : undefined}
               onSend={
                 thread.identity === "draft"
@@ -1342,6 +1329,11 @@ export function ThreadView({
                         <span>{agent?.name ?? thread.agentId}</span>
                         <span className="workspace-identity-model">
                           {modelLabel}
+                          {thread.identity === "established" &&
+                            thread.service &&
+                            !thread.uncertainPrompt &&
+                            !thread.connectionOutcomeUnknown &&
+                            " · " + sourceLabel}
                         </span>
                       </>
                     }
@@ -1402,6 +1394,11 @@ export function ThreadView({
                             <dt>服务来源</dt>
                             <dd>
                               {thread.service ? sourceLabel : W.existingSource}
+                              {thread.service &&
+                                thread.serviceBinding?.source &&
+                                !thread.uncertainPrompt &&
+                                !thread.connectionOutcomeUnknown &&
+                                " · " + thread.serviceBinding.source}
                             </dd>
                           </dl>
                           {thread.connectionId &&
@@ -1453,6 +1450,7 @@ export function ThreadView({
       </div>
       {active && resend.open && (
         <MessageResendDialog
+          consentAgents={agents}
           thread={thread}
           imageEnabled={imageOk}
           audioEnabled={audioCapability(agent?.handshake)}

@@ -81,7 +81,7 @@ pub(super) fn touch_resolved_session(
     }
     if store
         .codex_app_server_owner(&id)?
-        .is_some_and(|owner| !owner.workspace_write)
+        .is_some_and(|owner| owner.work_scope().is_none())
     {
         return store
             .get_session(&id)?

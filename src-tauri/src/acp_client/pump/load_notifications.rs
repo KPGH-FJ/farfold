@@ -35,7 +35,7 @@ impl Drop for Opening {
 
 pub(super) struct State {
     pub(super) replayed_message: bool,
-    pub(super) pi_sdk_history: bool,
+    pub(super) worker_history: bool,
     pub(super) permission_ids: Vec<String>,
     pub(super) elicitation_ids: Vec<String>,
     pub(super) tools: super::super::tool_activity::ToolActivity,
@@ -52,7 +52,7 @@ impl State {
         let (expiry_tx, expiry_rx) = mpsc::unbounded_channel();
         Self {
             replayed_message: false,
-            pi_sdk_history: false,
+            worker_history: false,
             permission_ids: Vec::new(),
             elicitation_ids: Vec::new(),
             tools: super::super::tool_activity::ToolActivity::new(ops.life.clone()),
@@ -130,14 +130,13 @@ impl State {
         (ops, presentation): (&SessionOps, &super::super::live_status::Owner),
     ) {
         let history_outcome = match &dispatch {
-            Dispatch::Notification(message) if self.pi_sdk_history => {
-                super::super::pi_sdk::stopped_history_event(
-                    message.method(),
-                    message.params(),
-                    session_id,
-                    &ops.connection_id,
-                )
-            }
+            Dispatch::Notification(message) if self.worker_history => history_event(
+                message.method(),
+                message.params(),
+                session_id,
+                &ops.connection_id,
+                ops.official_work,
+            ),
             _ => None,
         };
         if let Dispatch::Notification(message) = &dispatch
@@ -188,6 +187,52 @@ impl State {
     }
 }
 
+fn history_event(
+    method: &str,
+    params: &Value,
+    session_id: &str,
+    connection_id: &str,
+    official_work: bool,
+) -> Option<Value> {
+    if method != "_farfold/session/history_outcome"
+        || params.as_object()?.len() != 3
+        || params.get("sessionId")?.as_str()? != session_id
+    {
+        return None;
+    }
+    let kind = match params.get("stopReason")?.as_str()? {
+        "aborted" => "historicalReplyStopped",
+        "failed" if official_work => "historicalReplyFailed",
+        _ => return None,
+    };
+    let message_id = params.get("userMessageId")?.as_str()?;
+    if official_work {
+        // Codex work keys each item by the original turn and item IDs.
+        let (turn, item) = message_id.split_once(':')?;
+        for id in [turn, item] {
+            if id.is_empty()
+                || id.len() > 256
+                || !id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+            {
+                return None;
+            }
+        }
+    } else if message_id.trim().is_empty()
+        || message_id.len() > 128
+        || message_id.chars().any(char::is_control)
+    {
+        return None;
+    }
+    Some(serde_json::json!({
+        "kind": kind,
+        "nativeSessionId": session_id,
+        "connectionId": connection_id,
+        "userMessageId": message_id
+    }))
+}
+
 pub(super) fn observe_failure(
     dispatch: &Dispatch,
     failures: &mut super::super::failures::FailureTracker,
@@ -211,9 +256,63 @@ mod tests {
     use super::*;
     use std::sync::atomic::AtomicUsize;
 
+    #[test]
+    fn stopped_history_needs_exact_session_and_message_evidence() {
+        let method = "_farfold/session/history_outcome";
+        let params =
+            serde_json::json!({"sessionId":"s","userMessageId":"root","stopReason":"aborted"});
+        assert_eq!(
+            history_event(method, &params, "s", "opened", false).unwrap(),
+            serde_json::json!({"kind":"historicalReplyStopped","nativeSessionId":"s","connectionId":"opened","userMessageId":"root"})
+        );
+        assert!(history_event("session/update", &params, "s", "opened", false).is_none());
+        assert!(history_event(method, &params, "other", "opened", false).is_none());
+        for (field, value) in [
+            ("stopReason", "unknown"),
+            ("stopReason", "failed"),
+            ("other", "extra"),
+            ("userMessageId", ""),
+            ("userMessageId", "  "),
+            ("userMessageId", "a\nb"),
+            ("userMessageId", &"界".repeat(43)),
+        ] {
+            let mut changed = params.clone();
+            changed[field] = serde_json::json!(value);
+            assert!(history_event(method, &changed, "s", "opened", false).is_none());
+        }
+    }
+
+    #[test]
+    fn official_work_keeps_interrupted_and_failed_distinct_in_the_original_load() {
+        let method = "_farfold/session/history_outcome";
+        for (reason, kind) in [
+            ("failed", "historicalReplyFailed"),
+            ("aborted", "historicalReplyStopped"),
+        ] {
+            let params = serde_json::json!({"sessionId":"s","userMessageId":"previous-turn:question","stopReason":reason});
+            let expected = serde_json::json!({"kind":kind,"nativeSessionId":"s","connectionId":"connection","userMessageId":"previous-turn:question"});
+            assert_eq!(
+                history_event(method, &params, "s", "connection", true),
+                Some(expected)
+            );
+            assert!(history_event(method, &params, "foreign", "connection", true).is_none());
+            for id in [
+                "question",
+                ":id",
+                "id:",
+                "bad:id:tail",
+                "turn:bad value",
+                &format!("turn:{}", "a".repeat(257)),
+            ] {
+                let mut unowned = params.clone();
+                unowned["userMessageId"] = serde_json::json!(id);
+                assert!(history_event(method, &unowned, "s", "connection", true).is_none());
+            }
+        }
+    }
     fn frame(sequence: usize) -> Dispatch {
         Dispatch::Notification(UntypedMessage::new("session/update", serde_json::json!({
-            "sessionId":"finite-prefix", "update":{"sessionUpdate":"future_owned_update","sequence":sequence}
+            "sessionId":"short-load", "update":{"sessionUpdate":"future_owned_update","sequence":sequence}
         })).unwrap())
     }
 
@@ -226,6 +325,7 @@ mod tests {
             configuration_dialect: Default::default(),
             session_title_supported: false,
             live_status_enabled: false,
+            official_work: false,
             tool_outcome_source: Default::default(),
             tool_media_enabled: false,
             history_supplement_source: None,
@@ -233,13 +333,13 @@ mod tests {
             workspace_access: crate::acp_client::workspace_access::Availability::new(None),
             async_task_protocol: Default::default(),
             opening: None,
-            connection_id: "finite-prefix-connection".into(),
+            connection_id: "short-load-connection".into(),
             verify_identity: Arc::new(|_, _, _| Ok(None)),
             elicitations: forms.clone(),
             inquiries: crate::acp_client::elicitation::ConnectionElicitations::new(
                 forms,
                 life.clone(),
-                "finite-prefix-connection".into(),
+                "short-load-connection".into(),
             ),
             life: life.clone(),
             prompt_escrow: Default::default(),
@@ -268,27 +368,15 @@ mod tests {
         let operation = Operation::new();
         let owner = super::super::super::live_status::Owner::loading(
             &ops,
-            "finite-prefix",
+            "short-load",
             crate::acp_client::open_purpose::OpenPurpose::Conversation,
             None,
             &operation,
         );
-        let mut prefix = State::new("finite-prefix", &ops);
-        prefix.drain(
-            "finite-prefix",
-            &mut inbox,
-            &events,
-            &pending,
-            (&ops, &owner),
-        );
+        let mut prefix = State::new("short-load", &ops);
+        prefix.drain("short-load", &mut inbox, &events, &pending, (&ops, &owner));
         assert_eq!(*seen.lock().unwrap(), vec![0, 1, 2]);
-        prefix.drain(
-            "finite-prefix",
-            &mut inbox,
-            &events,
-            &pending,
-            (&ops, &owner),
-        );
+        prefix.drain("short-load", &mut inbox, &events, &pending, (&ops, &owner));
         assert_eq!(*seen.lock().unwrap(), vec![0, 1, 2, 3, 4, 5]);
         let mut remaining = Vec::new();
         while let Ok(Dispatch::Notification(message)) = inbox.try_recv() {

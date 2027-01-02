@@ -110,6 +110,7 @@ import {
 } from "../runtime/draft_storage";
 export function Composer({
   thread,
+  consentAgents,
   imageEnabled,
   imageInputBlocked = currentModelImageInputBlock(thread),
   audioEnabled,
@@ -145,6 +146,7 @@ export function Composer({
   sendActionLabel,
 }: {
   thread: ThreadState | null;
+  consentAgents?: import("../runtime/agents").AgentCardModel[];
   imageEnabled: boolean;
   /** Override only when this editor uses a separately verified owner. */
   imageInputBlocked?: ImageInputBlock | null;
@@ -285,7 +287,10 @@ export function Composer({
       el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
     }
   }, [text, storageKey]);
-  const workCwd = thread?.cwd ?? workContext?.cwd ?? null;
+  const workCwd =
+    thread?.cwd ??
+    workContext?.cwd ??
+    (workPolicy?.ready ? (workPolicy.cwd ?? null) : null);
   const workAgentId = thread?.agentId ?? workContext?.agentId ?? null;
   const openedConnectionId =
     thread?.identity === "established" &&
@@ -577,7 +582,16 @@ export function Composer({
     areaRef.current?.focus();
   };
   const [sendAttempt, setSendAttempt] = useState(0);
-  const { send: doSend, configChanged } = useComposerSend({
+  const {
+    send: doSend,
+    continueQueue,
+    queueError,
+    configChanged,
+    consentDialog,
+  } = useComposerSend({
+    consentAgents,
+    areaRef,
+    active,
     input,
     draftKey: storageKey,
     errorContext,
@@ -810,6 +824,7 @@ export function Composer({
         }
       }}
     >
+      {consentDialog}
       {draftSave.error && (
         <ErrorNotice message={draftSave.error}>
           <button
@@ -986,7 +1001,10 @@ export function Composer({
               (thread?.submitting && i === 0);
             return (
               <li key={queuedMessageKey(blocks)} className="queued">
-                <span className="q-tag" aria-label={`待发第 ${position} 条`}>
+                <span
+                  className="q-tag"
+                  aria-label={SEND.queuedPosition(position)}
+                >
                   {position}
                 </span>
                 <QueuedMessagePreview blocks={blocks} />
@@ -1064,6 +1082,9 @@ export function Composer({
           onClose={() => setUncertainReview(null)}
         />
       )}
+      {count > 0 && !skip && queueError && (
+        <ErrorNotice title={SEND.queuedPosition(1)} message={queueError} />
+      )}
       {count > 0 && (
         <div className="auth-note" style={{ marginTop: -4 }}>
           <span>
@@ -1082,9 +1103,7 @@ export function Composer({
               type="button"
               className="btn btn-ghost"
               disabled={disabled || !threads.canContinueQueue(thread)}
-              onClick={() =>
-                void threads.continueQueue(continuation.key, continuation)
-              }
+              onClick={() => void continueQueue(continuation)}
             >
               {STRINGS.repair.continueQueue}
             </button>

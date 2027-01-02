@@ -4,6 +4,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use std::future::Future;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener as BoundListener};
+#[cfg(unix)]
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::pin::Pin;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -18,6 +19,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{Semaphore, oneshot};
 use tokio::task::JoinSet;
 
+#[cfg(target_os = "macos")]
 #[path = "official_vpn.rs"]
 mod official_vpn;
 
@@ -270,7 +272,11 @@ impl WorkNetwork {
             .map_err(|_| Code::Unavailable)?;
         let mut entropy = [0_u8; 32];
         getrandom::fill(&mut entropy).map_err(|_| Code::Unavailable)?;
-        let password: String = entropy.iter().map(|byte| format!("{byte:02x}")).collect();
+        let password: Arc<str> = entropy
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>()
+            .into();
         let listener = ipv4.try_clone().map_err(|_| Code::Unavailable)?;
         let expected = format!("Basic {}", STANDARD.encode(format!("{USER}:{password}")));
         let (activation, wait) = oneshot::channel::<mpsc::SyncSender<()>>();
@@ -282,8 +288,12 @@ impl WorkNetwork {
             };
             // Until approval both sockets are only bound, so no earlier
             // handshake can leave a connection queued for this relay.
-            if unsafe { libc::listen(listener.as_raw_fd(), i32::from(limits.accepts.min(32))) } != 0
-            {
+            let backlog = i32::from(limits.accepts.min(32));
+            #[cfg(unix)]
+            let listening = unsafe { libc::listen(listener.as_raw_fd(), backlog) } == 0;
+            #[cfg(windows)]
+            let listening = socket2::SockRef::from(&listener).listen(backlog).is_ok();
+            if !listening {
                 return;
             }
             let Ok(listener) = TcpListener::from_std(listener) else {
@@ -318,7 +328,7 @@ impl WorkNetwork {
             #[cfg(test)]
             counts,
             port,
-            password: password.into(),
+            password,
         })
     }
 
@@ -361,6 +371,10 @@ impl WorkNetwork {
     }
 }
 
+#[cfg(windows)]
+use system_proxy::bind_without_listening;
+
+#[cfg(unix)]
 fn bind_without_listening(address: SocketAddr) -> io::Result<BoundListener> {
     let family = if address.is_ipv4() {
         libc::AF_INET
@@ -529,6 +543,9 @@ impl Route {
                     .filter(|target| public_address(target.ip()))
                     .take(8)
                     .collect();
+                #[cfg(windows)]
+                let _ = allow_work_vpn;
+                #[cfg(target_os = "macos")]
                 if targets.is_empty() && allow_work_vpn {
                     return official_vpn::connect(&addresses).await;
                 }
@@ -734,6 +751,11 @@ async fn copy_tunnel_direction(
         .inspect_err(|error| trace.mark_io(ordinal, direction.shutdown_io, error))
 }
 
+#[cfg(windows)]
+#[path = "windows_route.rs"]
+mod system_proxy;
+
+#[cfg(target_os = "macos")]
 mod system_proxy {
     use super::{Route, io, numeric_loopback};
     use std::ffi::{CStr, c_char, c_void};

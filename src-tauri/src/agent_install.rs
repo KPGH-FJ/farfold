@@ -19,10 +19,8 @@ use sha2::{Digest, Sha256};
 use tauri::{AppHandle, Manager};
 
 use crate::acp_client::registry_release;
-use crate::agent_catalog::{AgentDef, AgentLaunch, RegistryAgent, def_for};
-use crate::agent_discovery::{
-    candidate_dirs, current_discovery_path, discover_def, probe_version, validate_executable_path,
-};
+use crate::agent_catalog::{AgentLaunch, RegistryAgent, def_for};
+use crate::agent_discovery::{current_discovery_path, probe_version, validate_executable_path};
 use crate::install_job::Job;
 use crate::meta_store::{AgentRow, MetaStore};
 use crate::node_runtime;
@@ -38,7 +36,7 @@ use archive::extract_archive;
 
 const ARCHIVE_TIMEOUT: Duration = Duration::from_secs(300);
 
-fn now_millis() -> i64 {
+pub(crate) fn now_millis() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|duration| duration.as_millis() as i64)
@@ -55,17 +53,10 @@ fn sha256_hex(bytes: &[u8]) -> String {
     encoded
 }
 
-/// Env overrides injected into an installed agent row: when the user already
-/// has the underlying CLI, the adapter should delegate to it instead of
-/// fetching its own (auth and config reuse — D2).
-fn discovered_cli_env(def: &AgentDef) -> Vec<(String, String)> {
-    let Some(env_name) = def.discovered_cli_env else {
-        return vec![];
-    };
-    let dirs = candidate_dirs();
-    discover_def(def, &dirs)
-        .map(|found| vec![(env_name.to_string(), found.path)])
-        .unwrap_or_default()
+fn bundled_env(id: &str) -> Option<&'static str> {
+    def_for(id)
+        .filter(|def| def.bundled_program)?
+        .discovered_cli_env
 }
 
 fn install_binary_agent(
@@ -335,7 +326,7 @@ fn prepare_from_registry(
         let existing = previous
             .as_ref()
             .map(|row| row.env.clone())
-            .unwrap_or_else(|| def.as_ref().map(discovered_cli_env).unwrap_or_default());
+            .unwrap_or_default();
         for (name, value) in existing {
             row.env.retain(|(key, _)| key != &name);
             row.env.push((name, value));
@@ -351,22 +342,24 @@ fn prepare_from_registry(
     })
 }
 
-// An unverified release retains its registry declaration. An Agent ID
-// alone cannot authorize an extra launch environment override.
+// A bundled adapter has a static CLI override. Other components still
+// require the verified recipe and manifest before adding an override.
 fn apply_first_program(
     row: &mut AgentRow,
     program: FirstProgram,
 ) -> Result<Option<FirstProgram>, String> {
-    if crate::acp_client::recipes::verified_for(row)
-        .iter()
-        .any(|dep| dep.program_env == program.name)
+    let bundled = row.source == "registry" && bundled_env(&row.id) == Some(program.name);
+    if bundled
+        || crate::acp_client::recipes::verified_for(row)
+            .iter()
+            .any(|dep| dep.program_env == program.name)
     {
         for (name, value) in program.environment()? {
             row.env
                 .retain(|(key, _)| !crate::shell_env::EnvNames::current().matches(key, &name));
             row.env.push((name, value));
         }
-        if program.selected.is_some() {
+        if bundled || program.selected.is_some() {
             return Ok(Some(program));
         }
     }
@@ -408,6 +401,34 @@ pub(crate) async fn check_and_select_program(
     .await
 }
 
+enum FirstChoice {
+    Program(FirstProgram),
+    Retained(Box<crate::installations::Retained>),
+}
+
+pub(crate) async fn select_retained(
+    app: &AppHandle,
+    row: AgentRow,
+    job: Arc<Job>,
+    review: crate::installations::Retained,
+) -> Result<(), String> {
+    check_candidate(
+        (
+            &app.state::<crate::acp_client::manager::AcpManager>(),
+            &app.state::<MetaStore>(),
+            &app.state::<crate::agent_catalog::AgentCatalog>(),
+        ),
+        row,
+        None,
+        None,
+        job,
+        None,
+        Some(FirstChoice::Retained(Box::new(review))),
+    )
+    .await
+    .map(|_| ())
+}
+
 async fn check_candidate(
     services: (
         &crate::acp_client::manager::AcpManager,
@@ -419,12 +440,34 @@ async fn check_candidate(
     staging: Option<tempfile::TempDir>,
     job: Arc<Job>,
     program: Option<crate::installations::ProgramReceipt>,
-    first_program: Option<FirstProgram>,
+    first_choice: Option<FirstChoice>,
 ) -> Result<AgentRow, String> {
     let (manager, store, catalog) = services;
+    let (first_program, retained) = match first_choice {
+        Some(FirstChoice::Program(program)) => (Some(program), None),
+        Some(FirstChoice::Retained(review)) => (None, Some(review)),
+        None => (None, None),
+    };
     let local =
         (previous.is_none() && candidate.source == "discovered").then(|| catalog.local_check());
-    let check_local = move |row: &AgentRow| -> Result<(), String> {
+    let bundled = first_program
+        .as_ref()
+        .filter(|p| bundled_env(&candidate.id) == Some(p.name))
+        .map(|p| {
+            (
+                catalog.local_check(),
+                p.selected.as_ref().map(|(path, _)| path.clone()),
+            )
+        });
+    let check_local = move |row: &AgentRow,
+                            items: Option<&[crate::installations::Installation]>|
+          -> Result<(), String> {
+        if let Some(review) = &retained {
+            review.recheck(items)?;
+        }
+        if let Some((check, path)) = &bundled {
+            check(&row.id, path.as_deref())?;
+        }
         if let Some(check) = &local {
             check(&row.id, Some(&row.command))?;
         }
@@ -436,7 +479,7 @@ async fn check_candidate(
         Ok(())
     };
     job.check()?;
-    check_local(&candidate)?;
+    check_local(&candidate, None)?;
     job.report("check", None, None);
     let diagnostics = manager.startup_diagnostics(&candidate.id);
     if staging.is_some() {
@@ -487,7 +530,7 @@ async fn check_candidate(
         .run(move |store| {
             let mut staging = staging;
             let result = job.commit(|| {
-                check_local(&candidate)?;
+                check_local(&candidate, None)?;
                 job.report("activate", None, None);
                 crate::installations::commit_candidate_with_program(
                     store,
@@ -495,9 +538,9 @@ async fn check_candidate(
                     previous.as_ref(),
                     staging.as_ref().map(|directory| directory.path()),
                     program.as_ref(),
-                    || {
+                    |items| {
                         // A rescan or path change can also happen while waiting for the write locks.
-                        check_local(&candidate)?;
+                        check_local(&candidate, Some(items))?;
                         first_program.as_ref().map_or(Ok(()), FirstProgram::recheck)
                     },
                 )?;
@@ -650,6 +693,23 @@ pub struct FirstInstall {
 }
 
 impl FirstInstall {
+    fn bind_bundled(
+        first: Option<&Self>,
+        id: &str,
+        review: &mut ReviewedInstallation,
+    ) -> Result<(), String> {
+        if review.previous.is_none()
+            && let Some(name) = bundled_env(id)
+        {
+            let choice = first.ok_or(crate::agent_discovery::LOCAL_PROGRAM_CHANGED)?;
+            review.first_program = Some(FirstProgram::from_path(
+                name,
+                choice.local_path.as_deref().map(Into::into),
+            )?);
+        }
+        Ok(())
+    }
+
     fn matches_review(&self, review: &ReviewedInstallation) -> Result<(), String> {
         let mismatch = review.first_program.as_ref().is_some_and(|program| {
             let target = program
@@ -686,6 +746,7 @@ pub async fn agent_install(
     progress: tauri::ipc::Channel<crate::install_job::Progress>,
     installation_input: Option<crate::acp_client::installation_parameters::InstallationInput>,
     first_install: Option<FirstInstall>,
+    reviewed_version: Option<String>,
 ) -> Result<AgentRow, String> {
     let lease = crate::install_job::begin(&agent_id, progress)?;
     tauri::async_runtime::spawn(async move {
@@ -698,11 +759,16 @@ pub async fn agent_install(
             let catalog = review_app.state::<crate::agent_catalog::AgentCatalog>();
             review_job.report("prepare", None, None);
             review_job.check()?;
-            let reviewed =
+            let mut reviewed =
                 review_installation(&catalog, &store, &review_id, installation_input.as_ref())?;
             if let Some(first) = &first_install {
                 first.check(&catalog, &review_id, reviewed.previous.is_some())?;
+            }
+            FirstInstall::bind_bundled(first_install.as_ref(), &review_id, &mut reviewed)?;
+            if let Some(first) = &first_install {
                 first.matches_review(&reviewed)?;
+            } else if reviewed_version.as_deref() != Some(reviewed.entry.version.as_str()) {
+                return Err("安装版本已变化，请刷新并重新确认。".into());
             }
             registry_release::verify(&review_id, &reviewed.entry, &reviewed.launch)?;
             if let Some(first) = &first_install {
@@ -763,7 +829,7 @@ pub async fn agent_install(
             Some(prepared.staging),
             lease.job.clone(),
             None,
-            prepared.first_program,
+            prepared.first_program.map(FirstChoice::Program),
         )
         .await
     })
@@ -1022,6 +1088,65 @@ mod tests {
     }
 
     #[test]
+    fn bundled_program_only_binds_the_selected_target_and_never_rescans_to_pick_the_first() {
+        let root = tempfile::tempdir().unwrap();
+        let mut row = crate::acp_client::recipes::tests::official_row(
+            root.path(),
+            "codex",
+            "@agentclientprotocol/codex-acp",
+            "2.18.0",
+        );
+        let mut review = ReviewedInstallation {
+            entry: RegistryAgent {
+                version: "2.18.0".into(),
+                ..Default::default()
+            },
+            launch: def_for("codex").unwrap().install_launch,
+            args: vec![],
+            previous: None,
+            first_program: None,
+        };
+        let chosen = existing_program();
+        let first = FirstInstall {
+            registry_version: "2.18.0".into(),
+            local_path: Some(chosen.clone()),
+        };
+        assert!(FirstInstall::bind_bundled(None, "codex", &mut review).is_err());
+        FirstInstall::bind_bundled(Some(&first), "codex", &mut review).unwrap();
+        first.matches_review(&review).unwrap();
+        let no_cli = FirstInstall {
+            registry_version: "2.18.0".into(),
+            local_path: None,
+        };
+        assert!(no_cli.matches_review(&review).is_err());
+        row.env.push(("CODEX_PATH".into(), "first".into()));
+        apply_first_program(&mut row, review.first_program.take().unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            row.env
+                .iter()
+                .filter(|(key, _)| key == "CODEX_PATH")
+                .collect::<Vec<_>>(),
+            vec![&("CODEX_PATH".into(), chosen)]
+        );
+        FirstInstall::bind_bundled(Some(&no_cli), "codex", &mut review).unwrap();
+        no_cli.matches_review(&review).unwrap();
+        assert!(
+            review
+                .first_program
+                .take()
+                .unwrap()
+                .environment()
+                .unwrap()
+                .is_empty()
+        );
+        review.previous = Some(row);
+        FirstInstall::bind_bundled(None, "codex", &mut review).unwrap();
+        assert!(review.first_program.is_none());
+    }
+
+    #[test]
     fn first_install_rechecks_local_choice_and_registration_after_waiting() {
         let root = tempfile::tempdir().unwrap();
         let catalog = crate::agent_catalog::AgentCatalog::new(root.path().into());
@@ -1126,7 +1251,7 @@ mod tests {
             None,
             None,
             None,
-            || selected.recheck(),
+            |_| selected.recheck(),
         );
         assert_eq!(result, selected.recheck());
         assert!(store.get_agent(&row.id).unwrap().is_none());

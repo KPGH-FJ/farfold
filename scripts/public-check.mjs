@@ -123,6 +123,232 @@ export function previousCompactionFixture(path, change, source) {
   if (fields.length === 4) return fields.join("'sessionId':'sample'");
 }
 
+// The first repair and the first-parent diff can have different destinations.
+// Only these regular-file changes have been reviewed. Keep every operand in
+// the scan, including the rest of each line and all decoded forms.
+const previousAlphaChanges = new Map([
+  [
+    "src/components/ImportConversations.saved-details.test.tsx",
+    [
+      "6aa8cd41876ea2270d559c1a9a076b5fbc50d577",
+      ["ef7958641fe398154e2c793059ce91857e593497"],
+      [
+        [[417], '"different-native-owner"'],
+        [[583], '"foreign-opening-native"'],
+        [[647], '"replacement-native-owner"'],
+      ],
+    ],
+  ],
+  [
+    "src/components/ImportConversations.scope.test.tsx",
+    [
+      "2740505ca9a6243ba82c75689cb74d1e165f9f9a",
+      ["f120822fb1d32747bbb7a51db237829e2b1f6713"],
+      [[[131], '"original-retired-history"']],
+    ],
+  ],
+  [
+    "src/runtime/history_import.receipt-owner.test.ts",
+    [
+      "7f4fd837aec5f60f205257b46387fadd9e42fff8",
+      ["642fd60ab0503458bd38f3ed549b2a509eb8f5d9"],
+      [
+        [[21], '"requested-native"'],
+        [[37], '"actual-acknowledged-native"'],
+      ],
+    ],
+  ],
+  [
+    "src-tauri/src/acp_client/codex_daily/transport.rs",
+    [
+      "30008843557993af9b2d1f99cace5dca9cf17d6b",
+      [
+        "99b7cee12b24bc7bbac92c5582cde2ab32eb5c02",
+        "b3a6e16292fc3429b315e25300f7989e9ef34c89",
+      ],
+      [[[482, 496, 505], ["", "home", "user"].join("/"), "(/home)/user"]],
+    ],
+  ],
+  [
+    "src-tauri/src/acp_client/codex_daily/transport/work_network.rs",
+    [
+      "0c4fd01453eed578d74328b39ab197b5a54516f1",
+      ["172651cb53ddfb174866d59c767a3ce2086eec85"],
+      [[[321], "password.into()", "( password.into() )"]],
+    ],
+  ],
+  [
+    "src-tauri/examples/windows_process_fixture.rs",
+    [
+      "54896035cd41e1f74bde746c57a1d262cdbd053c",
+      ["6d924514f3c6486b0e01b0dded347fd740676f6f"],
+      [[[580], "fixture-secret", "( fixture-secret )"]],
+    ],
+  ],
+  [
+    "scripts/codex-work-worker.test.mjs",
+    [
+      "cc263013f41c0687099ecaecb9a0ee7da4b52040",
+      [
+        "e518c68b7bb0970e5cb179c0754498537f3b5780",
+        "b76e0de117e8e9615565a185a22d414fd93572a3",
+      ],
+      [
+        [[31], '"fixture-thread"'],
+        [[90], '"fixture-login"'],
+        [[92, 100], '"fixture-user1"'],
+        [[94], '"fixture-workspace"'],
+        [[851], '"another-user"'],
+        [[1053], '"different-thread"'],
+      ],
+    ],
+  ],
+  [
+    "src-tauri/src/acp_client/codex_daily/transport/workspace.rs",
+    [
+      "2923afba25e453646811b2cb3da62ba8998388d6",
+      [
+        "9079e186a6536e5bc2ed934f597377b93cdca223",
+        "9e06b8e7843b8719b41c7dd23510aca8d8d4b000",
+      ],
+      [
+        [
+          [278, 284, 292, 300, 305, 306, 307],
+          ["", "home", "user"].join("/"),
+          "(/home)/user",
+        ],
+      ],
+    ],
+  ],
+  [
+    "src/runtime/sessions.preparation.test.ts",
+    [
+      "63bf6ab1ab49971974951e82e54ebcee23dd59a4",
+      ["9e06f605a8871bbcd732c28de7ea5da1901092ba"],
+      [
+        [[54], '"receipt-native-id"'],
+        [[341], '"expired-permit"'],
+        [[417], '"legacy-result"'],
+        [[449], '"official-work"'],
+        [[525], '"unverified-work"'],
+        [[877], '"separate-mode"'],
+        [[942], '"real-category-less-mode"'],
+      ],
+    ],
+  ],
+  [
+    "src-tauri/src/acp_client/service_config.rs",
+    [
+      "9ac3f444dc859bf71067a7718c0fed2724b6f653",
+      [
+        "f7c1d84b4b15ea5d613f4f64b200a7db40a3b5a8",
+        "f0270031203c47f6a5fd383df0b10a0ff78340a2",
+      ],
+      [[[564], '"different-fixture-key"']],
+    ],
+  ],
+  [
+    "src-tauri/src/auth.rs",
+    [
+      "0cf671fbca3c768b94da09c9aff15e911fc7b9fe",
+      [
+        "0b2765e9b05cf76605ba6df865557f24c1635edf",
+        "4472bbc67e2043fb93537d2f7805279af8947bb5",
+      ],
+      [
+        [[174], "api_key_meta.is_some()", "( api_key_meta.is_some() )"],
+        [
+          [817],
+          ["ProtocolApiKey", "new(provider, key)"].join("::"),
+          "ProtocolApiKey :: new(provider, key)",
+        ],
+      ],
+    ],
+  ],
+  [
+    "src-tauri/src/acp_client/pump/load_notifications.rs",
+    [
+      "956c23931623467d2eb9c4f36859473c349c75f9",
+      ["d0ea66ec041b839d1b11944cdd14185251cf4bb4"],
+      [[[216], '"finite-prefix"']],
+    ],
+  ],
+  [
+    "src/components/ThreadView.history-recovery.test.tsx",
+    [
+      "a2d75a755520c7d1952c42f045e81f0c12094521",
+      ["550cfdff1b691ab0782e03782546e44bdaf16ae1"],
+      [[[605], '"new-after-unsupported-draft"']],
+    ],
+  ],
+  [
+    "src/runtime/sessions.prompt-admission.test.ts",
+    [
+      "f52ed1516e4bed5cfe786c46252eb198d00becd9",
+      [
+        "58a42f3e89cd315c30bcc5b857d90ba0f31f2242",
+        "3aa9ea01e62cbf873c2b8da2b311825797e2c400",
+      ],
+      [[[197, 346, 386, 496, 618, 783, 822, 838], '"owned-session"']],
+    ],
+  ],
+  [
+    "src/components/ThreadView.tool_activity.test.tsx",
+    [
+      "2bbb273f43d894a65706981c9a56e3f59eadf62c",
+      ["c7361986ddf717628fb9ebcbf4ac738b0a482393"],
+      [[[207], '"other-session"']],
+    ],
+  ],
+  [
+    "src/runtime/sessions.auth-recovery.test.ts",
+    [
+      "63f42393638df53004d55638fd8b955cc6ba3dcf",
+      ["3ecd4acb8518c3fc9385601000024e227cfbd006"],
+      [[[71], '"models-after-login"']],
+    ],
+  ],
+]);
+export function previousAlphaSource(path, change, source) {
+  if (!change) return;
+  const rule = previousAlphaChanges.get(path);
+  if (!rule) return;
+  const [old, destinations, fields] = rule;
+  if (
+    !destinations.some((next) => change === `:100644 100644 ${old} ${next} M`)
+  )
+    return;
+  const lines = source.split("\n");
+  for (const [numbers, token, replacement = `(${token})`] of fields) {
+    for (const number of numbers) {
+      const line = lines[number - 1];
+      if (line?.split(token).length !== 2) return;
+      lines[number - 1] = line.replace(token, replacement);
+    }
+  }
+  return lines.join("\n");
+}
+
+// An exact public documentation URL includes a plural directory that
+// also looks like a local home path. Require the reviewed file object,
+// line and complete URL on each side. The caller verifies the blob ID.
+export function reviewedPreparationGuide(path, hash, source) {
+  if (path !== "src-tauri/src/acp_client/preparation.rs") return;
+  let number;
+  if (hash === "bdc0c3f65e1d2523ebb0ff33c1231b77780695c9") number = 139;
+  else if (hash === "7a417747ab7ac0df5352937d4dfd69aeb8de2eb9") number = 143;
+  else return;
+  const url = [
+    "https://qwenlm.github.io/qwen-code-docs/en",
+    "users",
+    "configuration/auth/",
+  ].join("/");
+  const lines = source.split("\n");
+  if (lines[number - 1] !== '            "' + url + '",') return;
+  lines[number - 1] = '            "<public-guide>",';
+  return lines.join("\n");
+}
+
 function blob(path, hash, mode, previousChange) {
   pathCheck(path);
   requireCheck(/^100(?:644|755)$/.test(mode), "link-or-submodule");
@@ -133,8 +359,14 @@ function blob(path, hash, mode, previousChange) {
     "large-object",
   );
   const data = run(["cat-file", "blob", hash]);
-  const reviewed = previousCompactionFixture(path, previousChange, data);
+  const reviewed =
+    previousCompactionFixture(path, previousChange, data) ??
+    previousAlphaSource(path, previousChange, data) ??
+    (mode === "100644"
+      ? reviewedPreparationGuide(path, hash, data)
+      : undefined);
   if (reviewed !== undefined) {
+    requireCheck(blobId(Buffer.from(data), hash) === hash);
     text(reviewed);
     return; // Never share a contextual decision with another path or side.
   }

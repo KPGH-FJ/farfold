@@ -90,8 +90,47 @@ fn ace_body(entry: &[u8]) -> Result<&[u8], Failure> {
     }
 }
 
+pub(super) struct OwnerCheck<'a> {
+    pub current: &'a [u8],
+    pub program: bool,
+}
+
+impl OwnerCheck<'_> {
+    fn trusted(&self, principal: &[u8]) -> bool {
+        // LocalSystem and BUILTIN\Administrators, in self-relative SID form.
+        principal == self.current
+            || principal == [1, 1, 0, 0, 0, 0, 0, 5, 18, 0, 0, 0]
+            || principal == [1, 2, 0, 0, 0, 0, 0, 5, 32, 0, 0, 0, 32, 2, 0, 0]
+    }
+
+    fn permits(&self, entry: &[u8]) -> Result<(), Failure> {
+        // Only plain allow and deny ACEs are interpreted for this purpose.
+        // Inheritable grants matter too, including grants to app packages.
+        match entry[0] {
+            1 => Ok(()),
+            0 => {
+                let principal = sid(entry, 8)?;
+                let mask = u32::from_le_bytes(entry[4..8].try_into().expect("validated mask"));
+                // GENERIC_READ/EXECUTE, SYNCHRONIZE, READ_CONTROL, read data,
+                // attributes and extended attributes, and execute.
+                const READ_EXECUTE: u32 = 0xa012_00a9;
+                if self.trusted(principal) || (self.program && mask & !READ_EXECUTE == 0) {
+                    Ok(())
+                } else {
+                    Err(Failure::Unsupported)
+                }
+            }
+            _ => Err(Failure::Unsupported),
+        }
+    }
+}
+
 // Offsets, ACE alignment tails and free ACL storage are not permission data.
-fn records(bytes: &[u8], cancel: &AtomicBool) -> Result<Observation, Failure> {
+pub(super) fn records(
+    bytes: &[u8],
+    cancel: &AtomicBool,
+    check: Option<OwnerCheck<'_>>,
+) -> Result<Observation, Failure> {
     if bytes.len() < HEADER || bytes.len() > QUERY_BYTES || bytes[0] != 1 {
         return Err(Failure::InvalidRecord);
     }
@@ -109,6 +148,13 @@ fn records(bytes: &[u8], cancel: &AtomicBool) -> Result<Observation, Failure> {
         return Err(Failure::Unsupported);
     }
     let owner = sid(bytes, owner_at)?;
+    if let Some(check) = &check
+        && (owner.is_empty()
+            || dacl_at == 0
+            || !(owner == check.current || check.program && check.trusted(owner)))
+    {
+        return Err(Failure::Unsupported);
+    }
     let group = sid(bytes, group_at)?;
     let mut ranges = vec![
         (owner_at, owner_at + owner.len(), true),
@@ -163,6 +209,9 @@ fn records(bytes: &[u8], cancel: &AtomicBool) -> Result<Observation, Failure> {
             }
             let entry = acl.get(at..at + size).ok_or(Failure::InvalidRecord)?;
             let body = ace_body(entry)?;
+            if let Some(check) = &check {
+                check.permits(entry)?;
+            }
             field(&mut hash, &entry[..2]);
             field(&mut hash, body);
             logical += 4 + body.len();
@@ -193,7 +242,7 @@ pub(super) fn complete(
 ) -> Result<Observation, Failure> {
     budget.charge(returned.len())?;
     cancelled(cancel)?;
-    records(returned, cancel)
+    records(returned, cancel, None)
 }
 
 #[cfg(test)]
