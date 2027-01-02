@@ -70,6 +70,17 @@ describe("local impact advice", () => {
       expect(() => documentImpact(bad, bad)).toThrow("本地提交");
   });
 
+  it("widens a simultaneous edit and move across a shared heading", () => {
+    const shared = "## 共用说明\n须同端复核\n";
+    expect(
+      compareFile(
+        path,
+        parse(first + shared + second),
+        parse(first + "变化\n" + second + shared),
+      ),
+    ).toMatchObject({ scope: "整份文件", tasks: ["P01", "P03"] });
+  });
+
   it("uses both committed trees for moves and evidence links, ignoring dirty files", () => {
     const repo = mkdtempSync(join(tmpdir(), "farfold-doc-impact-"));
     const cli = fileURLToPath(
@@ -99,16 +110,21 @@ describe("local impact advice", () => {
     };
     try {
       git("init", "-q", "--template=");
+      git("config", "core.autocrlf", "false");
       git("config", "user.name", "Fixture");
       git("config", "user.email", "test@example.invalid");
       const doc = (p) =>
         readFileSync(new URL("../" + p, import.meta.url), "utf8");
-      const status = doc(taskStatusPath);
-      const marker = (id) =>
-        status.replace(
+      const status = doc(taskStatusPath).replace(/\r\n/g, "\n");
+      const marker = (id) => {
+        const result = status.replace(
           `### ${id}\n\n`,
           `### ${id}\n\n[原件](evidence/proof.md#case)\n`,
         );
+        expect(result).toContain("[原件](evidence/proof.md#case)");
+        return result.replace(/\n/g, "\r\n");
+      };
+      write("PRODUCT.md", "# 契约\n");
       write(taskReferencePath, doc(taskReferencePath));
       write(taskStatusPath, marker("P01"));
       write(path, first + second);
@@ -133,6 +149,18 @@ describe("local impact advice", () => {
         { path: "docs/evidence/proof.md", before: ["P01"], after: ["P45"] },
       ]);
       expect(git("status", "--short")).toContain(taskStatusPath);
+      write(path, first + second);
+      git("rm", "-f", "docs/specs/moved.md", taskStatusPath);
+      const missing = commit();
+      expect(() =>
+        call(process.execPath, cli, "--impact", head, missing),
+      ).toThrow(/快照缺少 docs\/status.md/);
+      write(taskStatusPath, marker("P45"));
+      git("rm", "PRODUCT.md");
+      const noContract = commit();
+      expect(() =>
+        call(process.execPath, cli, "--impact", head, noContract),
+      ).toThrow(/快照缺少 PRODUCT.md/);
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }

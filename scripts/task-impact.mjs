@@ -57,6 +57,8 @@ function snapshot(id, evidence) {
     assert.ok(entry, "快照含非普通文件，须人工核对");
     files.set(entry[2], entry[1]);
   }
+  for (const path of [taskStatusPath, "PRODUCT.md"])
+    assert.ok(files.has(path), "快照缺少 " + path);
   const read = (path) => {
     assert.ok(files.has(path), "快照缺少 " + path);
     return git("cat-file", "blob", files.get(path));
@@ -93,10 +95,11 @@ export function compareFile(path, a, b) {
     (id) => a?.scenarios.get(id)?.body !== b?.scenarios.get(id)?.body,
   );
   // A simultaneous reorder and edit cannot be attributed to the edited
-  // paragraph alone. Compare the order of the surviving headings.
+  // paragraph alone. Include their position relative to common sections.
   const order = (one, other) =>
     keys(one)
       .filter((id) => other?.scenarios.has(id))
+      .map((id) => one.scenarios.get(id).group + "/" + id)
       .join();
   const shared =
     a?.common !== b?.common || !changes.length || order(a, b) !== order(b, a);

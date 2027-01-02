@@ -147,7 +147,7 @@ export function indexTaskScenarios(paths, tasks, read, documents) {
       );
       const originalIds = declarations[0][1].split("、");
       const ids = [];
-      scenarios.set(id, { body: section.trimEnd(), ids });
+      scenarios.set(id, { body: section.trimEnd(), ids, group: common.length });
       const target = `${path}#${id.toLowerCase()}`;
       for (const item of originalIds) {
         const original = /^`([A-Z0-9-]+)`$/.exec(item)?.[1];
