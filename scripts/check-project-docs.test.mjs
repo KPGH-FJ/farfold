@@ -1,4 +1,11 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -7,10 +14,75 @@ import {
   verifyScenarioNavigation,
 } from "./check-project-docs.mjs";
 import { readTaskScenarios } from "./task-scenarios.mjs";
+import { readTaskRequirements } from "./read-agent-task.mjs";
+import {
+  parseTaskReference,
+  taskReferencePath,
+} from "./agent-task-reference.mjs";
 import {
   new24Authorization,
   readExecutionPlans,
+  readTaskContext,
 } from "./task-delivery-context.mjs";
+
+describe("individual execution handoffs", () => {
+  const project = fileURLToPath(new URL("../", import.meta.url));
+  const { tasks } = parseTaskReference(
+    readFileSync(join(project, taskReferencePath), "utf8"),
+  );
+  const plans = readExecutionPlans(project, tasks);
+  const advisory = { stale: true };
+
+  it("retains the retraction for the original P45 listening sample", () => {
+    const dir = "evidence/2026-11-11-stage2-fifteenth-batch";
+    const sample = JSON.parse(
+      readFileSync(join(project, "docs", dir, "summary.json"), "utf8"),
+    );
+    expect(sample.formalToolReportVoiceOverFollowup.correction).toMatchObject({
+      initialUserConfirmationWithdrawn: true,
+      actualVoiceOverSpeechVerified: false,
+    });
+    const output = readTaskRequirements(["P45"], advisory);
+    expect(output).toContain(`(${dir}/README.md)记录用户撤回首次确认`);
+  });
+
+  it("reads each declared plan separately and only once in a joint query", () => {
+    const packages = ["--package", "A,B,C,F,G,J,K"];
+    for (const { path, ids } of plans) {
+      if (!ids.length) continue;
+      const pointer = `任务级执行计划：${path}#当前执行位置`;
+      for (const query of [...ids.map((id) => [id]), ids]) {
+        const args = query.some((id) => id.startsWith("NEW-"))
+          ? [...query, ...packages]
+          : query;
+        expect(
+          readTaskRequirements(args, advisory).split(pointer),
+          query.join(),
+        ).toHaveLength(2);
+      }
+    }
+  });
+
+  it.each([
+    ["P04", "draft-switch", "仅合成回放时单列覆盖，未知外部结果继续保护"],
+    ["P47", "windows-desktop", "先核实际预览、安装身份及普通用户完整登录"],
+    ["ARCH-27", "P01", "禁止对正式资料注入故障"],
+  ])("protects %s when its sibling still has a plan", (id, name, limit) => {
+    expect(readTaskRequirements([id], advisory)).toContain(limit);
+    const root = mkdtempSync(join(tmpdir(), "farfold-handoff-"));
+    try {
+      const path = `plans/active/${name}.md`;
+      const original = readFileSync(join(project, path), "utf8");
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), original.replace(`, ${id}`, ""));
+      expect(() => readTaskContext(root, tasks, [tasks.get(id)], "")).toThrow(
+        new RegExp(`${id}.*${name}`),
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
 
 describe("document scenario navigation", () => {
   const continuity = "docs/specs/conversation-continuity.md";

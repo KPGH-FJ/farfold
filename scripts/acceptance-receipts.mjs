@@ -704,7 +704,13 @@ function hasDirectRequestReadback(attempt) {
 
 // Status evidence uses the published bytes in its working tree or Git snapshot.
 // A valid receipt is still subject to review of the observed user outcome.
-export function scopedReceiptFinish(receipt, scope, level, read) {
+export function scopedReceiptFinish(
+  receipt,
+  scope,
+  level,
+  read,
+  matchesContext = () => true,
+) {
   if (!receiptHeaderValid(receipt)) return null;
   const bytes = (ref) => {
     if (
@@ -729,7 +735,8 @@ export function scopedReceiptFinish(receipt, scope, level, read) {
     !equal(receipt.inputsAfter, manifest.inputs) ||
     !time(receipt.finishedAt) ||
     !/^[a-f0-9]{40}$/.test(manifest.context.productCommit) ||
-    typeof manifest.context.app?.binarySha256 !== "string"
+    typeof manifest.context.app?.binarySha256 !== "string" ||
+    !matchesContext(manifest.context, manifest.inputs)
   )
     return null;
 

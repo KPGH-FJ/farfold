@@ -67,10 +67,30 @@ export function parseTaskReference(text) {
       packages.set(cells[0], { title: cells[1], completion: cells[2] });
     }
   }
-  assert.equal(common.length, commonPrefixes.length, "common rules missing");
+  const invalid = commonPrefixes.filter((prefix) => {
+    const rules = common.filter((line) => line.startsWith(prefix));
+    return rules.length !== 1 || !rules[0].slice(prefix.length).trim();
+  });
+  assert.equal(
+    invalid.length,
+    0,
+    `${taskReferencePath} 共同条件缺失、为空或重复：${invalid.join("、")}`,
+  );
   assert.equal(packages.size, packageIds.length, "expected 16 work packages");
   for (const id of packageIds)
     assert.ok(packages.has(id), `missing work package: ${id}`);
+  // Selection below consumes the first clause. Fail here, including in
+  // docs:check, if editing the prose would silently drop either safeguard.
+  for (const [id, clause] of [
+    ["K", "贯穿所有包"],
+    ["J", "依赖 C"],
+  ]) {
+    const [first, ...conditions] = packages.get(id).completion.split("；");
+    assert.ok(
+      first === clause && conditions.some((part) => part.trim()),
+      `${taskReferencePath} 工作包 ${id} 须保留「${clause}」首句及完成条件，请核对依赖与单项查询`,
+    );
+  }
   for (const task of tasks.values())
     if (!task.id.startsWith("NEW-"))
       assert.ok(packages.has(task.package), `missing package for ${task.id}`);
@@ -148,7 +168,15 @@ export function resolveTaskProgress(reference, statusText) {
       body.trim() && !body.includes("<!-- task-current:"),
       `empty or nested current task: ${id}`,
     );
-    current.set(id, body.trim());
+    const content = body.trim();
+    const onlyLink =
+      /^\[[^\]\n]*\]\((?:\.\/)?(?:status\.md)?#([\w-]+)\)$/i.exec(content);
+    assert.notEqual(
+      onlyLink?.[1].toLowerCase(),
+      id.toLowerCase(),
+      `${id} 的结论不能只引用自身`,
+    );
+    current.set(id, content);
   }
   const tasks = new Map();
   for (const [id, task] of reference.tasks) {
