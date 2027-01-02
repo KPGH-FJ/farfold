@@ -12,12 +12,15 @@ use sha2::{Digest, Sha256};
 use std::{
     ffi::{OsStr, OsString},
     fs::File,
-    os::windows::fs::{FileExt, OpenOptionsExt},
+    os::windows::{
+        ffi::OsStringExt,
+        fs::{FileExt, OpenOptionsExt},
+    },
     path::{Path, PathBuf},
     process::Command,
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
+    FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE, GetShortPathNameW,
 };
 
 const PROBE: &str = "--farfold-codex-account";
@@ -192,13 +195,50 @@ pub(in crate::acp_client) fn available() -> bool {
         .any(|method| method.eq_ignore_ascii_case("processcontainer"))
 }
 
+fn short_name(directory: &PinnedPath) -> Result<PathBuf> {
+    let long: Vec<_> = directory.path.encode_utf16().chain(Some(0)).collect();
+    let mut buffer = vec![0u16; 4097];
+    // SAFETY: the pinned name is NUL-terminated. Both buffers are live and
+    // distinct, and the API receives the writable length in UTF-16 units.
+    let count =
+        unsafe { GetShortPathNameW(long.as_ptr(), buffer.as_mut_ptr(), buffer.len() as u32) }
+            as usize;
+    if count == 0 || count >= buffer.len() {
+        return Err(Code::CwdUnavailable.into());
+    }
+    ordinary(Path::new(&OsString::from_wide(&buffer[..count])))
+}
+
+fn pin_temporary(path: &Path, local: Option<&OsStr>) -> Result<PinnedPath> {
+    if let Ok(directory) = PinnedPath::directory(path) {
+        return Ok(directory);
+    }
+    // GetTempPath2W can return the 8.3 spelling of the user's default Temp.
+    // Ask Windows for the alias of the already pinned long name. Never follow
+    // an untrusted alias or junction to discover the directory to use.
+    let requested = ordinary(path)?;
+    let default = Path::new(local.ok_or(Code::CwdUnavailable)?).join("Temp");
+    let directory = private_directory(&default)?;
+    if requested == default || requested != short_name(&directory)? {
+        return Err(Code::CwdUnavailable.into());
+    }
+    Ok(directory)
+}
+
+fn temporary_directory() -> Result<PinnedPath> {
+    pin_temporary(
+        &std::env::temp_dir(),
+        std::env::var_os("LOCALAPPDATA").as_deref(),
+    )
+}
+
 pub(in crate::acp_client) fn launch(row: &AgentRow) -> Result<Launch> {
     if !available() {
         return Err(Code::PlatformUnsupported.into());
     }
     let original = Original::capture(original_home(row)?)?;
     let native = ReviewedProgram::open(row, &original.home)?;
-    let tmp = PinnedPath::directory(&std::env::temp_dir()).map_err(|_| Code::CwdUnavailable)?;
+    let tmp = temporary_directory()?;
     if tmp.has_ancestor(original.home.identity()) {
         return Err(Code::CwdUnavailable.into());
     }
@@ -354,6 +394,38 @@ foreach ($name in $parts[1].Split(';')) {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn system_temp_alias_is_limited_to_the_pinned_default_directory() {
+        let root = private_fixture(
+            &[
+                "local-application-data",
+                "local-application-data/Temp",
+                "other",
+                "other/Temp",
+            ],
+            &["local-application-data/Temp/marker"],
+        );
+        let local = root.path().join("local-application-data");
+        let long = local.join("Temp");
+        let direct = pin_temporary(&long, None).unwrap();
+        let short = short_name(&direct).unwrap();
+        let other = root.path().join("other");
+        // Like GetTempPath2W, include the trailing directory separator.
+        let selected = pin_temporary(&short.join(""), Some(local.as_os_str())).unwrap();
+        assert_eq!(selected.identity(), direct.identity());
+        assert_eq!(selected.path, direct.path);
+        assert!(pin_temporary(&local.join("absent"), Some(local.as_os_str())).is_err());
+        // NTFS can have 8.3 name creation disabled. In that case the OS
+        // returns the long path, which still takes the normal strict route.
+        if !short.as_os_str().eq_ignore_ascii_case(long.as_os_str()) {
+            assert!(PinnedPath::directory(&short).is_err());
+            assert!(private_directory(&short).is_err());
+            assert!(pin_temporary(&short, None).is_err());
+            assert!(pin_temporary(&short, Some(other.as_os_str())).is_err());
+            assert!(pin_temporary(&short.join("marker"), Some(local.as_os_str())).is_err());
+        }
+    }
 
     #[test]
     fn missing_or_damaged_installation_id_cannot_trigger_repair() {

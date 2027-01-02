@@ -42,7 +42,7 @@ const passLevels = {
 // See docs/specs/infra-journeys.md. A prepared Agent can be observed without a
 // send. Dispatch, concurrent work, approval effects and stop need live work.
 const infrastructureLevels = {
-  "AC-INFRA-01": passLevels.infrastructure,
+  "AC-INFRA-01": ["installed", "real-agent"],
   "AC-INFRA-02": ["installed", "real-agent"],
   "AC-INFRA-03": ["real-agent"],
   "AC-INFRA-04": passLevels.infrastructure,
@@ -99,7 +99,7 @@ export function validProductScope(scope, agentId, accessPath) {
   );
 }
 
-function samplesMatch(samples, start, verified, predicate = () => true) {
+function samplesMatch(samples, start, verified) {
   return (
     Array.isArray(samples) &&
     samples.some((item) => {
@@ -110,8 +110,7 @@ function samplesMatch(samples, start, verified, predicate = () => true) {
         digest(item.rawReceiptSha256, 64) &&
         opened >= start &&
         opened <= finished &&
-        finished === verified &&
-        predicate(item)
+        finished === verified
       );
     })
   );
@@ -128,7 +127,25 @@ function desktopCandidate(candidate) {
   );
 }
 
-function productEvidence(scope, reference, { read, receiptFinish }) {
+function matchesInstallation(
+  target,
+  { platform, productCommit, app },
+  { installerSha256 },
+) {
+  // Windows packages can change while the installed executable stays identical.
+  const windows = platform === "windows-x64";
+  if (
+    windows
+      ? !digest(installerSha256, 64)
+      : !/^(darwin|macos)-(arm64|x64)$/.test(platform)
+  )
+    return false;
+  const identity = `${platform}@${productCommit}/${app.binarySha256}`;
+  const installer = windows ? "/" + installerSha256 : "";
+  return target === `安装与重开 \`${identity}${installer}\``;
+}
+
+function productEvidence(scope, reference, { read, receiptFinish }, target) {
   const { level, path, fragment } = reference;
   if (!supportsProductPass(scope, level) || fragment || !path.endsWith(".json"))
     return null;
@@ -136,7 +153,14 @@ function productEvidence(scope, reference, { read, receiptFinish }) {
   try {
     summary = JSON.parse(read(path));
     if (level !== "desktop") {
-      const verifiedAt = receiptFinish(summary, scope, level, read);
+      const verifiedAt = receiptFinish(
+        summary,
+        scope,
+        level,
+        read,
+        (context, inputs) =>
+          target === undefined || matchesInstallation(target, context, inputs),
+      );
       return verifiedAt ? { ...reference, verifiedAt } : null;
     }
   } catch {
@@ -156,28 +180,8 @@ function productEvidence(scope, reference, { read, receiptFinish }) {
   )
     return null;
 
-  // The original zero-send native desktop sample explicitly covered opening
-  // the editor and reading the first typed text. It predates productScope and
-  // supplies baseline coverage only.
   const observedScope = verification.productScope;
-  if (summary.scenario === "AC-REQUEST-05") {
-    if (
-      scope.axis !== "infrastructure" ||
-      scope.id !== "AC-INFRA-01" ||
-      !samplesMatch(
-        samples,
-        start,
-        verified,
-        ({ timingsMs }) =>
-          typeof timingsMs?.editorReady === "number" &&
-          timingsMs.editorReady > 0 &&
-          typeof timingsMs?.inputObserved === "number" &&
-          timingsMs.inputObserved > 0,
-      )
-    )
-      return null;
-    if (observedScope === undefined) return reference;
-  } else if (
+  if (
     summary.scenario !== scope.id ||
     !samplesMatch(samples, start, verified)
   ) {
@@ -273,10 +277,30 @@ function readAxis(axis, lines, agents, files) {
     }
     const evidence = readEvidence(source, files.exists);
     if (status === "通过") {
-      const observed = evidence.map((reference) =>
-        productEvidence({ axis, id }, reference, files),
-      );
-      if (!observed.some(Boolean)) {
+      // Each named build needs its own matching receipt. A cold-start sample
+      // remains useful evidence of the baseline even when installation is open.
+      const targets = id === "AC-INFRA-01" ? subject.split("、") : [undefined];
+      const observed = new Map();
+      const complete =
+        targets.length <= evidence.length &&
+        targets.length === new Set(targets).size &&
+        targets.every((target) => {
+          let found = false;
+          for (const reference of evidence) {
+            const match = productEvidence(
+              { axis, id },
+              reference,
+              files,
+              target,
+            );
+            if (match) {
+              observed.set(reference, match);
+              found = true;
+            }
+          }
+          return found;
+        });
+      if (!complete) {
         return {
           id,
           subject,
@@ -293,7 +317,7 @@ function readAxis(axis, lines, agents, files) {
         reason: null,
         detail,
         evidence: evidence.map(
-          (reference, index) => observed[index] ?? reference,
+          (reference) => observed.get(reference) ?? reference,
         ),
       };
     }

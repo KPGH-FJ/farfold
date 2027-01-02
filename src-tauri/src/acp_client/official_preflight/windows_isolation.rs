@@ -207,8 +207,7 @@ pub(super) fn probe(native: &Path, home: &Path) -> Result<String> {
     let original = Original::capture(original(home)?)?;
     let cwd = std::env::current_dir().map_err(|_| Code::CwdUnavailable)?;
     let scratch = private_directory(&cwd)?;
-    let temporary =
-        PinnedPath::directory(&std::env::temp_dir()).map_err(|_| Code::CwdUnavailable)?;
+    let temporary = temporary_directory()?;
     if !cwd
         .file_name()
         .and_then(OsStr::to_str)

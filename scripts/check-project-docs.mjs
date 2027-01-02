@@ -14,6 +14,7 @@ import {
 import {
   markdownContentLines,
   markdownSection,
+  markdownLinkTargets,
   readTaskScenarios,
 } from "./task-scenarios.mjs";
 import { loadCurrentAcceptance, parseG1AgentIds } from "./acceptance-index.mjs";
@@ -100,18 +101,6 @@ function headingIds(text) {
     ids.add(id);
   }
   return ids;
-}
-
-function* markdownLinkTargets(lines, { includeImages = true } = {}) {
-  const content = [...lines].join("\n");
-  // Consume escaped characters and code spans before checking for clickable links.
-  const token =
-    /\\[^\r\n]|(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)|!?\[[^\]\r\n]*\]\(([^)\r\n]+)\)/g;
-  for (const match of content.matchAll(token)) {
-    const target = match[2];
-    if (target && (includeImages || !match[0].startsWith("!")))
-      yield target.replace(/^<|>$/g, "");
-  }
 }
 
 export function verifyScenarioNavigation(text, specPaths) {
@@ -275,5 +264,15 @@ export function checkProjectDocs() {
 if (
   process.argv[1] &&
   import.meta.url === pathToFileURL(resolve(process.argv[1])).href
-)
-  console.log(JSON.stringify(checkProjectDocs()));
+) {
+  const [mode, base, head, ...rest] = process.argv.slice(2);
+  if (mode === undefined) console.log(JSON.stringify(checkProjectDocs()));
+  else {
+    assert.ok(
+      mode === "--impact" && base && head && !rest.length,
+      "用法：docs:check --impact <旧提交> <新提交>",
+    );
+    const { documentImpact } = await import("./task-impact.mjs");
+    console.log(JSON.stringify(documentImpact(base, head)));
+  }
+}

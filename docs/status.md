@@ -2,7 +2,7 @@
 
 ## 当前结论
 
-**邀请内测 G1–G4 已进入[候选收尾](../plans/active/alpha-integration.md#首版收尾清单)，两个平台均未放行。** 2027-01-01 同步 [#259](https://github.com/KPGH-FJ/farfold/pull/259) 的首发名单，沿用 [#255](https://github.com/KPGH-FJ/farfold/pull/255) `d73548302`，按[现行验收](development-delivery.md#首版阻断条件)和[活动计划](../plans/agent-access.md#当前接续)分工。沿用 [#254](https://github.com/KPGH-FJ/farfold/pull/254) 的[接口](architecture.md#任务与执行接口)及[集成顺序](../plans/active/alpha-integration.md#当前执行位置)。[原型](specs/infra-journeys.md#ac-workbench-01)仅为模拟。[指定七家实证](evidence/2026-12-31-alpha/README.md#首发七家实证)的既有手选工作为 Mac 7/7、Windows 1/7。[双端正式应用](evidence/2026-12-31-alpha/README.md#双端正式应用实测)仍缺完整接入和外部历史等证据。旧停止反例按原版本和接法保留。安装、真实请求及[历史限制](../AGENTS.md#当前有效的授权与限制)逐项核准。
+**邀请内测 G1–G4 已进入[候选收尾](../plans/active/alpha-integration.md#首版收尾清单)，两个平台均未放行。** 2027-01-01 同步 [#259](https://github.com/KPGH-FJ/farfold/pull/259) 的首发名单，沿用 [#255](https://github.com/KPGH-FJ/farfold/pull/255) `d73548302`，按[现行验收](development-delivery.md#首版阻断条件)和[活动计划](../plans/agent-access.md#当前接续)分工。沿用 [#254](https://github.com/KPGH-FJ/farfold/pull/254) 的[接口](architecture.md#任务与执行接口)及[集成顺序](../plans/active/alpha-integration.md#当前执行位置)。[原型](specs/infra-journeys.md#ac-workbench-01)仅为模拟。[指定七家实证](evidence/2026-12-31-alpha/README.md#首发七家实证)截至 2027-01-02 的手选工作为 Mac 7/7、Windows 4/7。[双端正式应用](evidence/2026-12-31-alpha/README.md#双端正式应用实测)仍缺完整接入和外部历史等证据。旧停止反例按原版本和接法保留。安装、真实请求及[历史限制](../AGENTS.md#当前有效的授权与限制)逐项核准。
 
 - [#209](https://github.com/KPGH-FJ/farfold/pull/209) `df8ffb0b0` 和 [#200](https://github.com/KPGH-FJ/farfold/pull/200) `02cf726bb` 均已合入。Mac 停止、恢复和服务选择与 Windows 目录、归档、提醒、服务列表等只覆盖各自样本。展示了服务不代表切换后续答生效，旧未知请求不补发。原任务和安装额度不重开。
 - [#250](https://github.com/KPGH-FJ/farfold/pull/250) `ae13dea6c`、[#251](https://github.com/KPGH-FJ/farfold/pull/251) `05f9958cb`、[#252](https://github.com/KPGH-FJ/farfold/pull/252) `e8a5ebd43`、[#253](https://github.com/KPGH-FJ/farfold/pull/253) `7fa66bcca` 已合入。沿用程序版本检查和现有 CI，工程通过和产品实测分别记录。
@@ -11,14 +11,14 @@
 
 ### NEW-30
 
-G1 逐平台核[首发 7 家](../PRODUCT.md#g1-首发名单)，包括 Claude Code、Codex、GitHub Copilot CLI、OpenCode、Cursor CLI、MiniMax Code 和 Goose。每端要求 7/7。[已实测候选](evidence/2026-12-31-alpha/README.md#首发七家实证) `2689e1860` 累计复核的手选工作分项为 Mac 7/7，Windows 1/7。Mac 的 Claude Code、Goose 和 OpenCode 有复核沿用，MiniMax Code 限[工具关闭的文字接法](evidence/2026-12-31-alpha/README.md#minimax-的文字接法)，GitHub Copilot CLI 限官方 SDK 文字接法。Codex 已核官方工作对话首答、停止与冷续。Cursor CLI 被拒绝的命令已在新版重开同一记录复核，结果未知，无重放和写入。[程序选择、历史预览及两款新程序](evidence/2026-12-31-alpha/README.md#接入与历史的受控补验)已有受控证据。两端均已更新启动。Mac 四家新程序已完成真实工作，Windows OpenCode 已交付网页并冷续，另五家完成程序准备。Windows Copilot 内置登录受阻，两端 Goose 新程序未就绪，适用的外部历史首次带入和续答仍待核。[原 21 家观察](evidence/2026-12-31-alpha/README.md)含失败和未知，Qoder 不计入首发。[逐家入口](#接入路径)关联旧样本及缺口。先核平台、接法和[累计变化](development-delivery.md#变更影响与证据复用)，再分开报[真实原证、可沿用、需实测与完整通过](development-delivery.md#邀请内测的交付判断)。优先核旧停止反例。Gemini 与 Antigravity 登录授权暂缓，Codex 仅恢复 [NEW-24 已批范围](#arch-08)，Claude 需分清服务来源。[Codex 官方工作对话接法](architecture.md#接入认证和服务配置)已有 Mac 接法与 Windows x64 只读实现，后者仍缺实机验证。缺授权不试发，历史后置不豁免首发名单内的任何一家。
+G1 逐平台核[首发 7 家](../PRODUCT.md#g1-首发名单)，包括 Claude Code、Codex、GitHub Copilot CLI、OpenCode、Cursor CLI、MiniMax Code 和 Goose。每端要求 7/7。[已实测候选](evidence/2026-12-31-alpha/README.md#首发七家实证)累计手选工作分项为 Mac `2689e1860` 7/7、Windows `c594fa61c` 4/7。两端完整路径均未验齐。Mac 的 Claude Code、Goose 和 OpenCode 有复核沿用，MiniMax Code 限[工具关闭的文字接法](evidence/2026-12-31-alpha/README.md#minimax-的文字接法)，GitHub Copilot CLI 限官方 SDK 文字接法。Codex 已核官方工作对话首答、停止与冷续。Cursor CLI 被拒绝的命令已在新版重开同一记录复核，结果未知，无重放和写入。[程序选择、历史预览及两款新程序](evidence/2026-12-31-alpha/README.md#接入与历史的受控补验)已有受控证据。两端均已更新启动。Windows 沿用 OpenCode 网页交付与冷续，补核 Cursor、Goose、Copilot。Codex 普通登录成功，独立登录终端启动失败，已收窄到一项临时目录短名误拒，修正待实装。Claude、MiniMax 和适用的外部历史首次带入与续答仍缺证。[原 21 家观察](evidence/2026-12-31-alpha/README.md)含失败和未知，Qoder 不计入首发。[逐家入口](#接入路径)关联旧样本及缺口。先核平台、接法和[累计变化](development-delivery.md#变更影响与证据复用)，再分开报[真实原证、可沿用、需实测与完整通过](development-delivery.md#邀请内测的交付判断)。优先核旧停止反例。Gemini 与 Antigravity 登录授权暂缓，Codex 仅恢复 [NEW-24 已批范围](#arch-08)，Claude 需分清服务来源。[Codex 官方工作对话接法](architecture.md#接入认证和服务配置)已有 Mac 接法与 Windows x64 只读实现，后者仍缺实机验证。缺授权不试发，历史后置不豁免首发名单内的任何一家。
 <!-- /task-current -->
 
 <!-- task-current: NEW-31 -->
 
 ### NEW-31
 
-G2 [十个场景](#共用基础设施)有分项证据（含原正式首发、同家双工作和单侧停止），[Mac 旧版双任务](evidence/2026-11-15-cycle8-observation/README.md)有 OpenCode 与 Goose 的实际命令重叠。Mac 跨候选已有同家双任务、单侧前台停止、等待撤回、跨家重叠、网页操作与原对话冷续的证据。空闲后已有部分准备连接释放。跨家满额后带附件等待稿已撤回，正文与附件保留，未派发。两端独立首次安装仍未证。Windows 已核同家任务重叠、单侧停止和排队撤回，另一侧后来结果未知。跨家并行、审批及双成果待核。先沿原要求核差异和反例，再列未覆盖观察。[两端首次使用说明](../INTERNAL-USE.md#邀请内测首次使用)需随包核实，旧开发者实装不能替独立安装。[同目标独立草稿](../src/runtime/sessions.draft-intent.test.ts)和[单次交接](../src/runtime/task_intent.test.ts)已在本地受控环境覆盖。Mac 正式版同目标两份草稿在重启后可分别恢复，附件保留。
+G2 [十个场景](#共用基础设施)有分项证据（含原正式首发、同家双工作和单侧停止），[Mac 旧版双任务](evidence/2026-11-15-cycle8-observation/README.md)有 OpenCode 与 Goose 的实际命令重叠。Mac 跨候选已有同家双任务、单侧前台停止、等待撤回、跨家重叠、网页操作与原对话冷续的证据。空闲后已有部分准备连接释放。跨家满额后带附件等待稿已撤回，正文与附件保留，未派发。两端独立首次安装仍未证。Windows 已核同家任务重叠、单侧停止和排队撤回，另一侧后来结果未知。另核跨家重叠、满额撤回和单侧停止，重开后撤回稿的附件待核。真实审批及双成果仍缺证。先沿原要求核差异和反例，再列未覆盖观察。[两端首次使用说明](../INTERNAL-USE.md#邀请内测首次使用)需随包核实，旧开发者实装不能替独立安装。[同目标独立草稿](../src/runtime/sessions.draft-intent.test.ts)和[单次交接](../src/runtime/task_intent.test.ts)已在本地受控环境覆盖。Mac 正式版同目标两份草稿在重启后可分别恢复，附件保留。
 <!-- /task-current -->
 
 <!-- task-current: NEW-32 -->
@@ -161,11 +161,11 @@ G4 [智能路由规格](specs/compute-routing.md)已完成首批固定输入的�
 
 ### 共用基础设施
 
-[01](specs/infra-journeys.md#ac-infra-01) 的通过只限旧隔离桌面冷启和首次输入，未覆盖本次内测包的普通用户安装。03 的旧版呈现失败与[已合入修正](#arch-34)分列，首发中断保护见[本批回归](../plans/active/draft-switch.md#当前执行位置)。
+[01](specs/infra-journeys.md#ac-infra-01) 的[历史基线](evidence/2026-12-11-infra-baseline/summary.json)为 macOS 0.1.7 `c5e27d925` 隔离冷启与首次输入，5 次通过，零发送。当前行只核目标安装包。03 的旧版呈现失败与[已合入修正](#arch-34)分列，首发中断保护见[本批回归](../plans/active/draft-switch.md#当前执行位置)。
 
 | ID          | 对象                                                  | 结果   | 原因                                                                                                                                                     | 证据                                                                                                                                                                           |
 | ----------- | ----------------------------------------------------- | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| AC-INFRA-01 | 仅 macOS 隔离冷启与输入基线 `c5e27d925`，内测安装待验 | 通过   | —                                                                                                                                                        | [desktop](evidence/2026-12-11-infra-baseline/summary.json)                                                                                                                     |
+| AC-INFRA-01 | Mac 与 Windows 普通用户安装本次内测包、中文读回及重开 | 待补证 | 缺少验证条件，旧 macOS 隔离冷启与首次输入已通过，尚缺目标平台的实际安装、打开、中文读回与退出后重开                                                      | [desktop](evidence/2026-12-11-infra-baseline/summary.json)                                                                                                                     |
 | AC-INFRA-02 | 新稿、Agent 准备及取消                                | 待补证 | 缺少验证条件，已核 #193 取消选目录后原稿保留、重新准备零发送；准备中取消与异常分支未测                                                                   | [installed](evidence/2026-12-12-draft-switch/README.md#ds-21-正式取消目录与首发)                                                                                               |
 | AC-INFRA-03 | 首发、真实派发及回答呈现                              | 待补证 | 缺少验证条件，旧版 `077230256` 呈现由 #202 修正。#193 单次派发仍有效。双端首发有分项，恢复后误发与拟推荐组合待验                                         | [real-agent](evidence/2026-12-16-alpha/README.md#合入与实测范围)、[controlled](evidence/2026-12-12-draft-switch/README.md#首发中断后恢复)                                      |
 | AC-INFRA-04 | 切换原对话、未发输入及阅读位置                        | 待补证 | 缺少验证条件，已核 #187 切回编辑及 QD-45 侧栏长稿，原键盘回焦失败在 [#198](https://github.com/KPGH-FJ/farfold/pull/198) 正式复测通过。双流长历史联合待验 | [installed](evidence/2026-12-12-draft-switch/README.md#ds-09-同候选正式复验与合入)、[installed](evidence/2026-12-12-draft-recovery/README.md#qd-45-正式长稿切回与键盘重新聚焦) |
@@ -301,77 +301,14 @@ Autohand 前台子进程及工具终态、Copilot、Cursor 与 Kilo 工具终态
 
 ### P01
 
-**重开时的停止提示候选。** 主 Agent 从 `c8460c544` 独立修复 [AC-INFRA-08](specs/infra-journeys.md#ac-infra-08)。在 Copilot 官方文本 SDK 的[合成快照](../scripts/copilot-sdk-text-session.test.mjs)中，首轮已确认用户中断，下一轮同文并正常答复。旧加载丢失两个提问标识及停止结果，合成一条提问。现按原会话、当前连接和原提问标识恢复提示。隔离浏览器用实际文本读取、提取的原生校验和[历史投影](../src/runtime/session_history_stop.test.ts)复核，首轮显示停止，第二轮独立显示答复。父节点自指或归属冲突时不显示停止。中断与回复矛盾时保留可归属文字，结果未知，拒绝续接。仅读取内存样本，未验安装版和真实服务。沿用 Pi 原有来源限制，不改变 [OpenCode 缺回执的结论](evidence/2026-12-12-draft-switch/README.md#ds-25-停止后重开两条原对话)。
+[AC-REQUEST-05 未准备的普通草稿](specs/request-control.md#ac-request-05)和 [AC-REQUEST-06 已准备的草稿与附件](specs/request-control.md#ac-request-06) 分开验。离开、正常退出和重开后应能续写，保留原文、位置、服务、附件来源及暂停队列。保存失败时保留新输入和上次成功快照，恢复后显式重试。快照或外部结果未知时保护原稿和待发，不自动发送。
 
-补核 `1d4989daf` 的归属冲突。隔离重开七组保留原草稿、附件、结果未知的首项及后续待发。修前指向前轮回答、重复编号和循环也可能显示已停止，冲突文字可挂到本轮。修后只有原轮有据的一组显示停止；能归属的正文可读，冲突文字不投到该轮。实时停止另核本次中断到结束之间的模型取消及随后空闲，旧轮回执或冲突标识不能代用。冷开仍按原生历史可提供的证据判断。扩大到 13 组后，四组只有结束标识冲突时也保留归属已核的正文，结果仍未知，不能续接。以上限受控输入、提取校验函数与浏览器，未核正式安装及真实发送。
+- **双端实装。** [#215](https://github.com/KPGH-FJ/farfold/pull/215) `dae23771d` 的 0.1.9 在 Mac、Windows 原位更新后保留原稿和未知请求。两案跨日已交回。[#237](https://github.com/KPGH-FJ/farfold/pull/237) `1311243ee` 的 0.1.10 两端同一受审源码树 `913e0ee88`，同名附件失败提示和焦点落在正确行，只重试该项，另一份仍待核。分别重选百分号和空格原件后撤销，未重复或丢失新选择。冷开能续写，原稿、来源、顺序和待发保留，附件重新待核，未真实发送。Mac 另验长清单失败行。Windows 单项重试时总摘要变化，正文、来源、顺序、内部编号和待发一致，末次保存与冷开摘要一致，**本次和旧版差异均未归因**。[0.1.11 程序选择](#之前的版本与实测)另核原稿和同会话操作，独立用户首次安装未验。
+- **附件与首发。** Mac 0.1.7 `623dca820` 已核[原服务、目录与草稿](evidence/2026-12-11-p01-formal-prepared/README.md#正式安装操作)，[附件失效、撤权或换版](evidence/2026-12-11-p01-followup/README.md#正式版附件内容变化)须重新核对。[QD-45](evidence/2026-12-12-draft-recovery/README.md#qd-45-正式长稿切回与键盘重新聚焦)键盘回焦已修。旧稿位置有歧义时保留原稿，提示重选，不读取推断路径。[旧路径与撤销](../src/components/DocumentComposerAttachments.save.test.tsx)、[迟到的目录或附件检查](../src/components/Composer.send-ownership.test.tsx)有受控回归。重选目录不代发。系统拖入、双端选择器竞态、准备中取消及刷新失败的完整组合待验。[先写稿再选位置](evidence/2026-12-12-draft-switch/README.md)
+- **暂停与恢复。** [QD-07 重开和移除](evidence/2026-12-12-draft-recovery/README.md#qd-07-正式版重开和移除附件)与 [QD-08 两条带附件待发](evidence/2026-12-12-draft-recovery/README.md#qd-08-两条带附件待发重启后继续)分列。后者重启后主动继续，每条实答一次，外部实际读取附件未证。[停止与续答](#p01-历次验证记录)中，Apple 芯片 Mac 上 Copilot `65cceaa6a` 在独立样本核到首轮停止、同文重问、原对话冷开和续答。仅限当时明确选择的官方文字接法、独立历史目录和原服务。此前 `1a32fb7f4` 第二次提问仍未知，保留待发副本。Windows 原 OpenCode 任务缺同轮终态，工具取消不证明整轮停止。冲突时保留可归属的正文，不放行续接，不补发。
+- **存储。** [旧正式写锁](evidence/2026-11-07-stage1-formal-acceptance/storage-failure-installed.json)仅证界面保留新稿、库留旧稿及解锁后可保存冷读。[隔离冷开](evidence/2026-12-11-harness-engineering/README.md#p01-新对话草稿冷恢复)与[落盘后中断](evidence/2026-12-11-p01-followup/README.md#隔离桌面异常退出)能读回。[隔离写锁](evidence/2026-12-11-p01-interrupted-save/README.md#真实隔离桌面的保存与退出)解除后重试、退出、冷开可读新稿，等锁时中断只读回上次快照。[临时库写满与模拟丢失回执](evidence/2026-12-11-p01-followup/README.md#生产存储路径的隔离验证)、[只读与两条暂停待发](evidence/2026-12-11-p01-interrupted-save/README.md#受控的暂停待发与新草稿)限受控分项。
 
-再核 `e8f232b68`。上面的四组含中断记录。没有中断时，只有结束标识冲突也可能隐藏可独立归属的回复。现对唯一的原轮开始、回复和结束，另核事件顺序、归属链、模型和回复四项标识。只有结束的一项标识冲突且原回复能独立确认时保留只读正文，结果仍未知，不恢复停止标记或放开续接。原有正常结束与中断判断另验。[受控反例](../scripts/copilot-sdk-text-session.test.mjs)包括异主、缺失、乱序、循环、多个回复及工具活动。复查还发现空白标识可能误报停止，普通结束和中断后的正文可能绕过父记录检查。现按[历史归属回归](../scripts/copilot-sdk-history-ownership.test.mjs)核对已提供的标识与事件链。旧格式可选字段允许省略，明确冲突时不恢复错误正文、不确认停止、不自动续接。正式版同来源重开尚待验证。
-
-在 `22e18a4c5` 上续核。Copilot 同文重问时，实时与重开的归属判断曾不一致，跨轮复用标识也可能误认。独审核到用户消息标识跨轮重用、空闲回执明确指向别轮仍会放行。现按同一连接核当轮及有界范围内的历史标识，消息和事件分开判断。明确冲突时保留未知并阻止继续派发，旧格式省略空闲归属不受影响。另用[冷开回放](../src/runtime/session_history_stop.test.ts)核部分答复后工具失败或取消，保留正文和工具结果，不据此显示整轮停止。在 `513c8c0e5` 上另核到，同文提问只要整对轮次与交互编号重复，实时可误认中断并允许续答，重开却无法确认。现于同一有界集合核此组合。反向复核发现，先停止后重用整对编号、停止归属链的事件标识或补成向后引用，也可能在重开前多派发一次。现保留已确认的后轮正文，旧停止归属失去依据时冻结继续派发。跨轮父引用也须追溯，复用其祖先的事件标识同样处理。只覆盖本连接预算内保留的标识，不外推已淘汰项。[连续与恢复连接对照](../scripts/copilot-sdk-history-ownership.test.mjs)中，归属有歧义的中断均保留未知且不再派发，单一编号重复、正常回复和旧格式先到的结束事件仍按原条件处理。Windows 原 OpenCode 任务仍缺同轮终态，未重发。
-
-在 `fabca0f4f` 上补核[冷开后的继续操作](../src/runtime/session_history_stop.test.ts)。前轮已停止，后轮同文且只收到部分正文，工具失败或取消后前轮的停止提示再次迟到。两组受控重开均只在前轮显示停止，保留后轮正文、工具状态、结果未知的首项、后续待发和独立草稿。确认已看提示后尝试继续，未调用发送。仅核共用界面与模拟通道，未取得真实服务的补充回执。
-
-**同一连接的迟到回执。** 在 `4260cc199` 上，Copilot 官方文本通道会因别轮先报空闲而漏读本轮答复或停止。若先前提问引用的缺失记录在后轮才出现，保持连接也可能比重开多放行一次续答。[收包与历史对照](../scripts/copilot-sdk-history-ownership.test.mjs)现核到，归属明确指向别轮时继续等本轮，只有旧回执不确认结果。结束后明确指向本轮的相反终态或混合归属不能放行。原记录的关联在有界范围内发生冲突时，保留可独立核准的新答复，阻止继续发送。仅核合成输入。
-
-**同文跨轮的正文。** 在 `4eebc4e49` 上补核结束早于正文、正文早于原提问、空闲引用其他记录。另有首轮正文迟至次轮提问之后，重开误报首轮停止并丢失两轮正文。修后只用本次快照的原提问标识复核跨轮输出。能确认归属时分轮显示，冲突原轮不报停止，不能据此续答。只核合成快照及通道。该[官方文本入口](../src-tauri/src/acp_client/copilot_sdk/launch.rs)限 Apple 芯片的 Mac。
-
-双端 `4260cc199` 的 OpenCode 旧对话可重读，未把工具取消报成整轮停止。[2.2.7](https://github.com/anomalyco/opencode/blob/v2.2.7/packages/cli/src/acp/replay.ts#L41-L126) 和 [2.5.1](https://github.com/anomalyco/opencode/blob/v2.5.1/packages/cli/src/acp/replay.ts#L41-L126) 的历史映射传递正文和工具结果，未见原轮停止终态。缺少同源终态时不能推断原请求已停。当时仍缺 Copilot 整轮停止、冷开和实际续答的正例。
-
-**准备失败的归属。** 在 `97e0f5ddc` 上，当前连接仅收到准备错误和别轮的空闲信号，也可能提前判定本轮准备失败，漏读后续答复。候选按[原消息和本轮标识](../scripts/copilot-sdk-text-session.test.mjs)核对诊断、发送回执和空闲信号。旧版未标归属的空闲信号仍需相符的诊断和新消息回执。冲突或未收到本轮结论时不自动重发。发送回执迟到时，只有纯文字的会话信息不会遮住此前的空闲信号。被滤掉的空闲信号仍计入[接收上限](../scripts/copilot-sdk-history-ownership.test.mjs)。仅核受控收包和两种先后顺序。
-
-**新对话准备受阻。** 在 `b5406ebca` 的 Mac 安装版，程序检查通过，已选模型和空工具列表均已确认。官方文本通道随后[查询工具清单](../src-tauri/src/acp_client/copilot_sdk/text_worker.mjs)时无法读取工具的关联账号状态。正式任务没有发出。离线用同一登记路径下后来更新的程序和独立空配置复现该错误，禁用内置工具仍受阻。无法据此判断真实账号或模型服务有误。保留原目录、权限及发送前检查。
-
-同一测试还暴露出两个可以独立修复的问题。失败后仅[展开模型列表](../src/components/EmptyState.service-retry.test.tsx)也会再次创建会话，失败的专用连接要等空闲回收。候选保留失败提示，允许主动重试、更换服务或位置，也可从失败的 API [明确切回已有设置](../src/components/NewConversationPickers.test.tsx)重新读取模型，不能自动沿用失败的选择。仅在新建连接明确返回准备失败且[没有活动工作](../src-tauri/src/acp_client/session/close_tests.rs)时请求提前关闭。旧对话与未知请求保持保护。此修订只核受控行为。
-
-**新对话的历史位置。** 2026-12-26 负责人批准仅在 Apple 芯片 Mac，给明确选用上述 SDK 和已保存文字 API 的新对话使用[独立的官方目录](../src-tauri/src/acp_client/copilot_sdk/managed_launch.rs)。原账号配置仍不可读。默认命令行里可能看不到这些新对话。旧记录不迁移，沿用原目录和原权限，原先受阻的记录仍可能打不开。已有[来源](../src-tauri/src/acp_client/copilot_sdk/history.rs)只增一个可选标记，专用历史缺失或标记异常时不另找目录。清除应用数据保留程序的历史文件，但会清除应用的对话索引。
-
-对照中仅换会话目录仍报错，只换成空目录而不允许列出目录名也报错。限制为专用目录本身可列名、下级仅会话历史可读写，官方程序 1.0.129 在断网的合成样本中通过建会话、模型及工具核对。另一个样本由测试生成连续两轮同文记录，官方接口读回，首轮停止、次轮正常答复，按同一编号恢复并关闭。未发消息的空会话未读到历史。以上不证明安装版能完成真实停止或续答。
-
-**同文跨轮实测。** 12 月 26 日，[候选 `1a32fb7f4`](https://github.com/KPGH-FJ/farfold/actions/runs/51934597085) 在 Apple 芯片 Mac 的安装版沿上述独立目录，用登记的 Copilot 1.0.129 与已选 MiMo v2.6 Flash 实际发出两次相同提问。首轮手动停止，界面和原程序该轮的中止终态一致。第二轮有独立标识，约 27 秒后界面报结果未知，保留待发副本并暂停。原记录未见普通答复或新中止。没有补发、冷开或续答，不能据此判定服务是否处理了第二次提问。
-
-原通道在第二轮新增 512 条未细分的通知，与旧上限相符，不能确定每条类型或认定唯一原因。受控样本复现[连续分片](https://docs.github.com/en/copilot/how-tos/copilot-sdk/features/streaming-events)挤掉最终答复或停止回执。修订后单次接收允许三类有效分片合计最多 8192 条，其余事件仍限 512 条，保留原顺序、归属、累计 8 MiB 和 45 秒限制。分片本身不能证明成功。[回归](../scripts/copilot-sdk-history-ownership.test.mjs)覆盖同一连接连续两轮、取消、超限和超时。实测还发现服务列表漏列可用于新对话的 Agent，候选改为按[新对话的选择条件](../src/components/CredentialSettings.compatibility.test.tsx)列出支持范围，查询不全时提示。程序切换的安装版结果见下，部分失败仍待核实。
-
-**新对话的服务匹配。** 在 `614381d15` 上复现两类偏差。已选的 Copilot 官方文字接法失效后，普通接法的文字接口仍出现在新对话列表，实际新建会拒绝。现在[核实所选程序](../src-tauri/src/acp_client/service_connection.rs)，失败时不列这两种文字接口。原程序可用的 Messages 地址规则和已有对话来源保留。[合成安装记录](../src-tauri/src/auth/copilot_tests.rs)验证选择失效、恢复和清除，不发请求。
-
-程序路径未变时，在选择完成前打开的 API 列表和[新建模型框](../src/components/NewConversationPickers.test.tsx)会保留旧结果。现随本次选择成功刷新，旧查询迟到不能覆盖。原选或搜索高亮的模型消失时，按回车不切到同名的另一服务，仍可主动重选。以上为受控测试。
-
-**服务选择与准备。** 12 月 27 日，[候选 `ab0ceb9e0`](https://github.com/KPGH-FJ/farfold/actions/runs/52051916411) 在 Apple 芯片 Mac 的安装版切换 Copilot 新对话选项后，API 列表和新对话中的服务及模型对应，搜索同名模型只选中原服务。已还原选项，未发消息。没有实测查询部分失败或键盘确认。
-
-这次实装还发现，打开模型框时，已保存的服务在当前接法下不可用，页面仍尝试创建会话。切到可用接法后还显示旧错误。现[按新对话能力核实服务](../src/components/useDraftApiSource.ts)，保留原稿和原选择，切换后撤回旧准备。受控回归覆盖[能力与授权变化、迟到结果](../src/components/EmptyState.model-error.test.tsx)和[仍有其他请求在等待的打开操作](../src/runtime/sessions.draft-route.test.ts)。另修复多枚长按钮把程序说明挤成竖排的问题。[按钮组](../src/r5-program-access.css)随可用宽度换行。
-
-12 月 27 日，[候选 `91dc430e5`](https://github.com/KPGH-FJ/farfold/actions/runs/52061795051/attempts/1) 的 Apple 芯片 Mac 安装版展开和收起安装详情时，程序说明均为三行。原接法下模型列表说明服务不可用。启用新对话的官方文字接法后，旧提示消失。10 个可用服务与 11 个模型选项逐对相符，5 个同名结果中仅原服务被选中。还原后，服务支持范围和原稿均与操作前一致。没有发送消息。未在正式环境故意造成服务查询失败，也未用键盘改选。
-
-**同文重问与续答。** [候选 `65cceaa6a`](https://github.com/KPGH-FJ/farfold/actions/runs/51947104266/attempts/2) 在同一台 Apple 芯片 Mac 更新后，用原登记程序和服务在全新独立材料中写导览词。首轮手动停止，原记录有该轮的用户中止。相同提问另发一次，约 24 秒后得到含首尾和十二个编号的完整答复。保存退出、重新打开原对话，两个提问仍分开，只有首轮标明停止，后轮正文可读。点击原会话未自动发送。续问未重复提供场所名称，答复含原名，共八个汉字。共三次请求，核实为同一会话和原服务，两份安装回执均通过复核。恢复了新对话临时选项，保留原样本的未知结果和待发副本。此项不补证原失败、Windows 或 OpenCode。
-
-该版本冷开时，正文的停止位置正确，技术详情同时把原停止通知标作未识别。现只在历史回放中，原通知与接下来的已核停止标记、请求和实际打开的会话、连接及原提问对应时，显示“历史停止记录”。[原始通知和回放测试](../src/runtime/session_history_stop.test.ts)覆盖未配对、其他轮次、未知扩展、实时消息和夹入事件。保留原载荷，不据标签改变任务或发送状态。12 月 27 日，[`614381d15` 双端工程](https://github.com/KPGH-FJ/farfold/actions/runs/52030051112/attempts/1)通过后，原 Mac 安装版更新并冷开上次成功的导览对话。仅首轮显示停止，正文首尾、十二个编号和续答可见，技术详情显示历史停止记录，展开可见原中止事件。未发送新请求，未打开结果未知的原样本。
-
-**0.1.10 实装与合入。** [#237](https://github.com/KPGH-FJ/farfold/pull/237) 于 12 月 24 日合入 `1311243ee`，含 [#229](https://github.com/KPGH-FJ/farfold/pull/229) 的全部提交，原头 `c6d1d3e51` 没有待合增量。Mac 与 Windows 使用同一受审源码树 `913e0ee88`。两端均用自有改期稿核到同名附件失败提示和键盘焦点落在正确行。恢复后只重试该项，另一份保持待核。用系统选择器分别选择百分号原件和对应空格文件，撤销后不重复也不丢新选择。冷开后原稿、文件来源、顺序和原待发保留，附件重新待核，能继续编辑。未发送真实任务。
-
-**分端边界。** Mac 另核长清单可回到视口外的失败行。Windows 单项重试时未发总摘要有变化，所核正文、来源、顺序、内部编号和原待发一致，原因未定。末次保存退出与冷开前后总摘要一致。续写后排除测试追加文字与两个附件的字段排列差异，自有稿摘要相同。不能据此解释此前或旧版的摘要变化。
-
-**旧稿文件名与来源。** 在 #215 合入后的 [#237](https://github.com/KPGH-FJ/farfold/pull/237) 预演里，旧稿的 `A%20B.txt` 可能误显为 `A B.txt`。受控核对曾将有歧义的文件标为已核对，文档和录音也会进入模拟读取。目录写法有歧义、保留正文与文件位置不一致时，重新选择可能被跳过。修订后[原稿核对](../src/runtime/attachment_review.test.ts)保留未确认状态，[表格重选](../src/components/DocumentComposerAttachments.save.test.tsx)按已有来源区分。旧稿歧义仅作受控回归，未在正式数据中构造。
-
-**旧 Windows 原稿重选。** 早期文件选择器把盘符路径直接接在 `file://` 后。移除后再选同一文件，撤销曾恢复第二份引用。修订仅在选择和撤销时比对可无损还原的本地盘符路径，保留原稿写法。[合成回归](../src/components/DocumentComposerAttachments.save.test.tsx)核保存后重读、不同盘符及百分号原名，未用用户原稿复现。
-
-**同名附件读失败。** 在 [#229](https://github.com/KPGH-FJ/farfold/pull/229) 的 `c6d1d3e51` 上，分别让两份同名附件中的一份不可读，两次提示相同。[#237](https://github.com/KPGH-FJ/farfold/pull/237) 在[核对清单](../src/components/AttachmentRecovery.test.tsx)内标出失败条目，多项时按完整清单报序号。窄窗长列表按 Home 后，末项失败曾落在视口外。修订后在受控浏览器中直接定位失败项，等待中主动移焦时不抢回，整批超限单独提示。回归只重试失败的同名附件，另一份仍待核对，原文和暂停状态保留，无发送。专用文档、音频错误和图片变化另核。该轮未验原生文件访问和双端实装。后续实装单列，读屏实听仍暂缓。
-
-**恢复后的附件。** 移除恢复的附件，再从同一位置重新加入文件，旧的撤销操作曾让草稿保存两份。重新加入的文件开始读取时即撤下旧操作，迟到的点击也核对当前附件。在输入框附件条移除一份文件，随后在核对窗口确认移除同稿另一份恢复附件时，撤下前一次撤销操作。取消确认保留前一次操作。离线界面已核同名异目录、异名、取消及保存后内容。同一位置的文件链接和已确认表格正文在移除前就已共存时，曾误判为重新加入。离线界面逐项核过移除与撤销，恢复原顺序与正文，旁稿不变。同名不同位置的文件、没有文件位置的粘贴图片仍可单独撤销。Windows 路径仅盘符大小写不同时，重新选择、重复拖入的导入处理和撤销按同一位置比较，读写保留原选路径。离线合成路径覆盖目录和文件名大小写不同、其他盘符及原有并存附件。旧稿中的中文和空格有时按原样保存，重选同一位置再撤销会多出一份。导入和撤销只在原始位置逐字可还原时核对两种写法。原名中的百分号可能是文件名本身，旧稿原名与解码后文件名冲突时，不按同一地址跳过新选择或撤下旧撤销，也不显示推断的位置。仅可还原的旧本地路径在核对窗口显示，继续排除主机、参数和方向控制符。模拟重开后只保留各组一份同名表格，待发消息的比对和原稿写法不变。该轮未验系统文件选择器、拖入和双端重开。[输入框回归](../src/components/DocumentComposerAttachments.save.test.tsx)与离线界面样本覆盖重新加入和保存，沿用[文件选择与拖入](specs/request-control.md#ac-material-01)的重复处理规则。该轮未验安装版。系统拖入仍待验。
-
-**核对同名附件。** [#229](https://github.com/KPGH-FJ/farfold/pull/229) 在 `8627ac7e4` 上用两份单附件草稿复现了同名文件无法区分的问题。分支修复后，打开[核对窗口](../src/components/AttachmentRecovery.test.tsx)可见各自保存的本地文件位置。待发消息中的文件链接和内嵌文件也按原条目显示。远程或无法确认的位置不展示，网址参数不再随自动生成的文件名显示。受控检查覆盖 Windows 与 Mac 路径样本、暂缓核对、保持勾选及打开时零读取、零发送。显示原位置不能证明文件仍可读。后续选择与保存重开见 [0.1.10 实装](#p01)，系统拖入未验。
-
-**已合入。** [#198](https://github.com/KPGH-FJ/farfold/pull/198) `37f4872bc` 修复了 [QD-45](evidence/2026-12-12-draft-recovery/README.md#qd-45-正式长稿切回与键盘重新聚焦) 的键盘重新聚焦错误。Mac 0.1.7 两份长稿编辑行可见且落点正确，经列表或相邻按钮键盘返回仍在第 65 行末。DOCX 换版后取消保留原文，明确重确认才保存新版。音频及发送时来源失效未实测。
-
-**选目录与首发。** [P01 未选位置的草稿](specs/request-control.md#ac-request-05)与[首发重试](specs/infra-journeys.md#ac-infra-03)候选。旧对话选替代目录时切到新稿并尝试发送，延迟返回旧目录。隔离浏览器中，修前新稿用了旧目录并触发一次模拟发送。修后未接收旧目录，正文、选区和附件保留，主动重选后只向新位置模拟发送一次。核对[首次发送](../src/components/EmptyState.directory-owner.test.tsx)和[选取失败与重试](../src/runtime/dialogs.test.ts)。选择框报错后，「重试」重新选目录，不代发。附件检查期间开始更换工作文件夹，旧检查完成也不会向旧目录发送。附件检查中改稿后，原本要再点两次发送，修后主动点一次只发新稿，旧检查迟到不会再发。见[发送归属](../src/components/Composer.send-ownership.test.tsx)。上述派发均为模拟。Mac、Windows 的系统选取窗口时序和安装版效果待验。
-
-**范围。** [AC-REQUEST-05](specs/request-control.md#ac-request-05) · [AC-REQUEST-06](specs/request-control.md#ac-request-06) 分别验未准备和已准备的草稿。[重启后保持暂停](evidence/2026-12-12-draft-recovery/README.md#qd-04-停止后重启与手动继续) · [两条带附件待发重启后继续](evidence/2026-12-12-draft-recovery/README.md#qd-08-两条带附件待发重启后继续)核过主动继续且每条实答一次。附件外部实际读取未证。[带附件待发六组受控恢复](evidence/2026-12-12-draft-recovery/README.md#qd-05-带附件的待发恢复) · [保存期间文件失效](evidence/2026-12-12-draft-recovery/README.md#qd-06-待发保存期间文件失效) · [正式版重开和移除附件](evidence/2026-12-12-draft-recovery/README.md#qd-07-正式版重开和移除附件) · [先写稿再选位置](evidence/2026-12-12-draft-switch/README.md)分属受控或安装样本。
-
-- **0.1.9 已交付。** [#215](https://github.com/KPGH-FJ/farfold/pull/215) 合入 `dae23771d`，[主线同次双端工程](https://github.com/KPGH-FJ/farfold/actions/runs/51281286495/attempts/2)通过。Mac 与 Windows 原位更新并冷开，原稿和未知请求保留。[#224](https://github.com/KPGH-FJ/farfold/pull/224) 的同名来源修复已覆盖，原分支保留。旧版两案跨日已交回，不重复安装或预约。Windows 旧存储摘要差异未归因。
-- **0.1.10 工程。** [原草稿的一次关开](https://github.com/KPGH-FJ/farfold/actions/runs/51326528057)没有消除基线错位。修复旧 Windows 路径重选后，[有效预览首次](https://github.com/KPGH-FJ/farfold/actions/runs/51327774533/attempts/1) Mac 未获运行机，Windows 的 Rust 测试步骤 09 退出 101，具体用例未知。保全原件后，[同一预览第二次尝试](https://github.com/KPGH-FJ/farfold/actions/runs/51327774533/attempts/2)双端通过。
-- **交付工具。** [#238](https://github.com/KPGH-FJ/farfold/pull/238) 已合入 `6065952e5`。[主线首次](https://github.com/KPGH-FJ/farfold/actions/runs/51498561489/attempts/1) Ubuntu 脚本测试步骤 05 退出 1，具体用例未知。同树预览与本机完整工具检查通过，保全原件后[主线第二次](https://github.com/KPGH-FJ/farfold/actions/runs/51498561489/attempts/2)通过。从主线在隔离样本验证独立只读比对可继续，原任务不重发，活进程及共享资源仍受保护。Windows 构建入口在派发不明、运行身份缺失或复核变化时保持冻结。未核销真实登记，未验证通用无人值守。接手与诊断见 [#239](https://github.com/KPGH-FJ/farfold/pull/239)。工具变更不重复安装。
-- **正式安装。** Mac 0.1.7 `623dca820` 核过原服务、位置及草稿正常退出再开，附件缺失、撤权和同路径换版均需重新核对。更早的 `ed50985a` 写锁下界面留新稿、库留旧稿，解锁后可保存冷读，重试与锁释放先后未证。[#176 正式回执](evidence/2026-12-11-p01-formal-prepared/README.md#正式安装操作) · [#177 附件回执](evidence/2026-12-11-p01-followup/README.md#正式版附件内容变化) · [旧正式回执](evidence/2026-11-07-stage1-formal-acceptance/storage-failure-installed.json)
-- **隔离桌面。** `c5e27d925` 在落盘后中断可冷开读回。#178 同二进制写锁下保存失败，解除后重试、退出、冷开读回新稿。等锁时中断只读回上次快照。[普通草稿](evidence/2026-12-11-harness-engineering/README.md#p01-新对话草稿冷恢复) · [落盘后中断](evidence/2026-12-11-p01-followup/README.md#隔离桌面异常退出) · [#178 隔离桌面回执](evidence/2026-12-11-p01-interrupted-save/README.md#真实隔离桌面的保存与退出)
-- **受控存储。** 临时 SQLite 写满、只读和提交后模拟丢失回执分项有证。原两条待发仍按序暂停，重试只更新独立草稿。[临时库与定向回归](evidence/2026-12-11-p01-formal-prepared/README.md#存储验证) · [容量与回执](evidence/2026-12-11-p01-followup/README.md#生产存储路径的隔离验证) · [受控只读与待发](evidence/2026-12-11-p01-interrupted-save/README.md#受控的暂停待发与新草稿)
-- **待补证。** 容量耗尽、只读、设备 I/O、提交阶段中断及实际保存回执丢失、异常退出与待发附件组合仍缺相应证据。仅限可逆的隔离资料，不能向正式资料注入故障。另核准备中取消、迟到目录回执与刷新失败后的原稿保护。[接续条件](evidence/2026-12-11-p01-interrupted-save/README.md#接续条件) · [草稿恢复回归](../src/components/EmptyState.startup-intent.test.tsx) · [起始页回归](../src/App.prepared-draft-retirement.test.tsx) · [选择器测试](../src/components/EmptyState.selection.test.tsx)
+**待补证与停点。** 容量耗尽、只读、设备 I/O、提交阶段中断、实际保存回执丢失、异常退出与待发附件组合仍缺相应实证。按[接续条件](evidence/2026-12-11-p01-interrupted-save/README.md#接续条件)和[原操作限制](../plans/active/P01.md#当前执行位置)，只用自有隔离样本与可恢复临时库，不发送，出错保留现场，禁止对正式资料注入故障。真实待发另核归属、原配置及当前授权。原安装和跨日观察不重派。[历次失败与操作边界](#p01-历次验证记录) · [逐版记录与原始链接](https://github.com/KPGH-FJ/farfold/blob/4689c3241d50566f9e496ac46766fe08377829ed/docs/status.md#L298-L374)
 
 <!-- /task-current -->
 
@@ -985,6 +922,26 @@ Pi 的[受控助手隔离](evidence/2026-11-18-cycle12-copilot-grok/README.md#pi
 <!-- /task-current -->
 
 ## 历史批次记录
+
+### P01 历次验证记录
+
+[完整旧记录及各版原始链接](https://github.com/KPGH-FJ/farfold/blob/4689c3241d50566f9e496ac46766fe08377829ed/docs/status.md#L298-L374)固定在 `4689c3241`，也可用 `git show 4689c3241:docs/status.md` 查 P01。以下仅保留跨任务的失败、权限与实测边界。草稿现状与缺项见 [P01](#p01)。
+
+**原稿与安装。** 旧 Windows 路径、百分号原名和重选撤销有[受控回归](../src/components/DocumentComposerAttachments.save.test.tsx)，未对正式旧稿构造歧义。原 [#229](https://github.com/KPGH-FJ/farfold/pull/229) 同名失败提示无法区分的改动已随 #237 合入，不另派。0.1.10 [预览首次](https://github.com/KPGH-FJ/farfold/actions/runs/51327774533/attempts/1) Mac 未获运行机，Windows 步骤 09 退出 101，具体用例未知。[同一预览第二次](https://github.com/KPGH-FJ/farfold/actions/runs/51327774533/attempts/2)双端通过，不能倒推首次原因。
+
+**重开与停止。** [AC-INFRA-08](specs/infra-journeys.md#ac-infra-08) 的[同文跨轮归属](../scripts/copilot-sdk-history-ownership.test.mjs)与[停止提示回放](../src/runtime/session_history_stop.test.ts)覆盖受控反例。仅核同一连接预算内可追溯的标识，不外推已淘汰项。原 Pi 来源限制不变。双端 `4260cc199` 可重读 OpenCode 旧对话，[原请求缺停止回执](evidence/2026-12-12-draft-switch/README.md#ds-25-停止后重开两条原对话)，不得重发。
+
+**新对话准备受阻。** 在 `b5406ebca` 的 Mac 安装版，程序检查通过，已选模型和空工具列表均已确认。官方文本通道随后[查询工具清单](../src-tauri/src/acp_client/copilot_sdk/text_worker.mjs)时无法读取工具的关联账号状态。正式任务没有发出。离线用同一登记路径下后来更新的程序和独立空配置复现该错误，禁用内置工具仍受阻。无法据此判断真实账号或模型服务有误。保留原目录、权限及发送前检查。
+
+**新对话的历史位置。** 2026-12-26 负责人批准仅在 Apple 芯片 Mac，给明确选用Copilot 官方文本 SDK 和已保存文字 API 的新对话使用[独立的官方目录](../src-tauri/src/acp_client/copilot_sdk/managed_launch.rs)。原账号配置仍不可读。默认命令行里可能看不到这些新对话。旧记录不迁移，沿用原目录和原权限，原先受阻的记录仍可能打不开。已有[来源](../src-tauri/src/acp_client/copilot_sdk/history.rs)只增一个可选标记，专用历史缺失或标记异常时不另找目录。清除应用数据保留程序的历史文件，但会清除应用的对话索引。
+
+**同文跨轮实测。** 12 月 26 日，[候选 `1a32fb7f4`](https://github.com/KPGH-FJ/farfold/actions/runs/51934597085) 在 Apple 芯片 Mac 的安装版沿上述独立目录，用登记的 Copilot 1.0.129 与已选 MiMo v2.6 Flash 实际发出两次相同提问。首轮手动停止，界面和原程序该轮的中止终态一致。第二轮有独立标识，约 27 秒后界面报结果未知，保留待发副本并暂停。原记录未见普通答复或新中止。没有补发、冷开或续答，不能据此判定服务是否处理了第二次提问。
+
+512 条通知与旧上限相符，未查明唯一原因。分片不证明成功。服务匹配与选择另见[零发送安装样本](https://github.com/KPGH-FJ/farfold/actions/runs/52061795051/attempts/1)，正式查询部分失败和键盘改选未证。
+
+**同文重问与续答。** [候选 `65cceaa6a`](https://github.com/KPGH-FJ/farfold/actions/runs/51947104266/attempts/2) 在同一台 Apple 芯片 Mac 更新后，用原登记程序和服务在全新独立材料中写导览词。首轮手动停止，原记录有该轮的用户中止。相同提问另发一次，约 24 秒后得到含首尾和十二个编号的完整答复。保存退出、重新打开原对话，两个提问仍分开，只有首轮标明停止，后轮正文可读。点击原会话未自动发送。续问未重复提供场所名称，答复含原名，共八个汉字。共三次请求，核实为同一会话和原服务，两份安装回执均通过复核。恢复了新对话临时选项，保留原样本的未知结果和待发副本。此项不补证原失败、Windows 或 OpenCode。
+
+该版本冷开时，正文的停止位置正确，技术详情同时把原停止通知标作未识别。现只在历史回放中，原通知与接下来的已核停止标记、请求和实际打开的会话、连接及原提问对应时，显示“历史停止记录”。[原始通知和回放测试](../src/runtime/session_history_stop.test.ts)覆盖未配对、其他轮次、未知扩展、实时消息和夹入事件。保留原载荷，不据标签改变任务或发送状态。12 月 27 日，[`614381d15` 双端工程](https://github.com/KPGH-FJ/farfold/actions/runs/52030051112/attempts/1)通过后，原 Mac 安装版更新并冷开上次成功的导览对话。仅首轮显示停止，正文首尾、十二个编号和续答可见，技术详情显示历史停止记录，展开可见原中止事件。未发送新请求，未打开结果未知的原样本。
 
 ### 11 月 22 日验收基线与近期受控分项
 

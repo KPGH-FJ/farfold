@@ -4,6 +4,15 @@
 
 ### 双端正式应用实测
 
+2027-01-02 续核。Mac 仍用 `2689e1860`。Windows 已原位更新至 `c594fa61c`，与合并预览 `b55975a52` 同树。[双端工程](https://github.com/KPGH-FJ/farfold/actions/runs/53230612911/attempts/1)、[Mac 构建](https://github.com/KPGH-FJ/farfold/actions/runs/53230612925/attempts/1)和 [Windows 安装包](https://github.com/KPGH-FJ/farfold/actions/runs/53236422174/attempts/1)已核。以下仅计已观察的手选工作，Mac 7/7、Windows 4/7。两端均缺完整接入、适用的外部历史和独立用户首次使用等证据。
+
+- **Mac。** Goose 1.64.0 先选原服务再选工作目录，首答、停止和原号冷续有证。Cursor 2026.12.29 经本人授权并确认单个工作目录后可用。首次拦稿和另一次自然结束保留。新稿在出字前停止，重开按原海报续答。两家均恢复原程序。未证明新版 Cursor 在流式出字后停止。
+- **Windows。** 沿用 OpenCode 2.5.1 的原网页与冷续。Cursor 2026.12.29、Goose 1.64.0 和 GitHub Copilot CLI 1.0.129 均有真实首答、单侧停止与重开原对话改稿。Goose 经临时下载条件准备，不计独立取得。保留 Cursor 另一次服务不可用及 Copilot 一次本机拦稿。
+- **跨家并行。** Windows 的 Goose 和 Copilot 同时工作约 82 秒。带附件的第三稿等待后撤回，未派发。单独停止 Copilot 后 Goose 继续完成。重开时撤回稿的附件待核，未见被停稿的部分正文和停止提示。此项不证明两份成果、命令停止或真实审批。
+- **Windows 剩余三家。** Codex 0.180.0 普通登录成功，独立登录终端未能启动。原生临时路径包含短名，系统反查和合成文件对照指向同一默认目录。原预检和助手均会拒绝该输入。仅为这两处核对已固定的默认临时目录与系统短名，仍拒绝其他别名和重解析点。尚未验证修正后的实装，不推定唯一原因。Claude Code 缺已确认的服务，MiniMax Code 缺同端隔离下的禁工具与停止证明。
+
+### 两端首次更新
+
 2027-01-02 复核 [#256](https://github.com/KPGH-FJ/farfold/pull/256) 的 `2689e1860`。合并预览 `304e5e8ff` 与候选同树。[双端工程](https://github.com/KPGH-FJ/farfold/actions/runs/53139347746/attempts/1)、[Mac 构建](https://github.com/KPGH-FJ/farfold/actions/runs/53139347767/attempts/1)与 [Windows 安装包](https://github.com/KPGH-FJ/farfold/actions/runs/53144057117/attempts/1)已核。两端均在原桌面更新并启动，保留原工作。独立用户首次安装仍缺证。
 
 - **Mac arm64。** 按累计影响保留七家手选工作分项。本版 OpenCode 2.2.7 新任务和冷开追问有实答。另装的 Claude Code 0.120.1、OpenCode 2.7.0、MiniMax Code 0.9.4 和 GitHub Copilot CLI 1.0.129 均在原服务完成首答、文字停止和原号重开追问。MiniMax 仅计禁工具接法，Copilot 仅计另选的 SDK 文字接法。四家均在界面选回原程序，未逐一重跑原版本。OpenCode 新版未凭文字停止判定命令停止。Cursor 2026.12.29 准备完成，免费权益未核实，未发任务。Goose 1.64.0 下载失败，原选择保留。
