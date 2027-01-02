@@ -12,6 +12,38 @@ const reference = readFileSync(
 ).replace(/\r\n/g, "\n");
 const withCrLf = (text) => text.replace(/\n/g, "\r\n");
 
+describe("work package safeguards", () => {
+  it.each([
+    ["贯穿所有包", "适用于全部工作包", "K"],
+    [
+      "依赖 C；成功、需要回应和失败可定位",
+      "成功、需要回应和失败可定位；依赖 C",
+      "J",
+    ],
+    ["每次更新条目必须记录", "每个条目的完成依据 =", "每次更新条目必须记录"],
+  ])("rejects a lost declaration after editing %s", (from, to, missing) => {
+    expect(() => parseTaskReference(reference.replace(from, to))).toThrow(
+      missing,
+    );
+  });
+
+  it("keeps safety in each original task and execution in every J selection", () => {
+    const ref = parseTaskReference(reference);
+    const assigned = [...ref.tasks.values()].filter(({ package: id }) => id);
+    expect(assigned).toHaveLength(122);
+    for (const task of assigned) {
+      const ids = selectTaskRequirements(ref, [task.id]).packages.map(
+        (p) => p.id,
+      );
+      expect(ids, task.id).toContain("K");
+      if (task.package === "J") expect(ids, task.id).toContain("C");
+    }
+    expect(
+      selectTaskRequirements(ref, ["NEW-24"], ["J"]).packages.map((p) => p.id),
+    ).toEqual(expect.arrayContaining(["J", "C", "K"]));
+  });
+});
+
 describe("task requirement text line endings", () => {
   it.each([
     ["CRLF checkout", withCrLf(reference)],
@@ -84,6 +116,21 @@ const withProgress = (id, progress) => {
 };
 
 describe("single current task conclusion", () => {
+  it("does not accept a link back to the same conclusion as its only content", () => {
+    const ref = withProgress("P45", "[最新结论](status.md#p45)");
+    for (const target of ["#p45", "status.md#p45"]) {
+      expect(() =>
+        resolveTaskProgress(ref, currentBlock("P45", `[证据](${target})`)),
+      ).toThrow("P45");
+    }
+    expect(() =>
+      resolveTaskProgress(
+        ref,
+        currentBlock("P45", "撤回，见[更正](evidence/a.md)及[本节](#p45)"),
+      ),
+    ).not.toThrow();
+  });
+
   it("reads changed current evidence from status without copying it into requirements", () => {
     const ref = withProgress("P39", "[最新结论](status.md#p39)");
     for (const result of [

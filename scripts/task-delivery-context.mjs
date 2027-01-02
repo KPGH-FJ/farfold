@@ -7,6 +7,14 @@ import { markdownContentLines, markdownSection } from "./task-scenarios.mjs";
 const executionPlanDir = "plans/active";
 const executionPositionHeading = "## 当前执行位置";
 
+// A joint query still prints a shared plan when one sibling loses its link.
+// Protect the individual handoffs that carry data or installation limits.
+const requiredHandoffs = new Map([
+  ["P04", "draft-switch.md"],
+  ["P47", "windows-desktop.md"],
+  ["ARCH-27", "P01.md"],
+]);
+
 // Module and test entry points for the tasks with focused follow-up work.
 // Status, acceptance results and applicable permissions stay in their owning docs.
 const routes = {
@@ -267,6 +275,13 @@ export function readTaskContext(root, knownTasks, selected, statusText) {
   for (const { id } of selected) {
     const route = routes[id];
     const matchingPlans = plans.filter((plan) => plan.ids.includes(id));
+    const required = requiredHandoffs.get(id);
+    if (required)
+      assert.equal(
+        matchingPlans[0]?.path,
+        posix.join(executionPlanDir, required),
+        `${id} 缺少 ${required} 的独立交接，请核对 execution-plan 声明`,
+      );
     const navigation = [];
     if (route) {
       for (const path of [

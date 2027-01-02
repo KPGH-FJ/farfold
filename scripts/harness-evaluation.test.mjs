@@ -136,7 +136,16 @@ describe("Harness evaluation", () => {
     }
   });
 
-  it("reads fixed Git snapshots and rejects working-tree evidence with different bytes", () => {
+  it.each([
+    ["AC-INFRA-04", "AC-INFRA-04", true],
+    ["AC-INFRA-01", "AC-REQUEST-05", false],
+    ["AC-INFRA-01", "AC-INFRA-01", false],
+  ])(
+    "checks the frozen %s snapshot and working-tree bytes for desktop %s",
+    checkFrozenDesktop,
+  );
+
+  function checkFrozenDesktop(id, scenario, canPass) {
     const repo = mkdtempSync(join(tmpdir(), "farfold-harness-"));
     const cli = fileURLToPath(
       new URL("./harness-evaluation.mjs", import.meta.url),
@@ -164,12 +173,12 @@ describe("Harness evaluation", () => {
         "## 现行产品验收",
         "### 共用基础设施",
         ...header,
-        `| AC-INFRA-01 | 启动 | ${status} | — | ${tag(status)} |`,
-        ...Array.from(
-          { length: 9 },
-          (_, index) =>
-            `| AC-INFRA-${String(index + 2).padStart(2, "0")} | 其余 | 未测 | — | — |`,
-        ),
+        ...Array.from({ length: 10 }, (_, index) => {
+          const key = `AC-INFRA-${String(index + 1).padStart(2, "0")}`;
+          return key === id
+            ? `| ${key} | ${index === 0 ? "本次安装" : "切回"} | ${status} | — | ${tag(status)} |`
+            : `| ${key} | 其余 | 未测 | — | — |`;
+        }),
         "### 接入路径",
         ...header,
         "### 已承诺官方能力",
@@ -195,7 +204,7 @@ describe("Harness evaluation", () => {
       );
       const baseline = commit("未测");
       const raw = JSON.stringify({
-        scenario: "AC-INFRA-01",
+        scenario,
         outcome: "passed",
         candidate: {
           identifier: "ai.farfold.desktop",
@@ -211,13 +220,14 @@ describe("Harness evaluation", () => {
             endedAt: sample.verification.at,
             outcome: "passed",
             rawReceiptSha256: "b".repeat(64),
+            timingsMs: { editorReady: 200, inputObserved: 100 },
           },
         ],
         harnessEvaluation: {
           ...sample,
           verification: {
             ...sample.verification,
-            productScope: { axis: "infrastructure", id: "AC-INFRA-01" },
+            productScope: { axis: "infrastructure", id },
           },
         },
       });
@@ -246,15 +256,18 @@ describe("Harness evaluation", () => {
           ),
         ).currentAcceptance[0].snapshot.axes.infrastructure;
       expect(read()).toMatchObject({
-        newPasses: ["AC-INFRA-01"],
+        newPasses: canPass ? [id] : [],
         unconfirmedNewPasses: 0,
       });
       write(evidence, `${raw}\n`);
-      expect(read()).toMatchObject({ newPasses: [], unconfirmedNewPasses: 1 });
+      expect(read()).toMatchObject({
+        newPasses: [],
+        unconfirmedNewPasses: canPass ? 1 : 0,
+      });
     } finally {
       rmSync(repo, { recursive: true, force: true });
     }
-  });
+  }
 
   it("reports baseline resource measurements and compares only explicitly matched workloads", () => {
     const row = {
