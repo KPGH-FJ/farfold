@@ -330,7 +330,34 @@ it("a queue turn cannot survive a changed preflight, expired lease, closed PR or
       },
     ],
   };
-  expect(view({ ...first, remote }).tasks[0].decision).toBe("check-main");
+  const merged = view({ ...first, remote });
+  expect(merged.tasks[0]).toMatchObject({
+    phase: "ready",
+    decision: "check-main",
+    mergeCandidate: base,
+  });
+  expect(merged.order).not.toContain("high");
+  for (const change of [
+    { state: "CLOSED" },
+    { headRefOid: base },
+    { baseRefName: "other" },
+    { mergeCommit: null },
+    { mergeCommit: { oid: "invalid" } },
+  ]) {
+    const mismatch = {
+      ...remote,
+      recent: [{ ...remote.recent[0], ...change }],
+    };
+    const [task] = view({ ...first, remote: mismatch }).tasks;
+    expect(task.decision).toBe("inspect");
+    expect(task).not.toHaveProperty("mergeCandidate");
+    expect(() =>
+      update({ ...first, remote: mismatch, integrated: true }, "high", "done", {
+        proof,
+        merge: base,
+      }),
+    ).toThrow("inspect");
+  }
   expect(() =>
     update({ ...first, remote }, "high", "done", { proof, merge: head }),
   ).toThrow("inspect");

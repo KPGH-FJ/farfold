@@ -241,7 +241,9 @@ PR 以实时主线、当前候选和实际预览为准。工作流从远端同�
 - 首轮仍并行。双平台重试且紧邻上轮已确认 Mac 未分配时，[调度检查](../scripts/delivery-runner.mjs)等本轮 Mac 真正执行后再启动 Windows。最多等 31 次，每次 30 秒，另计查询时间。明确再次未分配则整轮失败，不再启动这轮 Windows。读数不全、查询失败或等待到限仍按普通方式执行。等待可能延后有效重试，按实际耗时复核。
 - 任何调度结果都不抵测试。范围、适用平台、重试调度和汇总须来自本轮。禁止用仅重跑失败作业拼接证据。确需重试时由原主责核实版本、原件、权限和查重后完整重跑。手动 `DeliveryScheduling` 只核主机分配，`DeliveryComparison` 只对照开销和覆盖，两者均不能送批。
 
-已有 PR 先在准备好的本机提交运行 `node scripts/delivery-check.mjs scope "$main_sha" "$previous_pr_head_sha"`。两项均取刚核实的远端完整提交。分别看 `increment` 的本次变化和 `branch` 从共同祖先到当前提交的影响。仅自动同步公共文档且无交付、冲突处理或保全需要时，停止批量推送。独立文档、历史不明和人工处理逐项核实。提示不阻断命令，不改变预览检查或主线要求。
+推送前在准备好的本机提交运行 `node scripts/delivery-check.mjs scope "$main_sha"`。已有 PR 时追加 `"$previous_pr_head_sha"`，两项均取刚核实的远端完整提交。分别看 `increment` 的本次变化和 `branch` 从共同祖先到当前提交的影响。本地也提示已改常用源码和测试文件超过 1500 行的情况。提示只查提交，未提示仍须按 [AGENTS.md](../AGENTS.md) 核实。
+
+同一交付中已知且可一起完成的修正先在本地归并验证，再推送可独立审查的候选。仅自动同步公共文档且无交付、冲突处理或保全需要时，停止批量推送。独立交付、需远端验证或保全时及时推送。历史不明和人工处理逐项核实。提示不阻断命令，不改变预览检查或主线要求。
 
 **按实际影响判断。** 单提交与父提交比较，PR 用实际基线与合并预览比较。重命名算新旧路径，混合改动取并集。可先在 Mac 实现，Windows 同轮独立复现。共用逻辑回共用层修，平台接口在对应平台修，涉及两层时分开定位。无需另找一台电脑重复安装，不免除受影响平台的验证。
 
@@ -360,9 +362,12 @@ Windows 案例按上方通用字段填完整 `productCommit`、实际 `observedA
 **送最终审批前人工核验。** 令 `pr_number` 为当前 PR 编号。读回当前基线、候选和 GitHub 合并预览，并核对预览的两个父提交依次为基线和候选。
 
 ```sh
-gh pr view "$pr_number" --json baseRefOid,headRefOid,potentialMergeCommit,reviewDecision
-preview_commit=$(gh pr view "$pr_number" --json potentialMergeCommit --jq '.potentialMergeCommit.oid // empty')
-test -n "$preview_commit" &&
+pr_snapshot=$(gh pr view "$pr_number" --json baseRefOid,headRefOid,potentialMergeCommit,reviewDecision) &&
+  printf '%s\n' "$pr_snapshot" &&
+  preview_commit=$(node -e '
+    const id = JSON.parse(process.argv[1]).potentialMergeCommit?.oid
+    if (typeof id !== "string" || !/^[a-f0-9]{40}$/.test(id)) process.exit(1)
+    console.log(id)' "$pr_snapshot") &&
   gh api "repos/KPGH-FJ/farfold/git/commits/$preview_commit" \
     --jq '{sha,tree:.tree.sha,parents:[.parents[].sha]}'
 gh pr checks "$pr_number"
@@ -418,7 +423,7 @@ test -n "$merged_commit" &&
 
 比较结果 `identical` 或 `ahead` 且 `behind_by: 0` 表明远端 `main` 包含该提交。按实测范围逐个读回作业（`gh run view <run-id> --json headSha,event,status,conclusion,jobs,url`）。其他适用工作流也按同一提交核对。
 
-- **通过。** 保存 `push` 运行链接及适用作业结果，更新当前状态，并按[单项回收](#单项回收)完成本机收尾或登记保留原因、接手人与复查时间。
+- **通过。** 保存 `push` 运行链接及适用作业结果，更新当前状态。实时查询的 `check-main` 和 `mergeCandidate` 只定位待复验的合入提交。原主责核对主线第一父链和合入双亲，确认第二个父提交是原候选，关闭原领取后按[交接和交付](maintenance/task-context.md#交接和交付)交回 `done`。经其他 PR 间接合入时，按[组合交付](#何时补验)逐项核实，不能用组合提交直接关闭原任务。按[单项回收](#单项回收)完成本机收尾或登记保留原因、接手人与复查时间。
 - **失败。** 记录失败作业、输入和日志，调查并按影响补验或修复。重跑须分别记录尝试，保留原失败。
 - **排队或运行中。** 按运行号继续核对，阶段结果保持待定。
 - **取消。** 保留本次未完成结论。若后续主线运行覆盖相同范围，核对其实际基线、提交与作业后另报结果。
