@@ -67,13 +67,14 @@ export function parseTaskReference(text) {
       packages.set(cells[0], { title: cells[1], completion: cells[2] });
     }
   }
-  const invalid = commonPrefixes.filter(
-    (prefix) => common.filter((line) => line.startsWith(prefix)).length !== 1,
-  );
+  const invalid = commonPrefixes.filter((prefix) => {
+    const rules = common.filter((line) => line.startsWith(prefix));
+    return rules.length !== 1 || !rules[0].slice(prefix.length).trim();
+  });
   assert.equal(
     invalid.length,
     0,
-    `${taskReferencePath} 共同条件缺失或重复：${invalid.join("、")}`,
+    `${taskReferencePath} 共同条件缺失、为空或重复：${invalid.join("、")}`,
   );
   assert.equal(packages.size, packageIds.length, "expected 16 work packages");
   for (const id of packageIds)
@@ -83,12 +84,13 @@ export function parseTaskReference(text) {
   for (const [id, clause] of [
     ["K", "贯穿所有包"],
     ["J", "依赖 C"],
-  ])
-    assert.equal(
-      packages.get(id).completion.split("；", 1)[0],
-      clause,
-      `${taskReferencePath} 工作包 ${id} 的首句须声明「${clause}」，请核对依赖与单项查询`,
+  ]) {
+    const [first, ...conditions] = packages.get(id).completion.split("；");
+    assert.ok(
+      first === clause && conditions.some((part) => part.trim()),
+      `${taskReferencePath} 工作包 ${id} 须保留「${clause}」首句及完成条件，请核对依赖与单项查询`,
     );
+  }
   for (const task of tasks.values())
     if (!task.id.startsWith("NEW-"))
       assert.ok(packages.has(task.package), `missing package for ${task.id}`);

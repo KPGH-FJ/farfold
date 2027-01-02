@@ -27,8 +27,28 @@ describe("work package safeguards", () => {
     );
   });
 
+  it.each([
+    ["K", /贯穿所有包；[^|\n]+/, "贯穿所有包；  "],
+    ["J", /依赖 C；成功、[^|\n]+/, "依赖 C"],
+    ["共同条件", /每次更新条目必须记录.+/, "每次更新条目必须记录"],
+    ["共同条件", /每个条目的完成依据 =.+/, "每个条目的完成依据 =   "],
+  ])(
+    "rejects an empty %s condition even with its prefix",
+    (id, pattern, prefix) => {
+      expect(() =>
+        parseTaskReference(reference.replace(pattern, prefix)),
+      ).toThrow(id);
+    },
+  );
+
   it("keeps safety in each original task and execution in every J selection", () => {
     const ref = parseTaskReference(reference);
+    expect(ref.packages.get("K").completion).toContain(
+      "破坏性验证只用明确专用对象",
+    );
+    expect(ref.packages.get("J").completion).toContain(
+      "系统实际送达/点击与应用内卡片分开验证",
+    );
     const assigned = [...ref.tasks.values()].filter(({ package: id }) => id);
     expect(assigned).toHaveLength(122);
     for (const task of assigned) {

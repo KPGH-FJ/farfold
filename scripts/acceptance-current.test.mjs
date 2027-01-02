@@ -230,7 +230,7 @@ describe("current product acceptance", () => {
     },
   );
 
-  it("binds the named installation to the verified platform, commit and binary", async () => {
+  it("binds each installation to its platform, commit, binary and Windows installer", async () => {
     const root = mkdtempSync(join(tmpdir(), "farfold-install-scope-"));
     try {
       mkdirSync(join(root, "output/run"), { recursive: true });
@@ -245,6 +245,7 @@ describe("current product acceptance", () => {
       expected.requiredObservations[0].kind = attempt.observations[0].kind =
         "installed-reopen";
       manifest.context.productCommit = "b".repeat(40);
+      manifest.context.platform = "macos-arm64";
       attempt.context = structuredClone(manifest.context);
       const files = new Map();
       const publish = (name, raw) => {
@@ -273,8 +274,9 @@ describe("current product acceptance", () => {
             receiptFinish: scopedReceiptFinish,
           },
         ).infrastructure.rows[0];
-      const mac = `安装与重开 \`darwin-arm64@${"b".repeat(40)}/${"a".repeat(64)}\``;
-      const windows = `安装与重开 \`win32-x64@${"b".repeat(40)}/${"c".repeat(64)}\``;
+      const mac = `安装与重开 \`macos-arm64@${"b".repeat(40)}/${"a".repeat(64)}\``;
+      const installer = "d".repeat(64);
+      const windows = `安装与重开 \`windows-x64@${"b".repeat(40)}/${"c".repeat(64)}/${installer}\``;
       expect(row(mac)).toMatchObject({
         status: "通过",
         evidence: [{ verifiedAt: "2026-10-24T00:02:00.000Z" }],
@@ -282,7 +284,7 @@ describe("current product acceptance", () => {
       for (const other of [
         "本次安装",
         windows,
-        mac.replace("darwin-arm64", "win32-x64"),
+        mac.replace("macos-arm64", "windows-x64"),
         mac + "、" + windows,
         mac.replace("@b", "@c"),
         mac.replace("/a", "/c"),
@@ -294,7 +296,7 @@ describe("current product acceptance", () => {
       expect(row(both, extra).status).toBe("待补证");
       expect(row(mac + "、" + mac, extra).status).toBe("待补证");
       manifest.runId = receipt.runId = "run-02";
-      manifest.context.platform = "win32-x64";
+      manifest.context.platform = "windows-x64";
       manifest.context.app.binarySha256 = "c".repeat(64);
       Object.assign(
         attempt.evidence[0],
@@ -302,12 +304,29 @@ describe("current product acceptance", () => {
       );
       manifest.context.app.installedPath = "C:/Programs/Farfold/Farfold.exe";
       attempt.context = structuredClone(manifest.context);
-      receipt.manifest = publish(
-        "windows-manifest.json",
-        JSON.stringify(manifest),
-      );
-      publish("windows.json", JSON.stringify(receipt));
+      const publishWindows = () => {
+        receipt.manifest = publish(
+          "windows-manifest.json",
+          JSON.stringify(manifest),
+        );
+        publish("windows.json", JSON.stringify(receipt));
+      };
+      const noInstaller = windows.replace("/" + installer, "");
+      publishWindows();
+      expect(row(noInstaller, extra).status).toBe("待补证");
+      for (const inputs of [
+        manifest.inputs,
+        receipt.inputsAfter,
+        attempt.inputsBefore,
+        attempt.inputsAfter,
+      ])
+        inputs.installerSha256 = installer;
+      publishWindows();
       expect(row(both, extra).status).toBe("通过");
+      expect(row(noInstaller, extra).status).toBe("待补证");
+      expect(row(both.replace(installer, "e".repeat(64)), extra).status).toBe(
+        "待补证",
+      );
       files.set("docs/evidence/infra/readback.txt", "Changed bytes");
       expect(row(windows, extra).status).toBe("通过");
       expect(row(mac).status).toBe("待补证");

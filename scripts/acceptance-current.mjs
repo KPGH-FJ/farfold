@@ -127,6 +127,24 @@ function desktopCandidate(candidate) {
   );
 }
 
+function matchesInstallation(
+  target,
+  { platform, productCommit, app },
+  { installerSha256 },
+) {
+  // Windows packages can change while the installed executable stays identical.
+  const windows = platform === "windows-x64";
+  if (
+    windows
+      ? !digest(installerSha256, 64)
+      : !/^(darwin|macos)-(arm64|x64)$/.test(platform)
+  )
+    return false;
+  const identity = `${platform}@${productCommit}/${app.binarySha256}`;
+  const installer = windows ? "/" + installerSha256 : "";
+  return target === `安装与重开 \`${identity}${installer}\``;
+}
+
 function productEvidence(scope, reference, { read, receiptFinish }, target) {
   const { level, path, fragment } = reference;
   if (!supportsProductPass(scope, level) || fragment || !path.endsWith(".json"))
@@ -140,10 +158,8 @@ function productEvidence(scope, reference, { read, receiptFinish }, target) {
         scope,
         level,
         read,
-        ({ platform, productCommit, app }) =>
-          target === undefined ||
-          target ===
-            `安装与重开 \`${platform}@${productCommit}/${app.binarySha256}\``,
+        (context, inputs) =>
+          target === undefined || matchesInstallation(target, context, inputs),
       );
       return verifiedAt ? { ...reference, verifiedAt } : null;
     }

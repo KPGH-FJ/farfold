@@ -113,7 +113,7 @@ jq -c '
 
 现行通过行链接与对象匹配的原生桌面摘要或签封回执。桌面摘要记录场景、候选提交及二进制摘要、实际通过样本及读回时间。正式安装及真实 Agent 通过行使用 `docs/evidence/` 下经隐私复核的回执、清单和脱敏读回，原始私有材料留在原处。正式回执的案例层级和 `productScope` 要与状态行一致。接入路径和官方能力须在清单的 `context.accessPath` 记录实际路径，同一候选、Agent 及选择要在该次观察中保持。记录正式界面的案例可向 `record-installed-case.mjs begin` 提供 `accessPath`。
 
-[AC-INFRA-01](../specs/infra-journeys.md#ac-infra-01) 保留隔离冷启基线。只有目标包安装与重开通过时，对象栏才写「安装与重开 `平台@产品完整提交/程序二进制摘要`」，逐包用「、」分隔。先从拟发包核定目标，再与每份正式回执的 `context.platform`、`productCommit` 和 `app.binarySha256` 逐一匹配。身份匹配后仍按原场景独立复核用户操作、实际结果与[复用条件](../development-delivery.md#变更影响与证据复用)。
+[AC-INFRA-01](../specs/infra-journeys.md#ac-infra-01) 保留隔离冷启基线。只有目标包安装与重开通过时，对象栏才写「安装与重开 `平台@产品完整提交/程序二进制摘要`」，Windows 在反引号内再接 `/安装器摘要`。逐包用「、」分隔。先从拟发包核定目标，再核每份正式回执清单的 `context.platform`、`productCommit`、`app.binarySha256` 及 Windows 的 `inputs.installerSha256`。身份匹配后仍按原场景独立复核用户操作、实际结果与[复用条件](../development-delivery.md#变更影响与证据复用)。
 
 真实发送使用 `acceptance-receipts.mjs seal` 绑定读回。清单和实际观察的 `kind` 使用 `request-dispatched`、`official-request-accepted`、`official-request-finished`（`official-interface`）和 `actual-agent-content-visible`（`installed-ui`），四处用同一脱敏请求 SHA-256 作值，各自引用对应来源的读回。签封和最低观察检查之外，仍由独立复核按场景检查实际结果和全部覆盖。零发送的准备或权限读回保留其正式安装分项。日报可把状态链接的签封回执作为 `--task` 输入，用相同 Git 文件和通过尝试的实际完成时间判定当日新增。旧结果重新分类按原时间保留，只有累计可变化。
 

@@ -736,7 +736,7 @@ export function scopedReceiptFinish(
     !time(receipt.finishedAt) ||
     !/^[a-f0-9]{40}$/.test(manifest.context.productCommit) ||
     typeof manifest.context.app?.binarySha256 !== "string" ||
-    !matchesContext(manifest.context)
+    !matchesContext(manifest.context, manifest.inputs)
   )
     return null;
 

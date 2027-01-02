@@ -43,8 +43,7 @@ describe("individual execution handoffs", () => {
       actualVoiceOverSpeechVerified: false,
     });
     const output = readTaskRequirements(["P45"], advisory);
-    expect(output).toContain(`(${dir}/README.md)`);
-    expect(output).toMatch(/撤回.{0,8}确认/);
+    expect(output).toContain(`(${dir}/README.md)记录用户撤回首次确认`);
   });
 
   it("reads each declared plan separately and only once in a joint query", () => {
